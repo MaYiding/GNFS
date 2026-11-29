@@ -59,10 +59,12 @@
 // wall-clock time of candidate generation and of candidate cofactorization
 // over every batch, and the lattice sieve steps of every batch worker added
 // together, which is a sum of wall-clock times and no wall-clock time of the
-// stage. A solve ends with one Info log of the wall-clock time of its steps
-// and of the dimensions of the SGE-reduced matrix. The record keeps the
-// latest of each as sieve_timings and linalg_timings, so the time of both
-// stages splits by step.
+// stage. That log also splits the row sieve and the bucket sieve into three
+// steps each and names the geometry of the sieve region with the bucket
+// entries of its special-q. A solve ends with one Info log of the wall-clock
+// time of its steps and of the dimensions of the SGE-reduced matrix. The
+// record keeps the latest of each as sieve_timings and linalg_timings, so the
+// time of both stages splits by step.
 //
 // A heartbeat thread prints one line on stderr per minute while run() is in
 // progress:
@@ -1132,7 +1134,10 @@ void append_sqrt_attempt_timings(std::ostream& os,
 // Appends the timings of the sieve stage as one object, or null when the run
 // logged only one of its two summary logs or none. The seconds keep the three
 // decimals of the log; the lattice sieve steps are the sums over the batch
-// workers, in milliseconds.
+// workers, in milliseconds. The six steps of the two sieves are null for a
+// line of the earlier shape. The four geometry keys hold the one geometry of
+// the stage and are null when the line named none or several; bucket_entries
+// holds the total and is null when the line named no geometry.
 void append_sieve_timings(std::ostream& os, const std::optional<diag::SieveStageTimings>& stage,
                           const std::optional<diag::SieveThreadTime>& thread) {
     if (!stage.has_value() || !thread.has_value()) {
@@ -1147,7 +1152,41 @@ void append_sieve_timings(std::ostream& os, const std::optional<diag::SieveStage
        << ",\"thread_small_primes_ms\":" << thread->small_primes_ms
        << ",\"thread_large_primes_ms\":" << thread->large_primes_ms
        << ",\"thread_collect_ms\":" << thread->collect_ms << ",\"retries\":" << thread->retries
-       << ",\"special_q\":" << stage->special_q << '}';
+       << ",\"special_q\":" << stage->special_q;
+
+    const auto count = [&os](bool present, uint64_t value) {
+        os << (present ? std::to_string(value) : std::string("null"));
+    };
+    const bool steps = thread->inner_steps_present;
+    os << ",\"thread_bucket_phase0_ms\":";
+    count(steps, thread->bucket_phase0_ms);
+    os << ",\"thread_bucket_scatter_ms\":";
+    count(steps, thread->bucket_scatter_ms);
+    os << ",\"thread_bucket_apply_ms\":";
+    count(steps, thread->bucket_apply_ms);
+    os << ",\"thread_row_phase0_ms\":";
+    count(steps, thread->row_phase0_ms);
+    os << ",\"thread_row_prefill_ms\":";
+    count(steps, thread->row_prefill_ms);
+    os << ",\"thread_row_apply_ms\":";
+    count(steps, thread->row_apply_ms);
+
+    // The one geometry of the stage, or a zero one that is never printed.
+    const diag::SieveGeometry no_geometry{};
+    const bool one_geometry = thread->geometries.size() == 1;
+    const diag::SieveGeometry& geometry = one_geometry ? thread->geometries.front() : no_geometry;
+    const bool any_geometry = !thread->geometries.empty();
+    os << ",\"region_i\":";
+    count(one_geometry, geometry.region_i);
+    os << ",\"region_j\":";
+    count(one_geometry, geometry.region_j);
+    os << ",\"small_primes\":";
+    count(one_geometry, geometry.small_primes);
+    os << ",\"large_primes\":";
+    count(one_geometry, geometry.large_primes);
+    os << ",\"bucket_entries\":";
+    count(any_geometry, thread->bucket_entries);
+    os << '}';
 }
 
 // Appends the timings of the linear algebra phase as one object, or null when
