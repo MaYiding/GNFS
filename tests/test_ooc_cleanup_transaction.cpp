@@ -2260,6 +2260,11 @@ void check_entries_equivalent(const std::filesystem::path& first,
                               const std::filesystem::path& second) {
     std::error_code error;
     const bool equivalent = std::filesystem::equivalent(first, second, error);
+    if (error || !equivalent) {
+        std::cerr << "entries not equivalent: " << first << " and " << second
+                  << ": error=" << error.value() << " (" << error.message()
+                  << ") equivalent=" << (equivalent ? 1 : 0) << '\n';
+    }
     CHECK(!error);
     CHECK(equivalent);
 }

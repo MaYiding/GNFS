@@ -5644,7 +5644,7 @@ WORKER_CLEANUP_RECEIPT_TIER_B_SAFE_MACROS = {
         '}while(false)',
         (
             3240,
-            "3202187debc714317a9806dcc9650dd61a0032b928cdea642c4390d27e542f64",
+            "c5700cbdf4a8c9dcf5be19cb7807a3d608f95107b47ccdb81e7b4616f64cd93c",
         ),
     ),
 }
