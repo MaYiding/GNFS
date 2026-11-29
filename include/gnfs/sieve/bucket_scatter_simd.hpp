@@ -381,7 +381,7 @@ inline void scatter_rows_neon(const BucketScatterGroup& group, const BucketScatt
 /// Whether the host can run the kernel: the kernel is compiled into this
 /// build, and the CPU and the operating system provide its instruction set.
 /// The answer does not change during the run.
-[[nodiscard]] bool bucket_scatter_kernel_runnable(BucketScatterKernel kernel) noexcept {
+[[nodiscard]] inline bool bucket_scatter_kernel_runnable(BucketScatterKernel kernel) noexcept {
     switch (kernel) {
     case BucketScatterKernel::Avx2:
 #if defined(GNFS_BUCKET_SCATTER_AVX2)
@@ -404,7 +404,7 @@ inline void scatter_rows_neon(const BucketScatterGroup& group, const BucketScatt
 
 /// The kernel that the scatter uses by default: AVX2 when the host runs it,
 /// otherwise SSE2 or NEON, otherwise the scalar loop.
-[[nodiscard]] BucketScatterKernel bucket_scatter_auto_kernel() noexcept {
+[[nodiscard]] inline BucketScatterKernel bucket_scatter_auto_kernel() noexcept {
     static const BucketScatterKernel kernel = []() noexcept {
         if (bucket_scatter_kernel_runnable(BucketScatterKernel::Avx2)) {
             return BucketScatterKernel::Avx2;
