@@ -5685,8 +5685,8 @@ WORKER_CLEANUP_RECEIPT_PASTE_MACRO_CODE_USE_CONTEXTS = {
         "4d4513fd29f68d3bc1a0ffcf0513a5e53b3da95484a80d2057bb7cfd6f2bae61",
     ),
     ("tests/test_api.cpp", "TEST"): (
-        83,
-        "72fefbfc33ba01b2c9d1285b5e4b058e4f4e63294e545af61e4a709d493bb49a",
+        84,
+        "020b773cd66fcf132ebbfb4d07a5e11b2eee3e6d5f252fd8f9d700dd99df43a3",
     ),
     ("tests/test_full_resume.cpp", "RUN_TEST"): (
         6,

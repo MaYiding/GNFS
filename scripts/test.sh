@@ -384,6 +384,7 @@ ALL_TEST_BINARIES=(
     test_matrix_view_concept
     test_save_sparse_as_mmap
     test_linalg_mmap_policy
+    test_linalg_solver_choice
     test_metal_spmv
     test_spmv_simd
     test_linalg_launch_failure
@@ -766,6 +767,7 @@ TEST_TIMEOUT=(
     test_matrix_view_concept 10
     test_save_sparse_as_mmap 10
     test_linalg_mmap_policy  10
+    test_linalg_solver_choice 60
     test_metal_spmv          30
     test_spmv_simd           10
     test_linalg_launch_failure 60
@@ -1073,6 +1075,7 @@ TEST_TIER=(
     test_matrix_view_concept "instant"
     test_save_sparse_as_mmap "instant"
     test_linalg_mmap_policy  "instant"
+    test_linalg_solver_choice "instant"
     test_metal_spmv          "instant"
     test_spmv_simd           "instant"
     test_linalg_launch_failure "instant"
@@ -1120,7 +1123,7 @@ MODULE_DESC=(
     sieve          "格筛法 (Lattice sieve, Special-Q)"
     cofactor       "余因子分解 (ECM, 试除法)"
     relation       "关系收集与过滤"
-    linalg         "线性代数 (GF(2) 矩阵, Block Lanczos)"
+    linalg         "线性代数 (GF(2) 矩阵, 稠密消元与 Block Wiedemann)"
     sqrt           "平方根 (Hensel, Couveignes, 代数平方根)"
     integration    "跨模块集成测试"
     api            "公共 API (factorize, Pipeline, Config)"
