@@ -24,6 +24,10 @@ struct CandidateBatchResult final {
     size_t total_candidates = 0;
     size_t planned_chunks = 0;
     size_t workers_used = 0;
+    // The step timings of every worker of the batch added together. The times
+    // are sums of per-worker wall-clock times, and total equals
+    // total_candidates.
+    CofactorStepTimings timings;
 };
 
 /// Return the stable randomness coordinates for one original sieve candidate.

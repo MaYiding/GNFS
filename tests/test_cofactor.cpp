@@ -1116,6 +1116,21 @@ void test_special_q_root_identity_validation() {
     CHECK(!ordinary_cofactorizer.verify(18, 11, 11, projective_root));
     CHECK(ordinary_cofactorizer.stats().algebraic_rejects == rejects + 2);
 
+    // The step timings count each of the eight candidates once. Three
+    // returned a relation and two the special-q prime turned down. The three
+    // whose root did not match returned before the first step, so total alone
+    // counts them.
+    const auto step = ordinary_cofactorizer.step_timings();
+    const auto snapshot = ordinary_cofactorizer.stats();
+    CHECK(step.total == 8 && step.accepted == 3 && step.special_q_rejects == 2);
+    CHECK(step.gcd_rejects == 0 && step.rational_fast_rejects == 0 &&
+          step.rational_classify_rejects == 0 && step.algebraic_rejects == 0);
+    CHECK(step.total == snapshot.total_candidates &&
+          step.special_q_rejects == snapshot.algebraic_rejects);
+    const size_t relations = snapshot.full_relations + snapshot.partial_1lp + snapshot.partial_2lp +
+                             snapshot.partial_3lp;
+    CHECK(step.accepted == relations);
+
     std::cout << "  Special-Q root identity validation: PASSED" << std::endl;
 }
 
@@ -1147,6 +1162,13 @@ void test_special_q_valuation_chunks() {
         const auto stats = cofactorizer.stats();
         CHECK(rel.has_value() == accepted);
         CHECK(stats.total_candidates == 1 && stats.algebraic_rejects == !accepted);
+        // The step timings split the rejections of the stats by the step that
+        // rejected the candidate, and every candidate counts once.
+        const auto step = cofactorizer.step_timings();
+        CHECK(step.total == stats.total_candidates && step.accepted == (accepted ? 1U : 0U));
+        CHECK(step.gcd_rejects + step.rational_fast_rejects + step.rational_classify_rejects ==
+              stats.rational_rejects);
+        CHECK(step.special_q_rejects + step.algebraic_rejects == stats.algebraic_rejects);
         const unsigned odd_keys = exponent % 2 + (residual != 1);
         CHECK(stats.full_relations == (accepted && odd_keys == 0));
         CHECK(stats.partial_1lp == (accepted && odd_keys == 1));

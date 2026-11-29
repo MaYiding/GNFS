@@ -11,6 +11,7 @@
 #include "trial_division.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -121,6 +122,83 @@ struct CofactorizerStats {
     }
 };
 
+/// Wall-clock time of the steps of Cofactorizer::verify() on one instance, in
+/// whole milliseconds, with the number of candidates that each step rejected.
+///
+/// Cofactorizer measures every step on the thread that calls verify(), with
+/// std::chrono::steady_clock, and accumulates nanoseconds, because one
+/// candidate spends microseconds in a step. The times therefore add up over
+/// the candidates that the instance verified. The candidate workers of the
+/// pipeline each own a Cofactorizer, and accumulate() adds the counters of
+/// the workers of a batch, so a sum over a batch is the sum of per-worker
+/// wall-clock times, which can exceed the wall-clock time of the stage. The
+/// counters never enter any verify() decision.
+///
+/// Every candidate counts once in total and once in accepted or in one of
+/// the five rejection counts, except a candidate whose (a, b) pair is invalid
+/// or whose special-Q root does not match: those return before the first
+/// step, so total alone counts them. A rejection while the relation is built
+/// counts under the side of the list that it would have extended, as in
+/// CofactorizerStats.
+struct CofactorStepTimings final {
+    /// The rational norm, with the gcd of it and N.
+    uint64_t rational_norm_ms = 0;
+    /// The rational trial division.
+    uint64_t rational_division_ms = 0;
+    /// The size-based fast rejection of the rational cofactor and its
+    /// classification, added together.
+    uint64_t rational_classify_ms = 0;
+    /// The algebraic norm, with the pre-division by the special-q prime.
+    uint64_t algebraic_norm_ms = 0;
+    /// The algebraic trial division.
+    uint64_t algebraic_division_ms = 0;
+    /// The size-based fast rejection of the algebraic cofactor and its
+    /// classification, added together.
+    uint64_t algebraic_classify_ms = 0;
+    /// The construction of the relation.
+    uint64_t build_ms = 0;
+    /// Every candidate that the instance received, rejected or not.
+    uint64_t total = 0;
+    /// Candidates whose rational norm shares a factor with N.
+    uint64_t gcd_rejects = 0;
+    /// Candidates whose algebraic norm the special-q prime does not divide,
+    /// or divides more often than a relation can store.
+    uint64_t special_q_rejects = 0;
+    /// Candidates that the size-based fast rejection of the rational
+    /// cofactor turned down.
+    uint64_t rational_fast_rejects = 0;
+    /// Candidates whose rational cofactor classification is not acceptable,
+    /// or whose rational factor columns do not fit a relation.
+    uint64_t rational_classify_rejects = 0;
+    /// Candidates turned down on the algebraic side after the special-q
+    /// division: by the size-based fast rejection, by the classification, or
+    /// while the relation was built.
+    uint64_t algebraic_rejects = 0;
+    /// Candidates that returned a relation.
+    uint64_t accepted = 0;
+
+    [[nodiscard]] bool operator==(const CofactorStepTimings&) const = default;
+
+    /// Adds the counters of `other` to these, so that one value can hold the
+    /// time of every candidate worker of a batch.
+    void accumulate(const CofactorStepTimings& other) noexcept {
+        rational_norm_ms += other.rational_norm_ms;
+        rational_division_ms += other.rational_division_ms;
+        rational_classify_ms += other.rational_classify_ms;
+        algebraic_norm_ms += other.algebraic_norm_ms;
+        algebraic_division_ms += other.algebraic_division_ms;
+        algebraic_classify_ms += other.algebraic_classify_ms;
+        build_ms += other.build_ms;
+        total += other.total;
+        gcd_rejects += other.gcd_rejects;
+        special_q_rejects += other.special_q_rejects;
+        rational_fast_rejects += other.rational_fast_rejects;
+        rational_classify_rejects += other.rational_classify_rejects;
+        algebraic_rejects += other.algebraic_rejects;
+        accepted += other.accepted;
+    }
+};
+
 /// Cofactorizer - 主要的分解验证类
 /// 验证筛法候选并构建完整关系
 class Cofactorizer {
@@ -188,11 +266,88 @@ public:
     }
 
 private:
+    // The clock of the step timings.
+    using StepClock = std::chrono::steady_clock;
+
+    // The step timings of this instance, before the conversion to
+    // milliseconds. One worker thread owns the instance and verify_impl() is
+    // the only writer, so every counter is a plain integer and the hot path
+    // has no atomic operation; the owner reads them once that thread ended.
+    // The times accumulate in nanoseconds because one candidate spends
+    // microseconds in a step, which a whole millisecond would round away.
+    struct StepAccount final {
+        std::uint64_t rational_norm_ns = 0;
+        std::uint64_t rational_division_ns = 0;
+        std::uint64_t rational_classify_ns = 0;
+        std::uint64_t algebraic_norm_ns = 0;
+        std::uint64_t algebraic_division_ns = 0;
+        std::uint64_t algebraic_classify_ns = 0;
+        std::uint64_t build_ns = 0;
+        std::uint64_t total = 0;
+        std::uint64_t gcd_rejects = 0;
+        std::uint64_t special_q_rejects = 0;
+        std::uint64_t rational_fast_rejects = 0;
+        std::uint64_t rational_classify_rejects = 0;
+        std::uint64_t algebraic_rejects = 0;
+        std::uint64_t accepted = 0;
+
+        /// The counters in whole milliseconds, rounded down.
+        [[nodiscard]] CofactorStepTimings timings() const noexcept {
+            CofactorStepTimings result;
+            result.rational_norm_ms = milliseconds(rational_norm_ns);
+            result.rational_division_ms = milliseconds(rational_division_ns);
+            result.rational_classify_ms = milliseconds(rational_classify_ns);
+            result.algebraic_norm_ms = milliseconds(algebraic_norm_ns);
+            result.algebraic_division_ms = milliseconds(algebraic_division_ns);
+            result.algebraic_classify_ms = milliseconds(algebraic_classify_ns);
+            result.build_ms = milliseconds(build_ns);
+            result.total = total;
+            result.gcd_rejects = gcd_rejects;
+            result.special_q_rejects = special_q_rejects;
+            result.rational_fast_rejects = rational_fast_rejects;
+            result.rational_classify_rejects = rational_classify_rejects;
+            result.algebraic_rejects = algebraic_rejects;
+            result.accepted = accepted;
+            return result;
+        }
+
+        [[nodiscard]] static std::uint64_t milliseconds(std::uint64_t nanoseconds) noexcept {
+            return nanoseconds / 1000000U;
+        }
+    };
+
+    /// Nanoseconds from `start` to `end`.
+    [[nodiscard]] static std::uint64_t elapsed_nanoseconds(StepClock::time_point start,
+                                                           StepClock::time_point end) noexcept {
+        const auto elapsed =
+            std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count();
+        return elapsed > 0 ? static_cast<std::uint64_t>(elapsed) : 0;
+    }
+
+    /// Ends a step: adds its time since `start` to `time_ns`, and returns the
+    /// time of the clock read, which is the start of the next step.
+    [[nodiscard]] static StepClock::time_point end_step(std::uint64_t& time_ns,
+                                                        StepClock::time_point start) noexcept {
+        const StepClock::time_point end = StepClock::now();
+        time_ns += elapsed_nanoseconds(start, end);
+        return end;
+    }
+
+    /// Ends a step that rejected its candidate: adds its time since `start`
+    /// to `time_ns`, counts the rejection, and returns the empty result.
+    [[nodiscard]] static std::optional<Relation>
+    reject_step(std::uint64_t& time_ns, std::uint64_t& rejects, StepClock::time_point start) {
+        static_cast<void>(end_step(time_ns, start));
+        ++rejects;
+        return std::nullopt;
+    }
+
     [[nodiscard]] std::optional<Relation> verify_impl(int64_t a, uint64_t b, uint32_t sq_q,
                                                       uint32_t sq_r,
                                                       CofactorAttemptCoordinates coordinates,
                                                       const CofactorSeedProvider* provider) {
         stats_.total_candidates.fetch_add(1, std::memory_order_relaxed);
+        ++step_.total;
 
         // 基本验证
         if (b == 0 || std::gcd(util::safe_abs(a), b) != 1) {
@@ -205,6 +360,13 @@ private:
         if (sq_q > 0 && !special_q_root_matches(a, b, sq_q, sq_r)) {
             return std::nullopt;
         }
+
+        // The step timings. The clock is read once at the boundary of two
+        // steps, so a candidate that reaches its relation costs eight reads
+        // and a rejected one fewer. A read costs tens of nanoseconds, which
+        // is negligible against the tens of microseconds that a candidate
+        // costs, and no counter enters a decision below.
+        StepClock::time_point step_started = StepClock::now();
 
         // ── 有理侧: 计算值 + N-divisible 检查 + 试除 + 分类 ──
         // Rational-first 短路: 如果有理侧不可接受，立即返回，跳过代数试除
@@ -223,7 +385,7 @@ private:
                         if (g != ctx_.n().to_uint64()) {
                             stats_.lucky_factor_hits.fetch_add(1, std::memory_order_relaxed);
                         }
-                        return std::nullopt;
+                        return reject_step(step_.rational_norm_ns, step_.gcd_rejects, step_started);
                     }
                 } else {
                     Integer rv_int(rat_abs);
@@ -232,10 +394,12 @@ private:
                         if (gcd_with_n.compare(ctx_.n()) < 0) {
                             stats_.lucky_factor_hits.fetch_add(1, std::memory_order_relaxed);
                         }
-                        return std::nullopt;
+                        return reject_step(step_.rational_norm_ns, step_.gcd_rejects, step_started);
                     }
                 }
+                step_started = end_step(step_.rational_norm_ns, step_started);
                 rat_result = divider_.divide_rational_u64(rat_abs);
+                step_started = end_step(step_.rational_division_ns, step_started);
             } else {
                 // GMP fallback
                 Integer rat_value = ctx_.rational_value(a, b);
@@ -248,10 +412,12 @@ private:
                         if (gcd_with_n.compare(ctx_.n()) < 0) {
                             stats_.lucky_factor_hits.fetch_add(1, std::memory_order_relaxed);
                         }
-                        return std::nullopt;
+                        return reject_step(step_.rational_norm_ns, step_.gcd_rejects, step_started);
                     }
                 }
+                step_started = end_step(step_.rational_norm_ns, step_started);
                 rat_result = divider_.divide_rational(std::move(rat_value));
+                step_started = end_step(step_.rational_division_ns, step_started);
             }
         }
         // Fast reject: if 2LP disabled and cofactor > LP_bound, skip expensive classify.
@@ -260,19 +426,22 @@ private:
             uint64_t rc = rat_result.cofactor.to_uint64();
             if (rc > 1 && rc > large_prime_bound_) {
                 stats_.rational_rejects.fetch_add(1, std::memory_order_relaxed);
-                return std::nullopt;
+                return reject_step(step_.rational_classify_ns, step_.rational_fast_rejects,
+                                   step_started);
             }
         } else if (config_.allow_2lp && !config_.allow_3lp && rat_result.cofactor.fits_uint64()) {
             uint64_t rc = rat_result.cofactor.to_uint64();
             if (rc > 1 && gnfs::util::u64_gt_square(rc, large_prime_bound_)) {
                 stats_.rational_rejects.fetch_add(1, std::memory_order_relaxed);
-                return std::nullopt;
+                return reject_step(step_.rational_classify_ns, step_.rational_fast_rejects,
+                                   step_started);
             }
         } else if (config_.allow_3lp && rat_result.cofactor.fits_uint64()) {
             uint64_t rc = rat_result.cofactor.to_uint64();
             if (rc > 1 && gnfs::util::u64_gt_cube(rc, large_prime_bound_)) {
                 stats_.rational_rejects.fetch_add(1, std::memory_order_relaxed);
-                return std::nullopt;
+                return reject_step(step_.rational_classify_ns, step_.rational_fast_rejects,
+                                   step_started);
             }
         }
         CofactorClassification rat_class =
@@ -288,8 +457,10 @@ private:
         if (!is_acceptable_cofactor(rat_class) ||
             !factor_columns_fit(rat_result, fb_.rational_count())) {
             stats_.rational_rejects.fetch_add(1, std::memory_order_relaxed);
-            return std::nullopt;
+            return reject_step(step_.rational_classify_ns, step_.rational_classify_rejects,
+                               step_started);
         }
+        step_started = end_step(step_.rational_classify_ns, step_started);
 
         // ── 代数侧: 计算范数 + 试除 + 分类 ──
         // __int128 快路径: 避免 degree+1 次 GMP 堆分配（小系数 + 小 a,b 时）
@@ -320,7 +491,7 @@ private:
         // Zero has no finite prime factorization on the algebraic side.
         if (alg_norm.is_zero()) {
             stats_.algebraic_rejects.fetch_add(1, std::memory_order_relaxed);
-            return std::nullopt;
+            return reject_step(step_.algebraic_norm_ns, step_.algebraic_rejects, step_started);
         }
 
         // Pre-divide by the Special-Q prime if provided.
@@ -341,7 +512,8 @@ private:
                 while (mpz_divisible_ui_p(alg_norm.get_mpz(), sq_q)) {
                     if (sq_exp == max_sq_exponent) {
                         stats_.algebraic_rejects.fetch_add(1, std::memory_order_relaxed);
-                        return std::nullopt;
+                        return reject_step(step_.algebraic_norm_ns, step_.special_q_rejects,
+                                           step_started);
                     }
                     mpz_divexact_ui(alg_norm.get_mpz(), alg_norm.get_mpz(), sq_q);
                     ++sq_exp;
@@ -349,12 +521,14 @@ private:
             }
             if (sq_exp == 0) {
                 stats_.algebraic_rejects.fetch_add(1, std::memory_order_relaxed);
-                return std::nullopt;
+                return reject_step(step_.algebraic_norm_ns, step_.special_q_rejects, step_started);
             }
         }
+        step_started = end_step(step_.algebraic_norm_ns, step_started);
 
         auto alg_result = divider_.divide_algebraic_prefix(std::move(alg_norm), a, b,
                                                            fb_.sieve_algebraic_count());
+        step_started = end_step(step_.algebraic_division_ns, step_started);
 
         // Fast reject: if 2LP disabled and cofactor > LP_bound, skip expensive classify.
         // allow_3lp 时阈值升到 B³.
@@ -362,19 +536,22 @@ private:
             uint64_t ac = alg_result.cofactor.to_uint64();
             if (ac > 1 && ac > large_prime_bound_) {
                 stats_.algebraic_rejects.fetch_add(1, std::memory_order_relaxed);
-                return std::nullopt;
+                return reject_step(step_.algebraic_classify_ns, step_.algebraic_rejects,
+                                   step_started);
             }
         } else if (config_.allow_2lp && !config_.allow_3lp && alg_result.cofactor.fits_uint64()) {
             uint64_t ac = alg_result.cofactor.to_uint64();
             if (ac > 1 && gnfs::util::u64_gt_square(ac, large_prime_bound_)) {
                 stats_.algebraic_rejects.fetch_add(1, std::memory_order_relaxed);
-                return std::nullopt;
+                return reject_step(step_.algebraic_classify_ns, step_.algebraic_rejects,
+                                   step_started);
             }
         } else if (config_.allow_3lp && alg_result.cofactor.fits_uint64()) {
             uint64_t ac = alg_result.cofactor.to_uint64();
             if (ac > 1 && gnfs::util::u64_gt_cube(ac, large_prime_bound_)) {
                 stats_.algebraic_rejects.fetch_add(1, std::memory_order_relaxed);
-                return std::nullopt;
+                return reject_step(step_.algebraic_classify_ns, step_.algebraic_rejects,
+                                   step_started);
             }
         }
         CofactorClassification alg_class =
@@ -389,8 +566,9 @@ private:
         if (!is_acceptable_cofactor(alg_class) ||
             !factor_columns_fit(alg_result, fb_.sieve_algebraic_count())) {
             stats_.algebraic_rejects.fetch_add(1, std::memory_order_relaxed);
-            return std::nullopt;
+            return reject_step(step_.algebraic_classify_ns, step_.algebraic_rejects, step_started);
         }
+        step_started = end_step(step_.algebraic_classify_ns, step_started);
 
         // 构建关系
         Relation rel(a, b);
@@ -406,7 +584,7 @@ private:
         // 添加有理侧大素数
         if (!add_large_primes(rel.rational_large_prime, rat_class)) {
             stats_.rational_rejects.fetch_add(1, std::memory_order_relaxed);
-            return std::nullopt;
+            return reject_step(step_.build_ns, step_.rational_classify_rejects, step_started);
         }
 
         // 添加代数侧因子
@@ -432,7 +610,7 @@ private:
                     if (rel.algebraic_large_prime.size() + sq_chunks >=
                         Relation::MAX_SERIALIZED_LARGE_PRIMES) {
                         stats_.algebraic_rejects.fetch_add(1, std::memory_order_relaxed);
-                        return std::nullopt;
+                        return reject_step(step_.build_ns, step_.algebraic_rejects, step_started);
                     }
                     uint32_t p = alg_primes[idx].p;
                     uint32_t r = alg_primes[idx].r;
@@ -456,11 +634,13 @@ private:
         // must not leak a zero prime or an invalid root into a relation.
         if (!add_algebraic_large_primes(rel.algebraic_large_prime, alg_class, a, b)) {
             stats_.algebraic_rejects.fetch_add(1, std::memory_order_relaxed);
-            return std::nullopt;
+            return reject_step(step_.build_ns, step_.algebraic_rejects, step_started);
         }
 
         // 更新统计
         update_stats(rel);
+        static_cast<void>(end_step(step_.build_ns, step_started));
+        ++step_.accepted;
 
         return rel;
     }
@@ -495,6 +675,13 @@ public:
         return stats_.snapshot();
     }
 
+    /// The step timings of this instance, in whole milliseconds. The counters
+    /// are plain integers, so the caller reads them after the thread that
+    /// called verify() ended.
+    [[nodiscard]] CofactorStepTimings step_timings() const noexcept {
+        return step_.timings();
+    }
+
     /// 重置统计
     void reset_stats() noexcept {
         stats_.reset();
@@ -508,6 +695,8 @@ private:
     uint64_t large_prime_bound_;
     std::vector<Integer> coeffs_;
     CofactorizerStats stats_;
+    // The step timings, separate from the atomic stats_ above.
+    StepAccount step_;
 
     // The relation stores one column per occurrence. The usual short trial
     // result fits even if every exponent is the largest possible byte.
