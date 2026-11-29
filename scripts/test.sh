@@ -1120,7 +1120,7 @@ MODULE_DESC=(
     sieve          "格筛法 (Lattice sieve, Special-Q)"
     cofactor       "余因子分解 (ECM, 试除法)"
     relation       "关系收集与过滤"
-    linalg         "线性代数 (GF(2) 矩阵, Block Lanczos)"
+    linalg         "线性代数 (GF(2) 矩阵, 稠密消元与 Block Wiedemann)"
     sqrt           "平方根 (Hensel, Couveignes, 代数平方根)"
     integration    "跨模块集成测试"
     api            "公共 API (factorize, Pipeline, Config)"

@@ -797,10 +797,11 @@ struct LinalgTimings final {
     uint64_t trim_ms = 0;
     // The SGE with its diagnostics.
     uint64_t sge_ms = 0;
-    // Block Lanczos, which runs on a matrix with excess only.
+    // The dense Gaussian elimination behind the historical class name
+    // BlockLanczos, which runs on a matrix with excess only.
     uint64_t block_lanczos_ms = 0;
-    // Block Wiedemann, which runs when Block Lanczos found no dependency or
-    // the matrix is thin.
+    // Block Wiedemann, which runs when the dense elimination found no
+    // dependency or the matrix is thin.
     uint64_t block_wiedemann_ms = 0;
     // The validation of the dependencies and their expansion to the rows of
     // the built matrix.

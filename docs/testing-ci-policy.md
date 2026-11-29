@@ -682,15 +682,16 @@ Linear algebra timings: build=<ms>ms trim=<ms>ms sge=<ms>ms block_lanczos=<ms>ms
 It holds a wall-clock time in milliseconds for each step: `build_ms` for the
 matrix build with its statistics and diagnostics, `trim_ms` for the rebuild
 from the rows that survive the trim of the excess, `sge_ms` for structured
-Gaussian elimination (SGE) with its diagnostics, `block_lanczos_ms` for Block
-Lanczos, `block_wiedemann_ms` for Block Wiedemann, and `expand_ms` for the
-validation of the dependencies and their expansion to the rows of the built
-matrix. A step that the phase skipped reports zero: a matrix with little
-excess skips the trim, a thin SGE-reduced matrix skips Block Lanczos, and
-Block Lanczos that finds dependencies skips Block Wiedemann. `sge_rows` and
-`sge_cols` are the dimensions of the SGE-reduced matrix, while `matrix_rows`
-and `matrix_cols` are those of the matrix before SGE. The field is `null`
-when no solve logged the line.
+Gaussian elimination (SGE) with its diagnostics, `block_lanczos_ms` for the
+dense Gaussian elimination that runs under the historical class name
+`BlockLanczos`, `block_wiedemann_ms` for Block Wiedemann, and `expand_ms` for
+the validation of the dependencies and their expansion to the rows of the
+built matrix. A step that the phase skipped reports zero: a matrix with
+little excess skips the trim, a thin SGE-reduced matrix skips the dense
+elimination, and dense elimination that finds dependencies skips Block
+Wiedemann. `sge_rows` and `sge_cols` are the dimensions of the
+SGE-reduced matrix, while `matrix_rows` and `matrix_cols` are those of the
+matrix before SGE. The field is `null` when no solve logged the line.
 
 A run with several sieve stages or solves keeps the latest summary of each.
 

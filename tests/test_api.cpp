@@ -4436,7 +4436,7 @@ bool test_structured_filter_matrix_record_matches_final_handoff() {
     std::vector<std::string> matrix_records;
     pipeline.set_progress_callback([&](const ProgressInfo& info) {
         solver_phase_attempted = solver_phase_attempted || info.message == "SGE preprocessing" ||
-                                 info.message == "Block Lanczos" ||
+                                 info.message == "Gaussian elimination" ||
                                  info.message == "Block Wiedemann";
     });
     pipeline.set_log_callback([&](const LogEntry& entry) {

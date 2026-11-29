@@ -1310,14 +1310,15 @@ Linear algebra timings: build=<ms>ms trim=<ms>ms sge=<ms>ms block_lanczos=<ms>ms
   - `trim`：行数超过列数的 1.3 倍时，从 `Trimming excess` 日志起，重建矩阵并输出裁剪
     后的诊断；不需要裁剪时为 0。
   - `sge`：`SGE::preprocess()` 及其后的 `SGE:` 与 `[mat-diag post-sge]` 诊断。
-  - `block_lanczos`：`BlockLanczos::find_dependencies()`。SGE 约简矩阵是薄矩阵，即行数
-    不大于列数时跳过，为 0。
+  - `block_lanczos`：稠密消元，`BlockLanczos::find_dependencies()`。类名沿用自已经移除的
+    Montgomery Block Lanczos，字段名跟着类名保留。SGE 约简矩阵是薄矩阵（行数不大于列数）时
+    跳过，为 0。
   - `block_wiedemann`：`BlockWiedemann` 的内存路线，或 `GNFS_LINALG_MMAP` 的落盘路线；
-    Block Lanczos 已经返回依赖时为 0。
+    稠密消元已经返回依赖时为 0。
   - `expand`：依赖的校验与展开，`expand_solver_dependencies_checked()` 与
     `retain_verified_dependencies()`。
-  - `rows`、`cols`：SGE 约简矩阵的行列数，即 Block Lanczos 与 Block Wiedemann 实际收到
-    的矩阵。`FactorStats` 的 `matrix_rows` 与 `matrix_cols` 是裁剪后、SGE 之前的矩阵。
+  - `rows`、`cols`：SGE 约简矩阵的行列数，即两个求解器实际收到的矩阵。`FactorStats` 的
+    `matrix_rows` 与 `matrix_cols` 是裁剪后、SGE 之前的矩阵。
 - **没走到的步骤**记 0。只有 `solve_matrix()` 走到阶段末尾才发这一行：
   `build_matrix()` 在裁剪后返回，`GNFS_NO_THIN_SOLVE=1` 且矩阵没有 excess 时在更早处
   返回，两者都不发。
