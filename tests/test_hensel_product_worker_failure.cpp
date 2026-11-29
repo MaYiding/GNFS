@@ -95,7 +95,15 @@ void check_worker_failure() {
     const unsigned hw = std::thread::hardware_concurrency();
     const std::size_t hw_safe = hw == 0 ? 4 : static_cast<std::size_t>(hw);
     GNFS_TEST_CHECK(hw_safe <= (std::numeric_limits<std::size_t>::max() - 3) / 50);
-    const std::size_t minimum_pairs = std::max(std::size_t{100}, hw_safe * 50);
+    // The product needs workers on two conditions. compute_product_mod_parallel() enables
+    // them from 50 factors per thread, and compute_product_mod_tree() hands a level to them
+    // once its pair count times the node width reaches HenselSqrt::PRODUCT_TREE_SERIAL_WORK_BITS.
+    // The (0, 1) factors have one-bit coefficients, which the tree counts as
+    // HenselSqrt::PRODUCT_TREE_MIN_NODE_BITS. Half of the factors below form the pairs of the
+    // bottom level, so it counts four times the bound and the level above it twice the bound.
+    const std::size_t bound_factors =
+        8 * (HenselSqrt::PRODUCT_TREE_SERIAL_WORK_BITS / HenselSqrt::PRODUCT_TREE_MIN_NODE_BITS);
+    const std::size_t minimum_pairs = std::max({std::size_t{100}, hw_safe * 50, bound_factors});
     std::size_t padding = minimum_pairs - 2;
     padding += (4 - padding % 4) % 4;
     std::vector<std::pair<int64_t, uint64_t>> pairs(padding + 2, {0, 1});

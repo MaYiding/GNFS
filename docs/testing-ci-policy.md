@@ -266,23 +266,32 @@ case. This resource-sensitive test is excluded from smoke; allocation injection
 does not claim direct coverage of operating-system thread-creation errors.
 
 The `HenselProductWorkerFailure` fast contract reaches inner product workers
-through the public square-root API with outer prime parallelism disabled. It
-injects one worker allocation failure, requires propagation to the caller, and
-checks a same-instance retry against a known square modulo 65. Its checks stay
-active in Release. A single-worker host verifies the healthy arithmetic result
-but cannot exercise the worker failure. The `JoiningThread` contract separately
-covers indexed launch failures in the reused joined-worker primitive.
+through the public square-root API with outer prime parallelism disabled. Its
+factor count clears the two gates that keep a product tree on the calling
+thread: the 50 factors per thread of `compute_product_mod_parallel()` and the
+work bound of a level in `compute_product_mod_tree()`. It injects one worker
+allocation failure, requires propagation to the caller, and checks a
+same-instance retry against a known square modulo 65. Its checks stay active in
+Release. A single-worker host verifies the healthy arithmetic result but cannot
+exercise the worker failure. The `JoiningThread` contract separately covers
+indexed launch failures in the reused joined-worker primitive.
 
 The `HenselProductTree` instant contract pins the balanced product tree of the
 Hensel lift to the sequential accumulation it replaced. It compares the tree, on
 one thread and on up to 12 workers, with a sequential reference that calls the
 same `poly_mul_mod` and with an independent schoolbook oracle, for several
-primes, prime-power moduli, degrees, and factor counts from zero to 300. Its
-checks stay active in Release. A single-worker host skips only the worker-path
-comparison. The binary also runs in the narrow ThreadSanitizer lane, which
-reports a race between the workers of one level no matter how the threads are
-scheduled; the value comparison alone only exposes such a race when the
-scheduling happens to show it.
+primes, prime-power moduli, degrees, and factor counts from zero to 300. A
+third case does the same for the small-coefficient path of the tree, in degrees
+two to five and for the monic leading coefficient and the composite leading
+coefficients 12 and 60: the tree with its default bound, the all-modular tree
+with a bound of zero, and the reference agree bit for bit, and the level
+statistics show where each tree switches to full-size residues. The worker-path
+case runs at 10240 factors, the size at which its bottom four levels reach the
+work bound and run on workers. Its checks stay active in Release. A
+single-worker host skips only the worker-path comparison. The binary also runs
+in the narrow ThreadSanitizer lane, which reports a race between the workers of
+one level no matter how the threads are scheduled; the value comparison alone
+only exposes such a race when the scheduling happens to show it.
 The `SieveIntegration` fast contract keeps polynomial selection and context
 verification, non-empty special-Q and candidate flow, candidate lattice and
 coprimality invariants, relation classification, and degenerate-region

@@ -7,8 +7,16 @@
 // coefficients bit for bit. This binary pins that equivalence for several
 // primes, moduli, degrees, and factor counts against two oracles:
 //   * a sequential accumulation kept here as the reference, which calls the
-//     same HenselSqrt::poly_mul_mod() as the tree, and
+//     same HenselSqrt::poly_mul_mod() as the all-modular tree, and
 //   * an independent schoolbook oracle that uses plain Integer arithmetic.
+//
+// While every coefficient of a node stays below half the width of the modulus,
+// the tree multiplies with HenselSqrt::poly_mul_small(): exact integer
+// arithmetic reduced by f, which multiplies the element by f[d] in every
+// reduction step and divides f[d]^E out again at the root. The third case
+// compares that tree with the all-modular tree and with the reference for
+// monic polynomials and for polynomials with the composite leading
+// coefficients 12 and 60, in degrees two to five.
 //
 // The worker-path case also runs in the narrow ThreadSanitizer lane
 // (./scripts/test.sh tsan-relation). A value comparison only exposes a race
@@ -20,6 +28,7 @@
 
 #include "support/test_assert.hpp"
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <gmp.h>
@@ -48,17 +57,35 @@ namespace gnfs::sqrt {
 
 /// Test-executable-only bridge to the private product helpers of HenselSqrt.
 struct HenselProductTestPeer final {
-    /// Balanced product tree on the calling thread.
+    using Stats = HenselSqrt::ProductTreeStats;
+
+    /// Balanced product tree on the calling thread, as production runs it.
     [[nodiscard]] static std::vector<Integer> tree(const Factors& pairs, const Ring& ring) {
         return HenselSqrt::compute_product_mod(pairs, ring.f, ring.d, ring.modulus);
     }
 
-    /// Balanced product tree as compute_product_mod_parallel() runs it in
-    /// production. A zero max_threads selects the hardware thread count.
+    /// The bound of the small-coefficient path that production uses for the ring.
+    [[nodiscard]] static size_t default_small_bits(const Ring& ring) {
+        return HenselSqrt::default_small_coefficient_bits(ring.modulus);
+    }
+
+    /// Balanced product tree on the calling thread with an explicit bound of
+    /// the small-coefficient path, and the statistics of its levels. A node
+    /// stays small while every coefficient is shorter than `small_bits` bits;
+    /// zero forbids small nodes and gives the all-modular tree.
     [[nodiscard]] static std::vector<Integer>
-    tree_with_threads(const Factors& pairs, const Ring& ring, size_t max_threads) {
+    tree_with_bound(const Factors& pairs, const Ring& ring, size_t small_bits, Stats& stats) {
+        return HenselSqrt::compute_product_mod_tree(pairs, ring.f, ring.d, ring.modulus, 1, &stats,
+                                                    small_bits);
+    }
+
+    /// Balanced product tree as compute_product_mod_parallel() runs it in
+    /// production, with the statistics of its levels. A zero max_threads
+    /// selects the hardware thread count.
+    [[nodiscard]] static std::vector<Integer>
+    tree_with_threads(const Factors& pairs, const Ring& ring, size_t max_threads, Stats& stats) {
         return HenselSqrt::compute_product_mod_parallel(pairs, ring.f, ring.d, ring.modulus, false,
-                                                        max_threads);
+                                                        max_threads, &stats);
     }
 
     /// Sequential accumulation of canonical factors, the algorithm the tree
@@ -126,6 +153,51 @@ bool same_coefficients(const std::vector<Integer>& a, const std::vector<Integer>
 bool canonical_representative(const std::vector<Integer>& v, const Integer& modulus) {
     for (const Integer& coefficient : v) {
         if (coefficient.is_negative() || coefficient.compare(modulus) >= 0)
+            return false;
+    }
+    return true;
+}
+
+// At least one coefficient is not zero. A comparison of two zero products
+// says nothing, so the cases that rely on real values check this first.
+bool nonzero(const std::vector<Integer>& v) {
+    for (const Integer& coefficient : v) {
+        if (!coefficient.is_zero())
+            return true;
+    }
+    return false;
+}
+
+using Stats = HenselProductTestPeer::Stats;
+
+// The tree reports one entry per level, and every node that a level consumes
+// is either small or a full-size residue. `levels` is the number of levels
+// that `count` factors produce.
+bool levels_count_every_node(const Stats& stats, size_t levels) {
+    if (stats.levels != levels || stats.per_level.size() != levels)
+        return false;
+    for (const Stats::Level& level : stats.per_level) {
+        if (level.small_nodes + level.full_nodes != level.nodes)
+            return false;
+    }
+    return true;
+}
+
+// Some level of the tree consumes a full-size residue, so the tree switched
+// from small coefficients to modular arithmetic. A node that a level carries
+// up from below stays small, so a level above the switch can still hold one.
+bool some_level_consumes_full_nodes(const Stats& stats) {
+    for (const Stats::Level& level : stats.per_level) {
+        if (level.full_nodes > 0)
+            return true;
+    }
+    return false;
+}
+
+// No level of the tree consumes a small node.
+bool no_level_is_small(const Stats& stats) {
+    for (const Stats::Level& level : stats.per_level) {
+        if (level.small_nodes != 0)
             return false;
     }
     return true;
@@ -199,8 +271,12 @@ bool check_against_oracles(const char* label, const std::vector<Integer>& actual
 
 // Deterministic factors from a 64-bit linear congruential generator. Every
 // seventh factor is a pure constant (b = 0) and every eleventh one has a = 0,
-// so the paths that meet zero leading coefficients are covered. `wide` switches
-// b from small values to full 64-bit ones.
+// so the paths that meet zero leading coefficients are covered. A zero factor
+// would make every product that contains it zero and the comparisons below
+// trivial, so each rule keeps the other value away from zero: the constant
+// rule skips the factors with a = 0 and never draws a = 0 itself, and the rule
+// with a = 0 never keeps a b of zero. `wide` switches b from small values to
+// full 64-bit ones.
 Factors make_pairs(size_t count, uint64_t seed, bool wide) {
     Factors pairs;
     pairs.reserve(count);
@@ -210,11 +286,17 @@ Factors make_pairs(size_t count, uint64_t seed, bool wide) {
         int64_t a = static_cast<int64_t>(state >> 33) % 2003 - 1001;
         state = state * 6364136223846793005ULL + 1442695040888963407ULL;
         uint64_t b = wide ? state : (state >> 11) % 97U;
-        if (i % 7 == 0) {
+        if (i % 7 == 0 && i % 11 != 0) {
             b = 0;
+            if (a == 0) {
+                a = 1;
+            }
         }
         if (i % 11 == 0) {
             a = 0;
+            if (b == 0) {
+                b = 1;
+            }
         }
         pairs.emplace_back(a, b);
     }
@@ -254,6 +336,46 @@ struct ModulusCase {
 
 std::vector<ModulusCase> modulus_cases() {
     return {{1009, 0}, {1013, 1}, {1009, 3}, {1013, 6}, {1009, 7}};
+}
+
+// Defining polynomials of degree two to five with a monic leading coefficient
+// and with the composite leading coefficients 12 and 60. A leading coefficient
+// other than one makes poly_mul_small scale by f[d], and the root has to
+// divide the scale out again. Every leading coefficient is coprime to the
+// test primes.
+std::vector<std::vector<Integer>> small_fields() {
+    return {
+        {Integer(5), Integer(-3), Integer(1)},
+        {Integer(5), Integer(-3), Integer(12)},
+        {Integer(-7), Integer(13), Integer(60)},
+        {Integer(2), Integer(0), Integer(-1), Integer(1)},
+        {Integer(2), Integer(0), Integer(-1), Integer(12)},
+        {Integer(-3), Integer(5), Integer(7), Integer(60)},
+        {Integer(-2), Integer(1), Integer(3), Integer(0), Integer(1)},
+        {Integer(1), Integer(-4), Integer(2), Integer(5), Integer(12)},
+        {Integer(2), Integer(6), Integer(-1), Integer(4), Integer(60)},
+        {Integer(7), Integer(2), Integer(0), Integer(-1), Integer(0), Integer(1)},
+        {Integer(7), Integer(2), Integer(0), Integer(-1), Integer(0), Integer(12)},
+        {Integer(-11), Integer(2), Integer(0), Integer(-1), Integer(9), Integer(60)},
+    };
+}
+
+// The wide generator gives the leaves coefficients of up to 64 bits, and its
+// constant factors coefficients of up to 10. With the default bound at half the
+// width of the modulus, p^4 puts the bound below the wide coefficients, so the
+// tree multiplies full-size from the start; p^32 switches between the second
+// and the third level, and p^128 between the fourth and the fifth.
+std::vector<ModulusCase> small_modulus_cases() {
+    return {{1013, 2}, {1009, 5}, {1013, 7}};
+}
+
+// The fields of the first case plus two with a composite leading coefficient,
+// so the worker path also carries the scale steps of poly_mul_small.
+std::vector<std::vector<Integer>> worker_path_fields() {
+    auto result = fields();
+    result.push_back({Integer(2), Integer(0), Integer(-1), Integer(12)});
+    result.push_back({Integer(-11), Integer(2), Integer(0), Integer(-1), Integer(9), Integer(60)});
+    return result;
 }
 
 void test_identity_and_single_factor() {
@@ -299,6 +421,15 @@ void test_identity_and_single_factor() {
     TEST_ASSERT(square[2].is_one());
     TEST_ASSERT(check_against_oracles("serial tree", square, pure_linear, ring));
 
+    // A zero factor makes the whole product zero, whatever the others are.
+    const Factors with_zero = {{0, 0}, {3, 1}, {-4, 2}};
+    const auto zero = HenselProductTestPeer::tree(with_zero, ring);
+    TEST_ASSERT(zero.size() == 3);
+    for (const Integer& coefficient : zero) {
+        TEST_ASSERT(coefficient.is_zero());
+    }
+    TEST_ASSERT(check_against_oracles("serial tree", zero, with_zero, ring));
+
     std::cout << "  Empty product and single factor: PASSED" << std::endl;
 }
 
@@ -330,11 +461,110 @@ void test_tree_matches_sequential_reference() {
     std::cout << "  " << checked << " products matched bit for bit: PASSED" << std::endl;
 }
 
+// The small-coefficient tree, the all-modular tree, and the sequential
+// reference must agree bit for bit, and the levels must show where the default
+// tree switches from small coefficients to full-size residues. `tree` receives
+// the product of the tree with the default bound.
+bool check_small_tree(const char* label, const Factors& pairs, const Ring& ring, size_t small_bits,
+                      std::vector<Integer>& tree) {
+    const auto expected = HenselProductTestPeer::reference(pairs, ring);
+    Stats small_stats;
+    const auto small_tree =
+        HenselProductTestPeer::tree_with_bound(pairs, ring, small_bits, small_stats);
+    Stats modular_stats;
+    const auto modular_tree = HenselProductTestPeer::tree_with_bound(pairs, ring, 0, modular_stats);
+    tree = small_tree;
+
+    const size_t count = pairs.size();
+    const size_t levels = std::bit_width(count - 1);
+    const bool is_nonzero = nonzero(expected);
+    // The all-modular tree never meets a small node. With the default bound
+    // above the widest coefficient of a leaf, every leaf of the other tree is
+    // small; with the bound below it, the wide leaves are full-size from the
+    // start. Either way the tree reaches a level that consumes full-size
+    // residues.
+    const bool wide_leaves_are_small = small_bits > 64;
+    const bool values_match = canonical_representative(small_tree, ring.modulus) &&
+                              same_coefficients(small_tree, modular_tree) &&
+                              same_coefficients(small_tree, expected);
+    const bool levels_counted = levels_count_every_node(small_stats, levels) &&
+                                levels_count_every_node(modular_stats, levels);
+    const bool modular_never_small = no_level_is_small(modular_stats);
+    const bool small_switched = some_level_consumes_full_nodes(small_stats);
+    const Stats::Level& bottom = small_stats.per_level.front();
+    const bool leaves_as_expected =
+        wide_leaves_are_small ? bottom.small_nodes == count : bottom.full_nodes > 0;
+    const bool ok = is_nonzero && values_match && levels_counted && modular_never_small &&
+                    small_switched && leaves_as_expected;
+    if (!ok) {
+        std::cout << "  MISMATCH in the " << label << " for degree " << ring.d << " with " << count
+                  << " factors and the small bound " << small_bits << ", nonzero=" << is_nonzero
+                  << ", values match=" << values_match << ", levels counted=" << levels_counted
+                  << ", all-modular tree never small=" << modular_never_small
+                  << ", small tree switched=" << small_switched
+                  << ", leaves as expected=" << leaves_as_expected << std::endl;
+    }
+    return ok;
+}
+
+void test_small_coefficient_tree_matches_all_modular_tree() {
+    std::cout << "Testing the small-coefficient tree against the all-modular tree..." << std::endl;
+
+    // Two counts, an odd one just above a power of two and an even one six
+    // times that power of two, under every modulus.
+    const unsigned hw = std::thread::hardware_concurrency();
+    size_t checked = 0;
+    for (const ModulusCase& modulus_case : small_modulus_cases()) {
+        Ring ring;
+        ring.modulus = lifted_modulus(modulus_case.prime, modulus_case.lifts);
+        const size_t small_bits = HenselProductTestPeer::default_small_bits(ring);
+        for (const std::vector<Integer>& f : small_fields()) {
+            ring.f = f;
+            ring.d = static_cast<uint32_t>(f.size() - 1);
+            for (const size_t count : {size_t(257), size_t(1536)}) {
+                const Factors pairs = make_pairs(count, 11 * count + modulus_case.prime, true);
+                std::vector<Integer> serial;
+                bool ok =
+                    check_small_tree("small-coefficient tree", pairs, ring, small_bits, serial);
+                if (count == 1536 && hw > 1) {
+                    // Below the worker bound every level stays on the calling
+                    // thread, so this is the production shape of the tree.
+                    Stats stats;
+                    const auto parallel =
+                        HenselProductTestPeer::tree_with_threads(pairs, ring, 2, stats);
+                    ok = ok && same_coefficients(parallel, serial);
+                }
+                TEST_ASSERT(ok);
+                ++checked;
+            }
+        }
+    }
+    std::cout << "  " << checked << " products matched bit for bit: PASSED" << std::endl;
+
+    // A leading coefficient that a prime of the modulus divides has no inverse,
+    // so the scale of poly_mul_small could not come off. The tree then stays
+    // all-modular, whatever bound it gets, and returns what the former tree
+    // returned for such an input. The product is not zero, so the comparisons
+    // compare real residues.
+    Ring ring;
+    ring.f = {Integer(1), Integer(0), Integer(1013)};
+    ring.d = 2;
+    ring.modulus = lifted_modulus(1013U, 5);
+    const Factors pairs = make_pairs(600, 4242, false);
+    const auto expected = HenselProductTestPeer::reference(pairs, ring);
+    TEST_ASSERT(nonzero(expected));
+    Stats stats;
+    const auto product = HenselProductTestPeer::tree_with_bound(pairs, ring, 1000, stats);
+    TEST_ASSERT(same_coefficients(product, expected));
+    TEST_ASSERT(same_coefficients(HenselProductTestPeer::tree(pairs, ring), expected));
+    TEST_ASSERT(no_level_is_small(stats));
+    std::cout << "  A leading coefficient without an inverse keeps the tree all-modular: PASSED"
+              << std::endl;
+}
+
 void test_parallel_tree_matches_sequential_tree() {
     std::cout << "Testing the parallel product tree against the sequential tree..." << std::endl;
 
-    // 600 factors clear the 50-per-thread threshold for 12 workers, so every
-    // host with at least two hardware threads takes the worker path.
     const unsigned hw = std::thread::hardware_concurrency();
     if (hw <= 1) {
         std::cout << "  SKIP: hardware concurrency " << hw << " cannot run the worker path"
@@ -342,17 +572,46 @@ void test_parallel_tree_matches_sequential_tree() {
         return;
     }
 
+    // 10240 factors clear the 50-per-thread threshold for 12 workers. The tree
+    // hands a level to workers once its pair count times the longest
+    // coefficient of its nodes reaches PRODUCT_TREE_SERIAL_WORK_BITS. The wide
+    // leaves have 64-bit coefficients, so the bottom level counts 5120 × 64,
+    // and the next three levels count as much or more: four levels run on
+    // workers. The first three multiply with poly_mul_small, the fourth with
+    // poly_mul_mod after its nodes switched to full-size residues; the levels
+    // above stay on the calling thread.
     Ring ring;
     ring.modulus = lifted_modulus(1013U, 6);
-    const Factors pairs = make_pairs(600, 4242, true);
-    for (const std::vector<Integer>& f : fields()) {
+    const Factors pairs = make_pairs(10240, 4242, true);
+    const size_t levels = std::bit_width(pairs.size() - 1);
+    for (const std::vector<Integer>& f : worker_path_fields()) {
         ring.f = f;
         ring.d = static_cast<uint32_t>(f.size() - 1);
         const auto expected = HenselProductTestPeer::tree(pairs, ring);
         TEST_ASSERT(check_against_oracles("serial tree", expected, pairs, ring));
         for (const size_t threads : {size_t(2), size_t(4), size_t(12)}) {
-            const auto parallel = HenselProductTestPeer::tree_with_threads(pairs, ring, threads);
+            Stats stats;
+            const auto parallel =
+                HenselProductTestPeer::tree_with_threads(pairs, ring, threads, stats);
             TEST_ASSERT(same_coefficients(parallel, expected));
+            TEST_ASSERT(levels_count_every_node(stats, levels));
+            for (const Stats::Level& level : stats.per_level) {
+                TEST_ASSERT(level.workers >= 1);
+                TEST_ASSERT(level.workers <= threads);
+            }
+            // The premise of this case: workers multiplied the bottom four
+            // levels, and the single pair under the root stayed on the calling
+            // thread.
+            for (size_t level = 0; level < 4; ++level) {
+                TEST_ASSERT(stats.per_level[level].workers > 1);
+            }
+            TEST_ASSERT(stats.per_level.back().workers == 1);
+            if (ring.d > 1) {
+                // The leaves are small, and the fourth level consumes full-size
+                // residues only.
+                TEST_ASSERT(stats.per_level[0].small_nodes == stats.per_level[0].nodes);
+                TEST_ASSERT(stats.per_level[3].full_nodes == stats.per_level[3].nodes);
+            }
         }
     }
     std::cout << "  Parallel and sequential trees agree: PASSED" << std::endl;
@@ -367,6 +626,7 @@ int main() {
 
     failed += !run_case(test_identity_and_single_factor);
     failed += !run_case(test_tree_matches_sequential_reference);
+    failed += !run_case(test_small_coefficient_tree_matches_all_modular_tree);
     failed += !run_case(test_parallel_tree_matches_sequential_tree);
 
     if (failed != 0) {
