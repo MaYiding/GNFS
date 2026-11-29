@@ -343,6 +343,14 @@ The PR CI intentionally has three layers:
      `BWKrylovMmapIntegration` contract. This required end-to-end witness
      exercises the real Win32 raw-mapping and compressed positioned-I/O paths
      through Block Wiedemann.
+   - Windows Release also runs `scripts/release_smoke.py` on the `gnfs.exe`
+     it builds, with the same three cases as Release Readiness below. With
+     MSVC, `gnfs.exe` is the only executable linked with `/LTCG`, because the
+     tests link plain objects, and the `instant` tier holds none of the tests
+     that keep LTO with GCC and Clang. The `instant` CLI contract launches
+     `gnfs.exe` only with small inputs for protocol checks, so the smoke
+     step is the only CI run that takes the MSVC product binary through SIQS
+     and GNFS.
    - Windows Release builds with the Ninja generator inside the environment
      that `vcvarsall.bat` sets up, and every matrix row compiles through
      ccache. The Windows row installs ccache with Chocolatey and passes it as
