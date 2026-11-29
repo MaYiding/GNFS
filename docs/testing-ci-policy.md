@@ -298,9 +298,10 @@ diagnostics of the GNFS evidence ladder active in Release builds: the F2
 polynomial classification, which an exhaustive sweep of every monic
 polynomial of degree 1 through 8 compares with brute-force references; the
 classification of the square-root failure logs on the texts that the pipeline
-and the square root emit; the tracking of the attempts that fail without a
-log; the comparison of two polynomial selections; and the UTF-8 cut of a
-message sample.
+and the square root emit; the parsing of the log line that ends each
+square-root attempt with the time of its steps; the tracking of the attempts
+that fail without a log; the comparison of two polynomial selections; and the
+UTF-8 cut of a message sample.
 
 Do not remove `NDEBUG` globally. Fresh-process probes and performance campaigns
 deliberately exercise the optimized Release contract. Migrate legacy unit tests
@@ -343,6 +344,14 @@ The PR CI intentionally has three layers:
      `BWKrylovMmapIntegration` contract. This required end-to-end witness
      exercises the real Win32 raw-mapping and compressed positioned-I/O paths
      through Block Wiedemann.
+   - Windows Release also runs `scripts/release_smoke.py` on the `gnfs.exe`
+     it builds, with the same three cases as Release Readiness below. With
+     MSVC, `gnfs.exe` is the only executable linked with `/LTCG`, because the
+     tests link plain objects, and the `instant` tier holds none of the tests
+     that keep LTO with GCC and Clang. The `instant` CLI contract launches
+     `gnfs.exe` only with small inputs for protocol checks, so the smoke
+     step is the only CI run that takes the MSVC product binary through SIQS
+     and GNFS.
    - Windows Release builds with the Ninja generator inside the environment
      that `vcvarsall.bat` sets up, and every matrix row compiles through
      ccache. The Windows row installs ccache with Chocolatey and passes it as
@@ -503,7 +512,12 @@ and `stress` labels, so the rungs never run there.
 - `gnfs-e2e-ladder` proves that a complete GNFS factorization still succeeds
   above the 25-digit regression level. It runs `GNFS_E2E_Ladder30`,
   `GNFS_E2E_Ladder35`, and `GNFS_E2E_Ladder40`, each with a 1800-second CTest
-  timeout, and a failed rung fails the nightly run.
+  timeout, and a failed rung fails the nightly run. It also uploads
+  `build/Testing/Temporary/` on every outcome as
+  `gnfs-ladder-logs-<run id>-<run attempt>`. The record carries the step
+  timings of each square-root attempt, but the per-level time of the Hensel
+  product trees and the breakdown of `HenselSqrt::compute()` go to stderr, so
+  `LastTest.log` is the only place that keeps them.
 - `gnfs-50d-evidence` collects experimental evidence for one 50-digit
   semiprime through the structured route (`GNFS_E2E_50d`, 14400 seconds). It
   runs only when a manual nightly run selects the `run_50d` input, which
@@ -557,16 +571,18 @@ JSON object fails the step or counts as a failed rung. The object carries:
   `dependencies_tried`, and the lifetime `peak_rss_bytes`;
 - `sqrt_failure_counts` with `sqrt_failure_samples` (the `Warn` and `Error`
   logs of the square root stage counted by category, with up to 20 distinct
-  message texts, and the attempts that ended without a log),
-  `polynomial_mod2` (the type of the selected polynomial modulo 2), and
-  `pairwise_xor_attempted`, `pairwise_xor_dependencies_tried`, and
+  message texts, and the attempts that ended without a failure log),
+  `sqrt_attempt_timings` (the wall-clock time of each step of every attempt of
+  the factor extraction), `polynomial_mod2` (the type of the selected
+  polynomial modulo 2), and `pairwise_xor_attempted`,
+  `pairwise_xor_dependencies_tried`, and
   `dependencies_succeeded_before_pairwise_xor`. They exist to diagnose the
   dependencies that fail in the square root: a record shows which step
-  rejected each failed dependency, or that the pipeline logged nothing for
-  it, how the polynomial factors modulo 2, and whether one dependency or an
-  XOR pair produced the factors. `test_ladder_diagnostics` checks the helpers
-  behind them on every pull request; the ladder itself asserts nothing about
-  them.
+  rejected each failed dependency, where each attempt spent its time, or that
+  the pipeline logged no failure for it, how the polynomial factors modulo 2,
+  and whether one dependency or an XOR pair produced the factors.
+  `test_ladder_diagnostics` checks the helpers behind them on every pull
+  request; the ladder itself asserts nothing about them.
 
 The failure categories overlap. `algebraic_sqrt_failed` and
 `rational_sqrt_failed` count every failed square root, while
@@ -578,7 +594,7 @@ text starts with `Square roots succeeded but both gcds are trivial`. The
 outcome is inherent to the square root, and each valid dependency ends this
 way with probability 1/2 for a semiprime, so a nonzero count is no defect.
 Any other `Warn` or `Error` of that stage counts as `other_square_root`.
-`unlogged_failure` counts the attempts that the pipeline logs nothing about,
+`unlogged_failure` counts the attempts for which the pipeline logs no failure,
 which are the dependencies that fail their verification before either square
 root runs. The record derives it from the progress events, because the next
 attempt, or the end of a run without factors, follows such an attempt without
@@ -587,6 +603,25 @@ therefore either matched to a category or counted as `unlogged_failure`.
 `hensel_related` includes every Couveignes failure of a run that does not set
 `GNFS_FORCE_COUVEIGNES=1`, because the algebraic square root reaches
 Couveignes only after Hensel lifting returns no root.
+
+`sqrt_attempt_timings` lists the attempts of the factor extraction in the
+order in which they ended, the successful one included.
+`Pipeline::extract_factors` ends every attempt with one `Info` log, whether
+or not it yielded factors:
+
+```text
+Square root timings for <label>: verify=<ms>ms materialize=<ms>ms rational=<ms>ms algebraic=<ms>ms gcd=<ms>ms
+```
+
+Each entry holds `label` (`dependency <i>/<n>` for a single dependency or
+`XOR dependency <k>` for a pair) and a wall-clock time in milliseconds for
+each step: `verify_ms` for the verification of the dependency against the
+matrix, `materialize_ms` for the relations that the structured route
+selects (zero on the default route, which materializes nothing),
+`rational_ms` for the rational square root, `algebraic_ms` for the whole
+algebraic square root call with its parity pre-check and Hensel lifting, and
+`gcd_ms` for the two GCD attempts. A step that an attempt never reached
+reports zero, and an attempt that throws leaves no entry.
 
 `polynomial_mod2` describes the polynomial that the rung selected. Its values
 come from a second `select_polynomial()` call with the `Config` of the run,

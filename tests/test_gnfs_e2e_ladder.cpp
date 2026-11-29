@@ -40,10 +40,19 @@
 // counts the Warn and Error messages of that stage by category and stores up
 // to 20 distinct message texts. The pipeline logs a dependency whose square
 // roots both succeed but whose GCDs are all trivial as one of those Warn
-// messages, and it logs nothing for a dependency that fails its
+// messages, and it logs no failure for a dependency that fails its
 // verification, so the progress events of the attempts count the latter as
 // unlogged failures. Together the two account for every dependency before
 // the successful one.
+//
+// The same callback keeps the step timings of every attempt. The pipeline
+// ends each one, the successful one and each one that failed its
+// verification included, with one Info log of the wall-clock time of its
+// steps: the verification against the matrix, the materialization of the
+// selected relations, the rational square root, the algebraic square root,
+// and the GCDs. The record lists them per attempt, in order, as
+// sqrt_attempt_timings, so the time of the square root stage splits by
+// dependency and by step.
 //
 // A heartbeat thread prints one line on stderr per minute while run() is in
 // progress:
@@ -317,9 +326,9 @@ private:
 }
 
 // Counts the structured-route records that the log callback observes, keeps
-// the failure evidence of the square root stage, remembers the root of the
-// polynomial that run() selected, and tracks the attempts of the factor
-// extraction from the progress callback.
+// the failure evidence and the step timings of the square root stage,
+// remembers the root of the polynomial that run() selected, and tracks the
+// attempts of the factor extraction from the progress callback.
 class RouteEvidence final {
 public:
     // `force_couveignes` is set when GNFS_FORCE_COUVEIGNES=1 makes the
@@ -336,6 +345,7 @@ public:
         }
         observe_polynomial_root(entry);
         observe_sqrt_failure(entry);
+        observe_sqrt_timings(entry);
     }
 
     void observe(const ProgressInfo& info) {
@@ -391,6 +401,12 @@ public:
         return sqrt_failure_samples_;
     }
 
+    // The step timings of the attempts, in the order in which they ended.
+    [[nodiscard]] std::vector<diag::SqrtAttemptTimings> sqrt_attempt_timings() const {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        return sqrt_attempt_timings_;
+    }
+
 private:
     // Keeps the root of the "m=<root> time=..." line. The caller holds the
     // mutex.
@@ -434,12 +450,22 @@ private:
         }
     }
 
+    // Keeps the step timings of one attempt that just ended. Any other log
+    // stays unrecorded. The caller holds the mutex.
+    void observe_sqrt_timings(const LogEntry& entry) {
+        const auto timings = diag::parse_sqrt_timings_log(entry);
+        if (timings.has_value()) {
+            sqrt_attempt_timings_.push_back(*timings);
+        }
+    }
+
     mutable std::mutex mutex_;
     size_t structured_filter_records_ = 0;
     size_t structured_matrix_records_ = 0;
     std::optional<std::string> run_polynomial_m_;
     std::array<size_t, diag::kSqrtFailureCategoryCount> sqrt_failure_counts_{};
     std::vector<std::string> sqrt_failure_samples_;
+    std::vector<diag::SqrtAttemptTimings> sqrt_attempt_timings_;
     diag::SqrtAttemptTracker tracker_;
     bool force_couveignes_ = false;
 };
@@ -592,6 +618,9 @@ struct LadderRecord final {
     // and the attempts that failed without a log.
     std::array<size_t, diag::kSqrtFailureCategoryCount> sqrt_failure_counts{};
     std::vector<std::string> sqrt_failure_samples;
+    // The step timings of each attempt of the factor extraction, in the order
+    // in which the attempts ended.
+    std::vector<diag::SqrtAttemptTimings> sqrt_attempt_timings;
     PolynomialMod2Evidence polynomial_mod2;
     // The XOR-pair fallback of the factor extraction started, and how many
     // pairs it tried. dependencies_succeeded_before_pairwise_xor is true when
@@ -613,6 +642,7 @@ void capture_measurements(LadderRecord& record, const StageRecorder& recorder,
     record.structured_matrix_records = evidence.structured_matrix_records();
     record.sqrt_failure_counts = evidence.sqrt_failure_counts();
     record.sqrt_failure_samples = evidence.sqrt_failure_samples();
+    record.sqrt_attempt_timings = evidence.sqrt_attempt_timings();
     record.pairwise_xor_attempted = evidence.pairwise_xor_attempted();
     record.pairwise_xor_dependencies_tried = evidence.pairwise_xor_dependencies_tried();
     record.peak_rss_bytes = gnfs::util::process_memory_snapshot().lifetime_peak_rss_bytes;
@@ -1007,6 +1037,27 @@ void append_bool(std::ostream& os, std::optional<bool> value) {
     }
 }
 
+// Appends the attempts as one array of objects, one per attempt in the order
+// in which they ended. Each object names the attempt and the wall-clock time
+// of its steps in milliseconds.
+void append_sqrt_attempt_timings(std::ostream& os,
+                                 const std::vector<diag::SqrtAttemptTimings>& attempts) {
+    os << '[';
+    for (size_t index = 0; index < attempts.size(); ++index) {
+        if (index > 0) {
+            os << ',';
+        }
+        const diag::SqrtAttemptTimings& timings = attempts[index];
+        os << "{\"label\":" << gnfs::api::json::quote(timings.label)
+           << ",\"verify_ms\":" << timings.verify_ms
+           << ",\"materialize_ms\":" << timings.materialize_ms
+           << ",\"rational_ms\":" << timings.rational_ms
+           << ",\"algebraic_ms\":" << timings.algebraic_ms << ",\"gcd_ms\":" << timings.gcd_ms
+           << '}';
+    }
+    os << ']';
+}
+
 // Appends the polynomial evidence as one object. A property that the
 // evidence could not determine appears as null.
 void append_polynomial_mod2(std::ostream& os, const PolynomialMod2Evidence& evidence) {
@@ -1116,6 +1167,8 @@ void emit_record(std::ostream& os, const LadderRecord& record) {
     }
     os << "},\"sqrt_failure_samples\":";
     append_text_array(os, record.sqrt_failure_samples);
+    os << ",\"sqrt_attempt_timings\":";
+    append_sqrt_attempt_timings(os, record.sqrt_attempt_timings);
     os << ",\"polynomial_mod2\":";
     append_polynomial_mod2(os, record.polynomial_mod2);
     os << ",\"pairwise_xor_attempted\":" << (record.pairwise_xor_attempted ? "true" : "false")

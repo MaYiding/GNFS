@@ -587,6 +587,28 @@ jobs:
           --timeout 60 `
           --no-tests=error
 
+    # With MSVC, gnfs.exe is the only /LTCG product of the build, because the
+    # tests link plain objects (see "Link-Time Optimization (LTO)" in
+    # CMakeLists.txt). The instant tests above launch it only for CLI
+    # protocol checks on small inputs, which trial division and Pollard's
+    # rho factor. This step runs the three release smoke cases of
+    # scripts/release_smoke.py on it, a 30-digit SIQS factorization and a
+    # 25-digit GNFS factorization among them, so that every CI round runs
+    # the product configuration. The step stays in the repository root,
+    # because the script path and build/gnfs.exe are relative to it. PATH is
+    # set like in the ctest steps: gnfs.exe loads the GMP DLL from the vcpkg
+    # runtime directory.
+    - name: Smoke-test the product (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $vcpkgBin = Join-Path $env:VCPKG_ROOT "installed\x64-windows\bin"
+        if (!(Test-Path -LiteralPath $vcpkgBin -PathType Container)) {
+          throw "vcpkg runtime directory is missing: $vcpkgBin"
+        }
+        $env:PATH = "$vcpkgBin;$env:PATH"
+        python scripts/release_smoke.py --executable build/gnfs.exe
+
   linux-release-gate:
     name: Linux x86_64 Release deep gate
     runs-on: ubuntu-24.04
