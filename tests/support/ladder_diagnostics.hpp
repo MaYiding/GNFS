@@ -4,9 +4,10 @@
 // writes into its record: the classification of the selected polynomial over
 // F2, the classification of the square-root failure logs, the tracking of the
 // attempts that fail without a log, the step timings of every square-root
-// attempt, the comparison of two polynomial selections, the UTF-8 cut of a
-// message sample, and the heartbeat line that the ladder prints on stderr. The
-// ladder binary runs only nightly and asserts nothing about them, so
+// attempt, the timings of the sieve stage and of the linear algebra phase, the
+// comparison of two polynomial selections, the UTF-8 cut of a message sample,
+// and the heartbeat line that the ladder prints on stderr. The ladder binary
+// runs only nightly and asserts nothing about them, so
 // tests/test_ladder_diagnostics.cpp checks them on every pull request.
 
 #include <gnfs/api/progress.hpp>
@@ -594,6 +595,248 @@ parse_sqrt_timings_log(const gnfs::api::LogEntry& entry) {
         !take_field(kRationalField, timings.rational_ms) ||
         !take_field(kAlgebraicField, timings.algebraic_ms) ||
         !take_field(kGcdField, timings.gcd_ms)) {
+        return std::nullopt;
+    }
+    // Nothing may follow the last field.
+    if (!message.empty()) {
+        return std::nullopt;
+    }
+    return timings;
+}
+
+// ============================================================
+// Timings of the sieve stage and of the linear algebra
+// ============================================================
+
+// The local sieve route ends with two Info logs. The first carries the
+// wall-clock time of the two halves of every batch, in seconds with three
+// decimals, as Pipeline::sieve_and_collect_impl writes them. The second
+// carries the lattice sieve steps of every batch worker added together, in
+// whole milliseconds, which is no wall-clock time of the stage:
+//
+//   Sieve timings for <sq_count> special-q: generation=<s>s cofactor=<s>s
+//   Sieve thread-time: basis=<ms>ms lattice_params=<ms>ms init=<ms>ms
+//   small_primes=<ms>ms large_primes=<ms>ms collect=<ms>ms retries=<n>
+constexpr std::string_view kSieveTimingsPrefix = "Sieve timings for ";
+constexpr std::string_view kSpecialQField = " special-q: generation=";
+constexpr std::string_view kCofactorField = " cofactor=";
+constexpr std::string_view kSieveThreadTimePrefix = "Sieve thread-time: basis=";
+constexpr std::string_view kLatticeParamsField = " lattice_params=";
+constexpr std::string_view kInitField = " init=";
+constexpr std::string_view kSmallPrimesField = " small_primes=";
+constexpr std::string_view kLargePrimesField = " large_primes=";
+constexpr std::string_view kCollectField = " collect=";
+constexpr std::string_view kRetriesField = " retries=";
+
+// Reads a nonnegative decimal count from the start of `text`, stores it in
+// `value`, and removes the digits. A count with no digit or with more than 18
+// digits, which no run reaches, is malformed.
+[[nodiscard]] inline bool take_decimal_count(std::string_view& text, uint64_t& value) noexcept {
+    size_t digits = 0;
+    while (digits < text.size() && text[digits] >= '0' && text[digits] <= '9') {
+        ++digits;
+    }
+    if (digits == 0 || digits > 18) {
+        return false;
+    }
+    uint64_t parsed = 0;
+    for (size_t index = 0; index < digits; ++index) {
+        parsed = parsed * 10U + static_cast<uint64_t>(text[index] - '0');
+    }
+    text.remove_prefix(digits);
+    value = parsed;
+    return true;
+}
+
+// Reads a count of seconds from the start of `text`: whole seconds, a decimal
+// point, exactly three digits, and "s". Stores the value in `seconds` and
+// removes the text. The pipeline prints the time that way, in the classic
+// locale. More than 12 digits before the point, which no run reaches, is
+// malformed, so the count in milliseconds still fits its type.
+[[nodiscard]] inline bool take_seconds(std::string_view& text, double& seconds) noexcept {
+    uint64_t whole = 0;
+    if (!take_decimal_count(text, whole) || whole > 999999999999ULL || !take_prefix(text, ".")) {
+        return false;
+    }
+    uint64_t fraction = 0;
+    for (size_t index = 0; index < 3; ++index) {
+        if (text.empty() || text[0] < '0' || text[0] > '9') {
+            return false;
+        }
+        fraction = fraction * 10U + static_cast<uint64_t>(text[0] - '0');
+        text.remove_prefix(1);
+    }
+    if (!take_prefix(text, "s")) {
+        return false;
+    }
+    // One division of the count in milliseconds rounds once, so the value is
+    // the double nearest to the printed decimal.
+    seconds = static_cast<double>(whole * 1000U + fraction) / 1000.0;
+    return true;
+}
+
+// The timings of the sieve stage: the number of special-q that it processed
+// and the wall-clock time of its two halves over every batch, in seconds.
+struct SieveStageTimings final {
+    uint64_t special_q = 0;
+    // Candidate generation: the lattice sieve of every batch, on the pipeline
+    // thread's clock.
+    double generation_s = 0.0;
+    // The cofactorization of the candidates of every batch.
+    double cofactor_s = 0.0;
+
+    [[nodiscard]] bool operator==(const SieveStageTimings&) const = default;
+};
+
+// Parses the first summary log of the sieve stage. Only an Info entry whose
+// message has the shape above counts, whatever its phase. A message without
+// the count, without one of the two times, with a time in another shape, or
+// with text after the last time yields no timings rather than a partial
+// record.
+[[nodiscard]] inline std::optional<SieveStageTimings>
+parse_sieve_timings_log(const gnfs::api::LogEntry& entry) {
+    if (entry.level != gnfs::api::LogLevel::Info) {
+        return std::nullopt;
+    }
+    std::string_view message = entry.message;
+    if (!take_prefix(message, kSieveTimingsPrefix)) {
+        return std::nullopt;
+    }
+    SieveStageTimings timings;
+    if (!take_decimal_count(message, timings.special_q) || !take_prefix(message, kSpecialQField) ||
+        !take_seconds(message, timings.generation_s) || !take_prefix(message, kCofactorField) ||
+        !take_seconds(message, timings.cofactor_s)) {
+        return std::nullopt;
+    }
+    // Nothing may follow the last time.
+    if (!message.empty()) {
+        return std::nullopt;
+    }
+    return timings;
+}
+
+// The lattice sieve steps of every batch worker of the sieve stage added
+// together, in whole milliseconds. Each worker measures a step on its own
+// clock, so the sum can exceed the wall-clock time of the stage. An adaptive
+// retry adds the steps of its pass and counts in retries.
+struct SieveThreadTime final {
+    // The initial lattice basis of every special-q and the basis of every
+    // adaptive retry.
+    uint64_t basis_ms = 0;
+    // The lattice parameters of the factor-base primes.
+    uint64_t lattice_params_ms = 0;
+    // The zeroing of the sieve array.
+    uint64_t init_ms = 0;
+    // The row sieve of the small primes.
+    uint64_t small_primes_ms = 0;
+    // The bucket sieve of the large primes, or their row sieve.
+    uint64_t large_primes_ms = 0;
+    // The collection of the candidates.
+    uint64_t collect_ms = 0;
+    uint64_t retries = 0;
+
+    [[nodiscard]] bool operator==(const SieveThreadTime&) const = default;
+};
+
+// Parses the second summary log of the sieve stage. Only an Info entry whose
+// message has the shape above counts, whatever its phase. A message that
+// lacks a field, holds a value that is not a nonnegative count, or carries
+// text after the last field yields no timings rather than a partial record.
+[[nodiscard]] inline std::optional<SieveThreadTime>
+parse_sieve_thread_time_log(const gnfs::api::LogEntry& entry) {
+    if (entry.level != gnfs::api::LogLevel::Info) {
+        return std::nullopt;
+    }
+    std::string_view message = entry.message;
+    if (!take_prefix(message, kSieveThreadTimePrefix)) {
+        return std::nullopt;
+    }
+    SieveThreadTime timings;
+    // The first field follows the prefix; each later one after the unit of
+    // the previous time.
+    const auto take_field = [&](std::string_view name, uint64_t& milliseconds) {
+        return take_prefix(message, name) && take_milliseconds(message, milliseconds);
+    };
+    if (!take_milliseconds(message, timings.basis_ms) ||
+        !take_field(kLatticeParamsField, timings.lattice_params_ms) ||
+        !take_field(kInitField, timings.init_ms) ||
+        !take_field(kSmallPrimesField, timings.small_primes_ms) ||
+        !take_field(kLargePrimesField, timings.large_primes_ms) ||
+        !take_field(kCollectField, timings.collect_ms) || !take_prefix(message, kRetriesField) ||
+        !take_decimal_count(message, timings.retries)) {
+        return std::nullopt;
+    }
+    // Nothing may follow the last field.
+    if (!message.empty()) {
+        return std::nullopt;
+    }
+    return timings;
+}
+
+// Every solve of the linear algebra phase ends with one Info log of the
+// wall-clock time of its steps, in whole milliseconds, and of the dimensions
+// of the matrix that the structured Gaussian elimination (SGE) left:
+//
+//   Linear algebra timings: build=<ms>ms trim=<ms>ms sge=<ms>ms
+//   block_lanczos=<ms>ms block_wiedemann=<ms>ms expand=<ms>ms rows=<n> cols=<n>
+constexpr std::string_view kLinalgTimingsPrefix = "Linear algebra timings: build=";
+constexpr std::string_view kTrimField = " trim=";
+constexpr std::string_view kSgeField = " sge=";
+constexpr std::string_view kBlockLanczosField = " block_lanczos=";
+constexpr std::string_view kBlockWiedemannField = " block_wiedemann=";
+constexpr std::string_view kExpandField = " expand=";
+constexpr std::string_view kRowsField = " rows=";
+constexpr std::string_view kColsField = " cols=";
+
+// The timings of the linear algebra phase, in whole milliseconds. A step that
+// the phase skipped reports zero.
+struct LinalgTimings final {
+    // The matrix build with its diagnostics.
+    uint64_t build_ms = 0;
+    // The rebuild from the rows that survive the trim of the excess.
+    uint64_t trim_ms = 0;
+    // The SGE with its diagnostics.
+    uint64_t sge_ms = 0;
+    // Block Lanczos, which runs on a matrix with excess only.
+    uint64_t block_lanczos_ms = 0;
+    // Block Wiedemann, which runs when Block Lanczos found no dependency or
+    // the matrix is thin.
+    uint64_t block_wiedemann_ms = 0;
+    // The validation of the dependencies and their expansion to the rows of
+    // the built matrix.
+    uint64_t expand_ms = 0;
+    // The dimensions of the SGE-reduced matrix that the solvers received.
+    uint64_t sge_rows = 0;
+    uint64_t sge_cols = 0;
+
+    [[nodiscard]] bool operator==(const LinalgTimings&) const = default;
+};
+
+// Parses the summary log of the linear algebra phase. Only an Info entry
+// whose message has the shape above counts, whatever its phase. A message
+// that lacks a field, holds a value that is not a nonnegative count, or
+// carries text after the last field yields no timings rather than a partial
+// record.
+[[nodiscard]] inline std::optional<LinalgTimings>
+parse_linalg_timings_log(const gnfs::api::LogEntry& entry) {
+    if (entry.level != gnfs::api::LogLevel::Info) {
+        return std::nullopt;
+    }
+    std::string_view message = entry.message;
+    if (!take_prefix(message, kLinalgTimingsPrefix)) {
+        return std::nullopt;
+    }
+    LinalgTimings timings;
+    const auto take_field = [&](std::string_view name, uint64_t& milliseconds) {
+        return take_prefix(message, name) && take_milliseconds(message, milliseconds);
+    };
+    if (!take_milliseconds(message, timings.build_ms) || !take_field(kTrimField, timings.trim_ms) ||
+        !take_field(kSgeField, timings.sge_ms) ||
+        !take_field(kBlockLanczosField, timings.block_lanczos_ms) ||
+        !take_field(kBlockWiedemannField, timings.block_wiedemann_ms) ||
+        !take_field(kExpandField, timings.expand_ms) || !take_prefix(message, kRowsField) ||
+        !take_decimal_count(message, timings.sge_rows) || !take_prefix(message, kColsField) ||
+        !take_decimal_count(message, timings.sge_cols)) {
         return std::nullopt;
     }
     // Nothing may follow the last field.

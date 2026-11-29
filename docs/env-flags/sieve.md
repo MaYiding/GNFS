@@ -220,6 +220,52 @@ RSS 采样策略为 `first_max_candidates`。Pipeline 只在当前批次候选�
 但仍保留全部 `SieveResult`。`after_cofactor` 在 candidate workers、chunk scratch
 和 worker-local `Cofactorizer` 析构后采样，此时输入与归并前输出仍在内存。
 
+---
+
+## Sieve Step Timings (SieveResult::timings)
+
+`LatticeSieve` 为每个 special-q 分段量墙钟时间，结果记在 `SieveResult::timings`，类型是
+`sieve::SieveTimings`，整型毫秒。它不是 `GNFS_*` 开关，也不改变任何计算：计时只在两个
+步骤之间读一次 `std::chrono::steady_clock`，不进入任何筛法判断。
+
+- **计时点**（`include/gnfs/sieve/lattice_sieve.hpp`）：
+  - `basis_ms`：初始格基 `initial_basis_for_special_q_()`，以及 `GNFS_ADAPTIVE_LATTICE=1`
+    时每次 retry 之前 `try_perturb_and_rereduce()` 算出的新格基。
+  - `init_ms`：`init_sieve_array()`，把筛数组清零。
+  - `lattice_params_ms`：`build_prime_entries()`，预计算全部因子基素数的格参数。
+  - `small_primes_ms`：Phase A，小素数的 `sieve_row_major()`。
+  - `large_primes_ms`：Phase B，大素数的 `sieve_bucket_region()`；大素数不足 100 个时是
+    `sieve_row_major()`。
+  - `collect_ms`：`collect_candidates()`。
+  - `retries`：adaptive retry 重筛区域的次数。retry 的五段计入上面的计数器，所以一个
+    special-q 的计数器是首轮与全部 retry 之和。
+- **不在计时内的部分**：小素数与大素数的拆分，连同 `flags==2` 的全局命中。宽度超过
+  32768 的 region 把全部素数送进 bucket 路径，整段计入 `large_primes_ms`，
+  `small_primes_ms` 保持 0。
+- **各工作线程墙钟之和**：计时只放在调用这些步骤的那一层。`sieve_row_major()` 与
+  `sieve_bucket_region()` 内部会再起 worker 线程，那一段的时间是调用线程等到这些线程
+  结束的墙钟。Pipeline 的每个批处理 worker 各有一个 `LatticeSieve`，
+  `SieveTimings::accumulate()` 把各 special-q 的计数器相加，所以汇总值是各 worker 墙钟
+  之和，可以大于阶段的真实墙钟；阶段的墙钟看 `timings.sieve_s` 与
+  `timings.candidate_generation_s`。
+- **汇总日志**（`src/api/pipeline.cpp`，本地 route 的 `done:` 行之后，各一行 `Info`）：
+
+  ```text
+  Sieve timings for <sq_count> special-q: generation=<s>s cofactor=<s>s
+  Sieve thread-time: basis=<ms>ms lattice_params=<ms>ms init=<ms>ms small_primes=<ms>ms large_primes=<ms>ms collect=<ms>ms retries=<n>
+  ```
+
+  第一行的两个数是 `timings.candidate_generation_s` 与 `timings.candidate_cofactor_s`，
+  即候选生成与余因子分解两个半程的累计墙钟，单位秒，三位小数，用 classic locale 输出，
+  小数点不受进程 locale 影响。第二行是上面六个 `*_ms` 与 `retries` 在全部批次上的和。
+  `GNFS_DISTRIBUTED_SIEVE_WORKERS` 启用时不走本地 route，这两行不出现；从 checkpoint
+  恢复已有语料而不再筛时，两行里的时间都是 0。
+- **测试**：`tests/test_adaptive_lattice.cpp` 的 `test_lattice_sieve_integration` 核对
+  `retries` 与 manager 的 telemetry 一致，manager 关闭时为 0；`tests/test_api.cpp` 的
+  `test_pipeline_step_by_step` 核对两行日志各出现一次；`tests/test_ladder_diagnostics.cpp`
+  解析这两行。阶梯记录把它们写进 `sieve_timings`，字段见
+  [testing-ci-policy.md](../testing-ci-policy.md)。
+
 ## Distributed Sieve Route (`GNFS_DISTRIBUTED_SIEVE_WORKERS`)
 
 `GNFS_DISTRIBUTED_SIEVE_WORKERS=N` 启用 POSIX 多进程 distributed sieve，`N` 的合法范围

@@ -1325,6 +1325,23 @@ bool test_pipeline_step_by_step() {
 
     Pipeline pipeline(n, cfg);
 
+    // The sieve stage ends with two Info logs of its timings, and a solve ends
+    // with one; the ladder diagnostics parse the three lines. The times vary
+    // from run to run, so what the count checks is that each line appears
+    // once and in the shape the parsers accept.
+    size_t sieve_timings_logs = 0;
+    size_t sieve_thread_time_logs = 0;
+    size_t linalg_timings_logs = 0;
+    pipeline.set_log_callback([&](const LogEntry& entry) {
+        if (gnfs::tests::support::parse_sieve_timings_log(entry)) {
+            ++sieve_timings_logs;
+        } else if (gnfs::tests::support::parse_sieve_thread_time_log(entry)) {
+            ++sieve_thread_time_logs;
+        } else if (gnfs::tests::support::parse_linalg_timings_log(entry)) {
+            ++linalg_timings_logs;
+        }
+    });
+
     auto ctx = pipeline.select_polynomial();
     TEST_ASSERT(ctx.degree() >= 3);
 
@@ -1333,6 +1350,10 @@ bool test_pipeline_step_by_step() {
     TEST_ASSERT(fb.algebraic_count() > 0);
 
     auto reduction = pipeline.sieve_and_collect(ctx, fb);
+    if (sieve_timings_logs != 1 || sieve_thread_time_logs != 1 || linalg_timings_logs != 0) {
+        std::cout << "(sieve stage did not log its two timing summaries) ";
+        return false;
+    }
     if (pipeline.stats().relations_after_filter != reduction.stats.output_relations ||
         pipeline.stats().singletons_removed != reduction.stats.singleton_rows_removed ||
         pipeline.stats().merged_relations != reduction.stats.merged_relations ||
@@ -1386,6 +1407,10 @@ bool test_pipeline_step_by_step() {
     reduction.stats.strategy = gnfs::relation::ReductionStrategy::Structured;
     auto mr = pipeline.solve_matrix(std::move(reduction), fb, ctx);
     TEST_ASSERT(!mr.dependencies.empty());
+    if (linalg_timings_logs != 1) {
+        std::cout << "(solve did not log its timing summary) ";
+        return false;
+    }
     if (!mr.owns_relation_corpus() || !mr.relations.empty() ||
         mr.structured_row_to_relation().size() != mr.matrix.num_rows() ||
         mr.relation_count() != mr.matrix.num_rows()) {

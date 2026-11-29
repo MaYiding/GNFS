@@ -266,23 +266,32 @@ case. This resource-sensitive test is excluded from smoke; allocation injection
 does not claim direct coverage of operating-system thread-creation errors.
 
 The `HenselProductWorkerFailure` fast contract reaches inner product workers
-through the public square-root API with outer prime parallelism disabled. It
-injects one worker allocation failure, requires propagation to the caller, and
-checks a same-instance retry against a known square modulo 65. Its checks stay
-active in Release. A single-worker host verifies the healthy arithmetic result
-but cannot exercise the worker failure. The `JoiningThread` contract separately
-covers indexed launch failures in the reused joined-worker primitive.
+through the public square-root API with outer prime parallelism disabled. Its
+factor count clears the two gates that keep a product tree on the calling
+thread: the 50 factors per thread of `compute_product_mod_parallel()` and the
+work bound of a level in `compute_product_mod_tree()`. It injects one worker
+allocation failure, requires propagation to the caller, and checks a
+same-instance retry against a known square modulo 65. Its checks stay active in
+Release. A single-worker host verifies the healthy arithmetic result but cannot
+exercise the worker failure. The `JoiningThread` contract separately covers
+indexed launch failures in the reused joined-worker primitive.
 
 The `HenselProductTree` instant contract pins the balanced product tree of the
 Hensel lift to the sequential accumulation it replaced. It compares the tree, on
 one thread and on up to 12 workers, with a sequential reference that calls the
 same `poly_mul_mod` and with an independent schoolbook oracle, for several
-primes, prime-power moduli, degrees, and factor counts from zero to 300. Its
-checks stay active in Release. A single-worker host skips only the worker-path
-comparison. The binary also runs in the narrow ThreadSanitizer lane, which
-reports a race between the workers of one level no matter how the threads are
-scheduled; the value comparison alone only exposes such a race when the
-scheduling happens to show it.
+primes, prime-power moduli, degrees, and factor counts from zero to 300. A
+third case does the same for the small-coefficient path of the tree, in degrees
+two to five and for the monic leading coefficient and the composite leading
+coefficients 12 and 60: the tree with its default bound, the all-modular tree
+with a bound of zero, and the reference agree bit for bit, and the level
+statistics show where each tree switches to full-size residues. The worker-path
+case runs at 10240 factors, the size at which its bottom four levels reach the
+work bound and run on workers. Its checks stay active in Release. A
+single-worker host skips only the worker-path comparison. The binary also runs
+in the narrow ThreadSanitizer lane, which reports a race between the workers of
+one level no matter how the threads are scheduled; the value comparison alone
+only exposes such a race when the scheduling happens to show it.
 The `SieveIntegration` fast contract keeps polynomial selection and context
 verification, non-empty special-Q and candidate flow, candidate lattice and
 coprimality invariants, relation classification, and degenerate-region
@@ -299,9 +308,10 @@ polynomial classification, which an exhaustive sweep of every monic
 polynomial of degree 1 through 8 compares with brute-force references; the
 classification of the square-root failure logs on the texts that the pipeline
 and the square root emit; the parsing of the log line that ends each
-square-root attempt with the time of its steps; the tracking of the attempts
-that fail without a log; the comparison of two polynomial selections; and the
-UTF-8 cut of a message sample.
+square-root attempt with the time of its steps; the parsing of the summary
+logs of the sieve stage and of the linear algebra phase; the tracking of the
+attempts that fail without a log; the comparison of two polynomial selections;
+and the UTF-8 cut of a message sample.
 
 Do not remove `NDEBUG` globally. Fresh-process probes and performance campaigns
 deliberately exercise the optimized Release contract. Migrate legacy unit tests
@@ -337,7 +347,7 @@ The PR CI intentionally has three layers:
      `scripts/test.sh run` steps. They are `slow` entries, so the label filter
      does not select them.
    - macOS Release also passes a thin link-time optimization (ThinLTO) cache
-     directory to the linker and saves it with `actions/cache`, because the
+     directory to the linker and caches it with `actions/cache`, because the
      ThinLTO links of the 279 executables still take about seven and a half
      minutes when ccache answers every compile.
    - Windows Release runs `instant` plus the targeted fast
@@ -377,6 +387,16 @@ The PR CI intentionally has three layers:
      its 80-child durable-publication campaign without changing child deadlines
      or the `fast` tier.
    - Proves that the ordinary POSIX path transport builds and runs on musl, while production campaign admission rejects the unavailable authenticated profile without creating the journal lock, header, artifact entries, or launch marker.
+
+Every cache step of `.github/workflows/ci.yml` is an `actions/cache/restore` step that runs on every ref, followed by an `actions/cache/save` step with the same key and path that runs on `main` alone (`github.ref == 'refs/heads/main'`). A pull request therefore restores the newest entry of the default branch, through its exact key or the `restore-keys` prefix, and writes no entry. The repository shares one 10 GB cache quota, from which GitHub evicts the least recently used entry, and an entry under `refs/pull/<number>/merge` serves only that pull request. A pull request used to save about 2.6 GB per CI round (the ccache directories, the vcpkg binary cache, and the ThinLTO cache), so three pull requests running at the same time exceeded the quota, evicted the entries of `main`, and left the next pull request with a cold build: the Windows row of PR #455 answered 0 of 390 compiles from ccache and built for 23 minutes, against 1 minute and 22 seconds for a job with a warm cache (2026-11-29). A push to `dev` restores the entries of `main` in the same way and saves none.
+
+To measure a warm cache in the scope of `main` itself, run the workflow on `main` twice in a row:
+
+```bash
+gh workflow run ci.yml --ref main
+```
+
+The first run restores the newest entries of `main` and saves entries for the current source hash, and the second run hits those keys exactly. The run of a pull request shows a different state: it restores the newest entry of `main` by the `restore-keys` prefix whenever its sources differ, so its hit counts describe the entries of `main`, and it adds nothing to the quota.
 
 Test checks are active in Release builds as well: tests use `TEST_ASSERT` or `GNFS_TEST_CHECK` instead of `assert()`, so every Release row above verifies the same conditions as a Debug run of the same test.
 
@@ -580,9 +600,12 @@ JSON object fails the step or counts as a failed rung. The object carries:
   dependencies that fail in the square root: a record shows which step
   rejected each failed dependency, where each attempt spent its time, or that
   the pipeline logged no failure for it, how the polynomial factors modulo 2,
-  and whether one dependency or an XOR pair produced the factors.
-  `test_ladder_diagnostics` checks the helpers behind them on every pull
-  request; the ladder itself asserts nothing about them.
+  and whether one dependency or an XOR pair produced the factors;
+- `sieve_timings` and `linalg_timings` (the step timings of the sieve stage
+  and of the linear algebra phase). They exist to show which step of each
+  stage takes the time.
+`test_ladder_diagnostics` checks the helpers behind them on every pull
+request; the ladder itself asserts nothing about them.
 
 The failure categories overlap. `algebraic_sqrt_failed` and
 `rational_sqrt_failed` count every failed square root, while
@@ -623,6 +646,54 @@ algebraic square root call with its parity pre-check and Hensel lifting, and
 `gcd_ms` for the two GCD attempts. A step that an attempt never reached
 reports zero, and an attempt that throws leaves no entry.
 
+`sieve_timings` summarizes the sieve stage of the local route from the two
+`Info` logs that `Pipeline::sieve_and_collect` emits after its `done:` line:
+
+```text
+Sieve timings for <sq_count> special-q: generation=<s>s cofactor=<s>s
+Sieve thread-time: basis=<ms>ms lattice_params=<ms>ms init=<ms>ms small_primes=<ms>ms large_primes=<ms>ms collect=<ms>ms retries=<n>
+```
+
+The object holds `special_q` (the number of special-q that the stage processed)
+and, in seconds with three decimals, `generation_s` and `cofactor_s`, the
+wall-clock time of candidate generation and of candidate cofactorization over
+every batch. The lattice sieve steps follow in milliseconds, added over every
+batch worker: `thread_basis_ms` for the initial lattice basis of every
+special-q and the basis of every adaptive retry,
+`thread_lattice_params_ms` for the lattice parameters of the factor-base
+primes, `thread_init_ms` for zeroing the sieve array,
+`thread_small_primes_ms` for the row sieve of the small primes,
+`thread_large_primes_ms` for the sieve of the large primes,
+`thread_collect_ms` for collecting the candidates, and `retries` for the
+adaptive retries. Each batch worker measures the steps on its own clock, so
+the six `thread_*` sums are wall-clock times per worker added together, and
+they can exceed the `wall_seconds` of `sieve_collect`. A stage that sieved
+nothing reports zeros. The field is `null` when the run logged only one of
+the two lines or none.
+
+`linalg_timings` summarizes the latest solve of the linear algebra phase from
+the `Info` log that `Pipeline::matrix_phase` emits before it returns the
+dependencies:
+
+```text
+Linear algebra timings: build=<ms>ms trim=<ms>ms sge=<ms>ms block_lanczos=<ms>ms block_wiedemann=<ms>ms expand=<ms>ms rows=<n> cols=<n>
+```
+
+It holds a wall-clock time in milliseconds for each step: `build_ms` for the
+matrix build with its statistics and diagnostics, `trim_ms` for the rebuild
+from the rows that survive the trim of the excess, `sge_ms` for structured
+Gaussian elimination (SGE) with its diagnostics, `block_lanczos_ms` for Block
+Lanczos, `block_wiedemann_ms` for Block Wiedemann, and `expand_ms` for the
+validation of the dependencies and their expansion to the rows of the built
+matrix. A step that the phase skipped reports zero: a matrix with little
+excess skips the trim, a thin SGE-reduced matrix skips Block Lanczos, and
+Block Lanczos that finds dependencies skips Block Wiedemann. `sge_rows` and
+`sge_cols` are the dimensions of the SGE-reduced matrix, while `matrix_rows`
+and `matrix_cols` are those of the matrix before SGE. The field is `null`
+when no solve logged the line.
+
+A run with several sieve stages or solves keeps the latest summary of each.
+
 `polynomial_mod2` describes the polynomial that the rung selected. Its values
 come from a second `select_polynomial()` call with the `Config` of the run,
 made before the measured interval:
@@ -651,11 +722,12 @@ otherwise.
 produced the factors and `null` when GNFS produced none.
 
 Statistics are `null` when `Pipeline::run()` threw before it published them;
-the stage timings, the structured-route counts, the square-root evidence, and
-the peak RSS stay in the record. A timeout kills the process before it prints,
-so a missing line means that the rung never finished. While `Pipeline::run()`
-is in progress, a heartbeat thread therefore prints one line on stderr per
-minute:
+the stage timings, the structured-route counts, the square-root evidence, the
+sieve and linear algebra summaries that the pipeline logged before the throw,
+and the peak RSS stay in the record. A timeout kills the process before it
+prints, so a missing line means that the rung never finished. While
+`Pipeline::run()` is in progress, a heartbeat thread therefore prints one line
+on stderr per minute:
 
 ```text
 GNFS_E2E_HEARTBEAT elapsed=<seconds> phase=<stage> progress=<percent>% last_log=<summary>

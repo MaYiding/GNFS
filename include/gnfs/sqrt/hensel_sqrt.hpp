@@ -59,6 +59,24 @@ public:
         bool verbose = false;
     };
 
+    /// Work bound below which a level of the product tree stays on the calling
+    /// thread. compute_product_mod_tree states the estimate it applies to.
+    ///
+    /// The value is an order-of-magnitude choice, not a benchmark. Below the
+    /// bound a level has at most 4096 pairs of one-limb coefficients, and a
+    /// node with such coefficients costs on the order of a microsecond, so the
+    /// level stays within a few milliseconds on one thread. Longer
+    /// coefficients admit proportionally fewer pairs; their multiplications
+    /// are dearer, but not enough to lift the level above that range at the
+    /// sizes a tree meets. Launching and joining a worker group of a few
+    /// threads costs on the order of a tenth of a millisecond, so a level
+    /// below the bound gains little from workers.
+    static constexpr size_t PRODUCT_TREE_SERIAL_WORK_BITS = size_t{1} << 18;
+    /// Smallest bit length that sizes a node of the product tree. A node with
+    /// short coefficients pays its allocations and calls whatever the values
+    /// are, which is the cost of a one-limb coefficient.
+    static constexpr size_t PRODUCT_TREE_MIN_NODE_BITS = 64;
+
     HenselSqrt() = default;
     explicit HenselSqrt(const Config& config) : config_(config) {}
 
@@ -1485,8 +1503,11 @@ private:
     struct ProductTreeStats {
         /// One pairwise-multiplication level of the tree.
         struct Level {
-            size_t nodes = 0; // nodes of the level that this level consumes
-            long long ms = 0; // wall-clock time of the level
+            size_t nodes = 0;       // nodes of the level that this level consumes
+            size_t small_nodes = 0; // consumed nodes still on the small-coefficient path
+            size_t full_nodes = 0;  // consumed nodes that are canonical full-size residues
+            size_t workers = 1;     // threads that multiplied the pairs of the level
+            long long ms = 0;       // wall-clock time of the level
         };
         size_t levels = 0; // number of pairwise-multiplication levels
         long long ms = 0;  // wall-clock time of the whole tree
@@ -1496,35 +1517,127 @@ private:
         std::vector<Level> per_level;
     };
 
+    /// One node of the product tree: a representative of the element that the
+    /// node stands for, with the bookkeeping the tree needs.
+    struct ProductNode {
+        std::vector<Integer> coefficients;
+        // Reduction steps of poly_mul_small since the leaves. The node stands
+        // for f[d]^scale_steps times the product of its factors.
+        size_t scale_steps = 0;
+        // Bit length that sizes the arithmetic of the node: its longest
+        // coefficient while it is small, the bit length of the modulus once it
+        // is a canonical residue.
+        size_t bits = 0;
+        // Every coefficient is shorter than the small-coefficient bound, so
+        // the tree multiplies this node with poly_mul_small.
+        bool small = false;
+    };
+
+    /// Default bound of the small-coefficient path of the product tree: half
+    /// the bit length of the modulus.
+    [[nodiscard]] static size_t default_small_coefficient_bits(const Integer& modulus) {
+        return modulus.bit_length() / 2;
+    }
+
+    /// True when f[d] has an inverse modulo the modulus, which the product
+    /// tree needs to divide out the scale of poly_mul_small.
+    [[nodiscard]] static bool has_invertible_lead(const std::vector<Integer>& f, uint32_t d,
+                                                  const Integer& modulus) {
+        Integer f_lead(f[d]);
+        canonicalize_mod(f_lead, modulus);
+        if (f_lead.is_one())
+            return true;
+        Integer common_divisor;
+        mpz_gcd(common_divisor.get_mpz(), f_lead.get_mpz(), modulus.get_mpz());
+        return common_divisor.is_one();
+    }
+
+    /// Reduce one value into [0, modulus).
+    static void canonicalize_mod(Integer& value, const Integer& modulus) {
+        value %= modulus;
+        if (value.is_negative())
+            value += modulus;
+    }
+
+    /// Reduce every coefficient into [0, modulus).
+    static void canonicalize_mod(std::vector<Integer>& coefficients, const Integer& modulus) {
+        for (Integer& coefficient : coefficients)
+            canonicalize_mod(coefficient, modulus);
+    }
+
+    /// Bit length of the longest coefficient of a polynomial.
+    [[nodiscard]] static size_t longest_coefficient_bits(const std::vector<Integer>& coefficients) {
+        size_t bits = 0;
+        for (const Integer& coefficient : coefficients)
+            bits = std::max(bits, coefficient.bit_length());
+        return bits;
+    }
+
+    /// Size a node that was just built and choose its path. A node whose
+    /// coefficients are all shorter than `small_bits` bits stays small and
+    /// keeps its signed exact representative. Every other node is reduced into
+    /// [0, modulus) here, so the modular multiplications and the caller of the
+    /// root receive canonical residues.
+    static void settle_product_node(ProductNode& node, const Integer& modulus, size_t modulus_bits,
+                                    size_t small_bits) {
+        const size_t bits = longest_coefficient_bits(node.coefficients);
+        node.small = bits < small_bits;
+        node.bits = bits;
+        if (!node.small) {
+            canonicalize_mod(node.coefficients, modulus);
+            node.bits = modulus_bits;
+        }
+    }
+
     /// Compute ∏(a_i - b_i·x) mod (f, modulus) with a bottom-up balanced product tree
     ///
     /// Leaf i is the factor (a_i, -b_i) as a ring element of Z[x]/(f, modulus).
-    /// Each level multiplies adjacent nodes with poly_mul_mod, which reduces
-    /// modulo f and the modulus. Pair i reads nodes 2i and 2i+1 of the current
-    /// level and writes node i of a fresh level, so the workers of one level
-    /// never read what another worker writes. An odd node count carries the
-    /// last node up unchanged. The node count halves per level, and only the
-    /// consumed level and the level being built exist at the same time.
+    /// Pair i reads nodes 2i and 2i+1 of the current level and writes node i of
+    /// a fresh level, so the workers of one level never read what another
+    /// worker writes. An odd node count carries the last node up unchanged. The
+    /// node count halves per level, and only the consumed level and the level
+    /// being built exist at the same time.
     ///
-    /// For d > 1 the leaves are not reduced modulo the modulus. Their
-    /// coefficients stay small and signed, so the lower levels multiply small
-    /// numbers instead of full-size residues. The former per-factor
-    /// accumulation paid one full-size multiplication for every factor once
-    /// its accumulator was full-size.
+    /// For d > 1 the leaves keep their small signed coefficients. A node is
+    /// small while every coefficient is shorter than `small_coefficient_bits`
+    /// bits, and two small nodes are multiplied with poly_mul_small: exact
+    /// integer arithmetic reduced by f, with no division by the modulus. A
+    /// node of level j is the product of 2^j linear factors, so its
+    /// coefficients grow by the size of one factor per level and the lower
+    /// levels of a dependency stay far below the modulus. Once a node
+    /// outgrows the bound it is reduced into [0, modulus), and from there the
+    /// level multiplies with poly_mul_mod, whose reduction returns full-size
+    /// residues. The former tree reduced every level that way, so from the
+    /// first level on it multiplied full-size numbers.
     ///
-    /// poly_mul_mod accepts any integer representative, so intermediate nodes
-    /// may carry signed coefficients. Canonicalizing the root returns the same
-    /// representative as the sequential accumulation of canonical factors,
-    /// because the ring is commutative and associative. This relies on
-    /// f_lead_inv being a true inverse, which holds since the lift primes do
-    /// not divide f[d].
+    /// poly_mul_small multiplies the element by f[d] in every reduction step,
+    /// and each node counts the steps applied since the leaves. The root then
+    /// stands for f[d]^E times the product with E the counted steps, and the
+    /// tree multiplies it by the inverse of f[d]^E. The ring is commutative
+    /// and f[d] is invertible modulo the modulus because the lift primes do
+    /// not divide f[d], so the returned coefficients are the canonical
+    /// representative that the sequential accumulation of canonical factors
+    /// returns, bit for bit. A `small_coefficient_bits` of zero forbids small
+    /// nodes and gives the all-modular tree; the tree also stays all-modular
+    /// when f[d] has no inverse.
+    ///
+    /// A level with more than one pair runs on workers only when its work
+    /// estimate reaches PRODUCT_TREE_SERIAL_WORK_BITS: the number of its pairs
+    /// times the longest coefficient of its nodes, never less than
+    /// PRODUCT_TREE_MIN_NODE_BITS. The estimate depends on the data alone, so
+    /// every host and every run makes the same choice. Workers change only
+    /// which thread multiplies a pair, so the coefficients are the same with
+    /// and without them.
     ///
     /// @param num_threads upper bound on the workers of one level; the
     ///        independent pairwise products are spread over them
+    /// @param small_coefficient_bits bound that keeps a node on
+    ///        poly_mul_small; default_small_coefficient_bits(modulus) in production
     [[nodiscard]] static std::vector<Integer>
     compute_product_mod_tree(const std::vector<std::pair<int64_t, uint64_t>>& ab_pairs,
                              const std::vector<Integer>& f, uint32_t d, const Integer& modulus,
-                             size_t num_threads, ProductTreeStats* stats = nullptr) {
+                             size_t num_threads, ProductTreeStats* stats,
+                             size_t small_coefficient_bits) {
         const auto t0 = std::chrono::steady_clock::now();
         const size_t n = ab_pairs.size();
 
@@ -1534,8 +1647,16 @@ private:
             return identity;
         }
 
-        // Pre-compute f_lead_inv once (shared by every node multiplication)
+        // Pre-compute f_lead_inv once (shared by every full-size multiplication)
         auto fli = compute_f_lead_inv(f, d, modulus);
+        const size_t modulus_bits = modulus.bit_length();
+        // The d == 1 leaves are already canonical scalars of the quotient, so
+        // that path keeps its modular multiplications. The small-coefficient
+        // path also needs an inverse of f[d] to undo its scale at the root;
+        // without one the tree stays all-modular and returns what it returned
+        // before that path existed.
+        const size_t small_bits =
+            (d > 1 && has_invertible_lead(f, d, modulus)) ? small_coefficient_bits : 0;
         Integer linear_constant;
         if (d == 1) {
             // x = -f[0]/f[1], so a-b*x is a scalar in the quotient.
@@ -1545,10 +1666,10 @@ private:
         Integer b_value;
 
         // Leaf i = a_i - b_i·x with d coefficients.
-        std::vector<std::vector<Integer>> nodes(n);
+        std::vector<ProductNode> current(n);
         for (size_t i = 0; i < n; ++i) {
             const auto& [a, b] = ab_pairs[i];
-            std::vector<Integer>& leaf = nodes[i];
+            std::vector<Integer>& leaf = current[i].coefficients;
             leaf.resize(d);
             leaf[0] = a; // mpz_set_si direct
             if (d == 1) {
@@ -1562,9 +1683,9 @@ private:
                 leaf[1] = b;
                 leaf[1].negate();
             }
+            settle_product_node(current[i], modulus, modulus_bits, small_bits);
         }
 
-        std::vector<std::vector<Integer>> current = std::move(nodes);
         size_t levels = 0;
         while (current.size() > 1) {
             const size_t count = current.size();
@@ -1574,16 +1695,50 @@ private:
             // Per-level timing only; the clock stays outside the workers.
             const auto level_start = std::chrono::steady_clock::now();
 
+            // The estimate of the level comes from its inputs, so every run
+            // makes the same choice. Below the bound the level stays on the
+            // calling thread: launching workers costs about as much as the
+            // level itself.
+            size_t level_bits = 0;
+            size_t small_nodes = 0;
+            for (const ProductNode& node : current) {
+                level_bits = std::max(level_bits, node.bits);
+                if (node.small)
+                    ++small_nodes;
+            }
+            const size_t node_bits = std::max(level_bits, PRODUCT_TREE_MIN_NODE_BITS);
+            // The smallest pair count whose pairs × node_bits reaches the bound.
+            const size_t min_pairs_for_workers =
+                (PRODUCT_TREE_SERIAL_WORK_BITS + node_bits - 1) / node_bits;
+            size_t workers = 1;
+            if (num_threads > 1 && pairs > 1 && pairs >= min_pairs_for_workers) {
+                workers = std::min(num_threads, pairs);
+            }
+
             // Pair i reads slots 2i and 2i+1 of the current level and writes
             // slot i of the next level. No worker reads what another worker
             // writes. Overwriting in place would race: slot i is also an
             // operand of pair i / 2.
-            std::vector<std::vector<Integer>> next(pairs + carried);
+            std::vector<ProductNode> next(pairs + carried);
             const auto multiply_pair = [&](size_t i) {
-                next[i] = poly_mul_mod(current[2 * i], current[2 * i + 1], f, d, modulus, fli);
+                const ProductNode& left = current[2 * i];
+                const ProductNode& right = current[2 * i + 1];
+                ProductNode& out = next[i];
+                const std::vector<Integer>& x = left.coefficients;
+                const std::vector<Integer>& y = right.coefficients;
+                // Each input stands for f[d]^scale_steps times its factors, so
+                // the counts of the product add up.
+                out.scale_steps = left.scale_steps + right.scale_steps;
+                if (left.small && right.small) {
+                    out.coefficients = poly_mul_small(x, y, f, d, out.scale_steps);
+                } else {
+                    // Both inputs are canonical residues: a node that is not
+                    // small was reduced when it was built.
+                    out.coefficients = poly_mul_mod(x, y, f, d, modulus, fli);
+                }
+                settle_product_node(out, modulus, modulus_bits, small_bits);
             };
-            if (num_threads > 1 && pairs > 1) {
-                const size_t workers = std::min(num_threads, pairs);
+            if (workers > 1) {
                 // Join every worker before the level is replaced; a failed
                 // worker propagates after all workers join.
                 gnfs::util::run_joined_worker_group(workers, [&](size_t t) {
@@ -1605,6 +1760,9 @@ private:
             if (stats) {
                 ProductTreeStats::Level level;
                 level.nodes = count;
+                level.small_nodes = small_nodes;
+                level.full_nodes = count - small_nodes;
+                level.workers = workers;
                 level.ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                                std::chrono::steady_clock::now() - level_start)
                                .count();
@@ -1612,14 +1770,28 @@ private:
             }
         }
 
-        // Intermediate nodes may carry signed representatives. The caller
-        // expects coefficients in [0, modulus), as the sequential accumulation
-        // of canonical factors returned them.
-        std::vector<Integer> product = std::move(current.front());
-        for (auto& coefficient : product) {
-            coefficient %= modulus;
-            if (coefficient.is_negative())
-                coefficient += modulus;
+        // The root stands for f[d]^scale_steps times the product, in a signed
+        // or in a canonical representative. The caller expects coefficients in
+        // [0, modulus), as the sequential accumulation of canonical factors
+        // returned them.
+        ProductNode& root = current.front();
+        std::vector<Integer> product = std::move(root.coefficients);
+        canonicalize_mod(product, modulus);
+        if (root.scale_steps != 0) {
+            // Divide out f[d]^scale_steps. The exponent stays an Integer so
+            // Windows LLP64 does not truncate it to unsigned long. The tree
+            // checked f[d] before it used poly_mul_small, so the scale has an
+            // inverse.
+            Integer f_lead(f[d]);
+            canonicalize_mod(f_lead, modulus);
+            const Integer exponent(static_cast<unsigned long long>(root.scale_steps));
+            Integer scale;
+            mpz_powm(scale.get_mpz(), f_lead.get_mpz(), exponent.get_mpz(), modulus.get_mpz());
+            const Integer scale_inverse = core::mod_inverse(scale, modulus);
+            for (Integer& coefficient : product) {
+                coefficient *= scale_inverse;
+                canonicalize_mod(coefficient, modulus);
+            }
         }
 
         if (stats) {
@@ -1629,6 +1801,15 @@ private:
                             .count();
         }
         return product;
+    }
+
+    /// The same tree with the default bound of the small-coefficient path.
+    [[nodiscard]] static std::vector<Integer>
+    compute_product_mod_tree(const std::vector<std::pair<int64_t, uint64_t>>& ab_pairs,
+                             const std::vector<Integer>& f, uint32_t d, const Integer& modulus,
+                             size_t num_threads, ProductTreeStats* stats = nullptr) {
+        return compute_product_mod_tree(ab_pairs, f, d, modulus, num_threads, stats,
+                                        default_small_coefficient_bits(modulus));
     }
 
     /// Compute ∏(a_i - b_i·x) mod (f, modulus) using Integer polynomial arithmetic
@@ -1670,12 +1851,16 @@ private:
         if (verbose) {
             std::cerr << "[Hensel] Product tree: " << n << " factors, " << stats.levels
                       << " levels, " << num_threads << " threads, " << stats.ms << "ms\n";
-            // One entry per level: its node count before the halving and its
-            // wall-clock time, so the time of a tree can be located by level.
+            // One entry per level: its node count before the halving, its
+            // wall-clock time, how many of the nodes were still small, and the
+            // threads that multiplied it, so the time of a tree can be located
+            // by level and by kind of arithmetic.
             std::cerr << "[Hensel] Product tree levels:";
             for (size_t level = 0; level < stats.per_level.size(); ++level) {
-                std::cerr << " L" << level << '=' << stats.per_level[level].nodes << 'x'
-                          << stats.per_level[level].ms << "ms";
+                const ProductTreeStats::Level& entry = stats.per_level[level];
+                std::cerr << " L" << level << '=' << entry.nodes << 'x' << entry.ms
+                          << "ms(small=" << entry.small_nodes << ",full=" << entry.full_nodes
+                          << ",workers=" << entry.workers << ')';
             }
             std::cerr << '\n';
         }
@@ -1711,6 +1896,68 @@ private:
         return f_lead_inv;
     }
 
+    /// Product of two polynomials of degree < d in Z[x]/(f), reduced by f with
+    /// exact integer arithmetic and no division by the modulus.
+    ///
+    /// With F = f[d] and c·x^k the top term of the product (k >= d), one step
+    /// replaces p by
+    ///     F·(p - c·x^k) - c·(f[0]·x^(k-d) + ... + f[d-1]·x^(k-1)),
+    /// which has no x^k term because F·x^d ≡ -(f[0] + ... + f[d-1]·x^(d-1))
+    /// modulo f, and which equals F·p in the ring. Every step multiplies the
+    /// element by F, and `scale_steps` counts the steps, so the result stands
+    /// for F^steps·(a·b) on top of what the inputs stood for. For F = 1 the
+    /// step is the plain subtraction and `scale_steps` does not move.
+    ///
+    /// The coefficients stay exact and signed, and one step can grow them by a
+    /// factor of |F| + Σ|f[i]|. Callers use it only while the coefficients of
+    /// a node are small, and divide out F^steps once, at the root of the tree.
+    [[nodiscard]] static std::vector<Integer> poly_mul_small(const std::vector<Integer>& a,
+                                                             const std::vector<Integer>& b,
+                                                             const std::vector<Integer>& f,
+                                                             uint32_t d, size_t& scale_steps) {
+        // Accumulate the d² products exactly (Integers default-init to 0);
+        // GMP grows the coefficients. mpz_addmul: result[i+j] += a[i] * b[j]
+        std::vector<Integer> result(2 * d - 1);
+        for (uint32_t i = 0; i < d; ++i) {
+            if (a[i].is_zero())
+                continue;
+            for (uint32_t j = 0; j < d; ++j) {
+                if (b[j].is_zero())
+                    continue;
+                mpz_addmul(result[i + j].get_mpz(), a[i].get_mpz(), b[j].get_mpz());
+            }
+        }
+
+        // Remove the terms of degree >= d, highest first. Only f[d] = 1 lets
+        // a step leave the element unscaled.
+        const Integer& f_lead = f[d];
+        const bool scale_by_lead = !f_lead.is_one();
+        for (int k = static_cast<int>(2 * d - 2); k >= static_cast<int>(d); --k) {
+            const size_t k_idx = static_cast<size_t>(k);
+            Integer lead = std::move(result[k_idx]);
+            result[k_idx] = int64_t(0); // mpz_set_si direct
+            if (lead.is_zero())
+                continue;
+            if (scale_by_lead) {
+                // Scale the remaining coefficients by F (big × small)
+                for (size_t idx = 0; idx < k_idx; ++idx) {
+                    if (!result[idx].is_zero())
+                        result[idx] *= f_lead;
+                }
+                ++scale_steps;
+            }
+            // Subtract c·f[i] (big × small) from coefficient k-d+i
+            for (uint32_t i = 0; i < d; ++i) {
+                if (!f[i].is_zero())
+                    mpz_submul(result[k_idx - d + i].get_mpz(), lead.get_mpz(), f[i].get_mpz());
+            }
+        }
+
+        // Trim to d coefficients
+        result.resize(d);
+        return result;
+    }
+
     /// Polynomial multiplication mod (f, modulus) — convenience overload
     [[nodiscard]] static std::vector<Integer> poly_mul_mod(const std::vector<Integer>& a,
                                                            const std::vector<Integer>& b,
@@ -1722,6 +1969,13 @@ private:
 
     /// Polynomial multiplication mod (f, modulus) with pre-computed f_lead_inv
     /// Both inputs have degree < d, result has degree < d
+    ///
+    /// The reduction leaves every coefficient in [0, modulus) and turns a
+    /// negative difference into modulus minus its magnitude, so a product of
+    /// two nodes with small signed coefficients comes out with full-size
+    /// coefficients. The Newton lift and the sign search need these canonical
+    /// residues. The product tree multiplies its small nodes with
+    /// poly_mul_small instead and calls this only once the nodes are full-size.
     [[nodiscard]] static std::vector<Integer> poly_mul_mod(const std::vector<Integer>& a,
                                                            const std::vector<Integer>& b,
                                                            const std::vector<Integer>& f,

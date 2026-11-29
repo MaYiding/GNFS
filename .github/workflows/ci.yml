@@ -99,8 +99,26 @@ jobs:
     # across commits. The key names the row and its sources; restore-keys
     # takes the newest entry of the row when the source hash is new. The
     # Windows row leaves matrix.cxx_compiler empty, so its key names msvc.
+    #
+    # Pull requests restore only, and main saves. Every cache step of this
+    # workflow follows the same rule, so this is the only place that explains
+    # it. The repository shares one 10 GB cache quota, from which GitHub
+    # evicts the least recently used entry. A cache entry belongs to the scope
+    # of the ref that saved it: every branch restores the entries of the
+    # default branch, but the entries under refs/pull/<number>/merge serve
+    # that pull request alone. A pull request used to save about 2.6 GB per CI
+    # round (the ccache directories, the vcpkg binary cache, and the ThinLTO
+    # cache), so three pull requests running at the same time exceeded the
+    # quota and evicted the entries of main. The Windows row of PR #455 then
+    # found nothing for its restore keys, answered 0 of 390 compiles from
+    # ccache, and built for 23 minutes, while job 141445620652 of PR #453
+    # built in 1 minute 22 seconds with the warm cache of its own scope
+    # (2026-11-29). Each cache step therefore keeps its key, path, and
+    # condition in an actions/cache/restore step on every ref, and a matching
+    # actions/cache/save step runs on main alone. A push to dev restores the
+    # entries of main like a pull request does.
     - name: Restore ccache
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ env.CCACHE_DIR }}
         key: ccache-${{ matrix.os }}-${{ runner.arch }}-${{ matrix.cxx_compiler || 'msvc' }}-${{ matrix.build_type }}-${{ hashFiles('CMakeLists.txt', 'include/**', 'src/**', 'tests/**') }}
@@ -113,12 +131,13 @@ jobs:
     # answers every compile. The Configure step below points the linker at this
     # directory, and the linker reuses the native code it cached there. The key
     # names the row and its sources like the ccache key; restore-keys takes the
-    # newest entry of the row when the source hash is new. The post step saves
-    # the directory after the job. The statistics step after the build prints
-    # the size, which is expected to stay below 1 GB.
+    # newest entry of the row when the source hash is new. The save step after
+    # the build stores the directory on main; pull requests restore only, like
+    # the ccache step above. The statistics step after the build prints the
+    # size, which is expected to stay below 1 GB.
     - name: Restore ThinLTO cache (macOS Release)
       if: runner.os == 'macOS' && matrix.build_type == 'Release'
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ github.workspace }}/.lto-cache
         key: thinlto-${{ matrix.os }}-${{ runner.arch }}-${{ matrix.build_type }}-${{ hashFiles('CMakeLists.txt', 'include/**', 'src/**', 'tests/**') }}
@@ -134,7 +153,7 @@ jobs:
     # key, and restore-keys still picks the newest entry of this pin.
     - name: Restore vcpkg binary cache (Windows)
       if: runner.os == 'Windows'
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: .vcpkg-binary-cache
         key: vcpkg-gmp-${{ matrix.os }}-${{ runner.arch }}-e12aaf7336cc1e348c43a1244f348451b534c0a9-autoconf2.71-2.71-4-${{ github.sha }}
@@ -272,6 +291,17 @@ jobs:
           throw "Pinned vcpkg GMP install failed with exit code $LASTEXITCODE"
         }
 
+    # Same key and path as the restore step above, stored once the install
+    # step has filled the directory. The row condition repeats the one of the
+    # restore step, so the other rows skip the step instead of warning about
+    # a directory that does not exist.
+    - name: Save vcpkg binary cache (Windows)
+      if: github.ref == 'refs/heads/main' && runner.os == 'Windows'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .vcpkg-binary-cache
+        key: vcpkg-gmp-${{ matrix.os }}-${{ runner.arch }}-e12aaf7336cc1e348c43a1244f348451b534c0a9-autoconf2.71-2.71-4-${{ github.sha }}
+
     # ── Configure: POSIX ──
     - name: Configure CMake (POSIX)
       if: runner.os != 'Windows'
@@ -339,6 +369,17 @@ jobs:
           fi
         fi
 
+    # Same key and path as the restore step above, stored once the build has
+    # filled the directory. The row condition repeats the one of the restore
+    # step, so the other rows skip the step instead of warning about a
+    # directory that does not exist.
+    - name: Save ThinLTO cache (macOS Release)
+      if: github.ref == 'refs/heads/main' && runner.os == 'macOS' && matrix.build_type == 'Release'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ github.workspace }}/.lto-cache
+        key: thinlto-${{ matrix.os }}-${{ runner.arch }}-${{ matrix.build_type }}-${{ hashFiles('CMakeLists.txt', 'include/**', 'src/**', 'tests/**') }}
+
     # Hits, misses, and cache size for this run. Skipped when the build did
     # not run, for example after an earlier step failed.
     - name: Report ccache statistics (POSIX)
@@ -348,11 +389,11 @@ jobs:
         ccache --show-stats
 
     # Size and entry count of the ThinLTO cache of the macOS Release row,
-    # printed before the post step of the restore step saves the directory.
-    # The build step timestamps the link lines on that row. Each executable
-    # link is measured from its "Linking" line to the "Built target" line of
-    # the same target, so the summed figure exceeds the wall time whenever
-    # links run in parallel. The step prints numbers only.
+    # the directory that the save step above stores on main. The build step
+    # timestamps the link lines on that row. Each executable link is measured
+    # from its "Linking" line to the "Built target" line of the same target, so
+    # the summed figure exceeds the wall time whenever links run in parallel.
+    # The step prints numbers only.
     - name: Report ThinLTO cache statistics (macOS Release)
       if: >-
         ${{
@@ -441,6 +482,18 @@ jobs:
       run: |
         & $env:CCACHE_EXE --version
         & $env:CCACHE_EXE --show-stats
+
+    # Same key and path as the restore step at the top of the job. By this
+    # point every row has built and printed its statistics: the POSIX rows in
+    # the Build (POSIX) step, and the Windows row in the Configure and build
+    # (Windows) step, whose statistics step is the one above. Only main stores
+    # the directory, so the step has no row condition.
+    - name: Save ccache
+      if: github.ref == 'refs/heads/main'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ env.CCACHE_DIR }}
+        key: ccache-${{ matrix.os }}-${{ runner.arch }}-${{ matrix.cxx_compiler || 'msvc' }}-${{ matrix.build_type }}-${{ hashFiles('CMakeLists.txt', 'include/**', 'src/**', 'tests/**') }}
 
     - name: Run selected tests (POSIX)
       if: runner.os != 'Windows'
@@ -635,7 +688,7 @@ jobs:
     # the matrix, restore-keys takes the newest entry of this job when the
     # source hash is new.
     - name: Restore ccache
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ env.CCACHE_DIR }}
         key: ccache-deepgate-ubuntu-24.04-${{ runner.arch }}-g++-Release-${{ hashFiles('CMakeLists.txt', 'include/**', 'src/**', 'tests/**') }}
@@ -669,6 +722,16 @@ jobs:
       run: |
         ccache --version
         ccache --show-stats
+
+    # Same key and path as the restore step above, stored once the build has
+    # filled the directory. Only main stores it, for the reason given at the
+    # ccache step of the matrix job.
+    - name: Save ccache
+      if: github.ref == 'refs/heads/main'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ env.CCACHE_DIR }}
+        key: ccache-deepgate-ubuntu-24.04-${{ runner.arch }}-g++-Release-${{ hashFiles('CMakeLists.txt', 'include/**', 'src/**', 'tests/**') }}
 
     - name: Run gate and slow tests
       working-directory: build-gate

@@ -12,6 +12,8 @@
 //     that src/api/pipeline.cpp and include/gnfs/sqrt/ emit.
 //   * The parsing of the log line that ends every square-root attempt with
 //     the wall-clock time of its steps.
+//   * The parsing of the two summary logs that end the sieve stage and of
+//     the summary log that ends the linear algebra phase.
 //   * The attempt tracking that counts the failures the pipeline logs nothing
 //     about.
 //   * The comparison of two polynomial selections, the category names, and
@@ -566,6 +568,321 @@ void test_sqrt_timings_log_parsing() {
 }
 
 // ------------------------------------------------------------
+// Timings of the sieve stage and of the linear algebra
+// ------------------------------------------------------------
+
+[[nodiscard]] std::optional<diag::SieveStageTimings>
+parse_sieve_timings(std::string_view message, LogLevel level = LogLevel::Info) {
+    return diag::parse_sieve_timings_log(make_log(level, Phase::Sieving, std::string(message)));
+}
+
+[[nodiscard]] std::optional<diag::SieveThreadTime>
+parse_sieve_thread_time(std::string_view message, LogLevel level = LogLevel::Info) {
+    return diag::parse_sieve_thread_time_log(make_log(level, Phase::Sieving, std::string(message)));
+}
+
+void test_sieve_timings_log_parsing() {
+    using Stage = diag::SieveStageTimings;
+    using Thread = diag::SieveThreadTime;
+    // The texts come from src/api/pipeline.cpp, which prints the two lines
+    // one after the other at the end of the sieve stage. The seconds have
+    // three decimals, and the ladder keeps the adaptive lattice off, so its
+    // retries stay zero.
+    const std::string stage = "Sieve timings for 1842 special-q: generation=31.407s "
+                              "cofactor=5.218s";
+    const std::string thread = "Sieve thread-time: basis=7ms lattice_params=12ms init=30ms "
+                               "small_primes=9531ms large_primes=18662ms collect=402ms "
+                               "retries=0";
+    const auto stage_timings = parse_sieve_timings(stage);
+    TEST_ASSERT(stage_timings.has_value());
+    TEST_ASSERT(*stage_timings == (Stage{1842U, 31.407, 5.218}));
+    const auto thread_time = parse_sieve_thread_time(thread);
+    TEST_ASSERT(thread_time.has_value());
+    TEST_ASSERT(*thread_time == (Thread{7U, 12U, 30U, 9531U, 18662U, 402U, 0U}));
+
+    // With the adaptive lattice on, the steps of every retry add to the steps
+    // of the first pass, and retries counts the retries.
+    const auto retried = parse_sieve_thread_time(
+        "Sieve thread-time: basis=9ms lattice_params=24ms init=60ms small_primes=19062ms "
+        "large_primes=37324ms collect=804ms retries=1");
+    TEST_ASSERT(retried.has_value());
+    TEST_ASSERT(*retried == (Thread{9U, 24U, 60U, 19062U, 37324U, 804U, 1U}));
+
+    // A stage that recovered a corpus from a checkpoint sieved nothing: every
+    // count is zero, and the seconds still carry their three decimals.
+    const auto nothing_sieved =
+        parse_sieve_timings("Sieve timings for 0 special-q: generation=0.000s cofactor=0.000s");
+    TEST_ASSERT(nothing_sieved.has_value());
+    TEST_ASSERT(*nothing_sieved == (Stage{0U, 0.0, 0.0}));
+    const auto no_thread_time = parse_sieve_thread_time(
+        "Sieve thread-time: basis=0ms lattice_params=0ms init=0ms small_primes=0ms "
+        "large_primes=0ms collect=0ms retries=0");
+    TEST_ASSERT(no_thread_time.has_value());
+    TEST_ASSERT(*no_thread_time == (Thread{0U, 0U, 0U, 0U, 0U, 0U, 0U}));
+
+    // Leading zeros change nothing, an 18-digit count is still a count, and
+    // a time with twelve digits before the point is the widest one read.
+    const auto padded = parse_sieve_timings("Sieve timings for 007 special-q: "
+                                            "generation=031.407s cofactor=000.500s");
+    TEST_ASSERT(padded.has_value());
+    TEST_ASSERT(padded->special_q == 7U && padded->generation_s == 31.407);
+    TEST_ASSERT(padded->cofactor_s == 0.5);
+    const auto widest = parse_sieve_timings("Sieve timings for 999999999999999999 special-q: "
+                                            "generation=999999999999.999s cofactor=0.000s");
+    TEST_ASSERT(widest.has_value());
+    TEST_ASSERT(widest->special_q == 999999999999999999ULL);
+    TEST_ASSERT(widest->generation_s == 999999999999.999);
+
+    // A malformed line yields no timings instead of a partial record. For the
+    // stage summary: a missing or non-numeric count, a missing time, a unit
+    // other than seconds, a time without exactly three decimals, a negative
+    // value, a count too wide for the record, a separator other than one
+    // space, or text after the last time.
+    const std::string prefix = "Sieve timings for ";
+    for (const std::string& tail : std::vector<std::string>{
+             "special-q: generation=1.000s cofactor=2.000s",
+             "x1 special-q: generation=1.000s cofactor=2.000s",
+             "12 specialq: generation=1.000s cofactor=2.000s",
+             "12 special-q: generation=1.000s",
+             "12 special-q: cofactor=2.000s",
+             "12 special-q: generation=1.000 cofactor=2.000s",
+             "12 special-q: generation=1.000s cofactor=2.000",
+             "12 special-q: generation=1.000s cofactor=2.000ms",
+             "12 special-q: generation=.5s cofactor=2.000s",
+             "12 special-q: generation=1s cofactor=2.000s",
+             "12 special-q: generation=1.00s cofactor=2.000s",
+             "12 special-q: generation=1.0000s cofactor=2.000s",
+             "12 special-q: generation=-1.000s cofactor=2.000s",
+             "12 special-q: generation=1,000s cofactor=2.000s",
+             "12 special-q: generation=1e+00s cofactor=2.000s",
+             "12 special-q: generation=1000000000000.000s cofactor=2.000s",
+             "12 special-q: generation=9999999999999999999.000s cofactor=2.000s",
+             "12 special-q: generation=1.000s  cofactor=2.000s",
+             "12 special-q: generation=1.000scofactor=2.000s",
+             "12 special-q: generation=1.000s cofactor=2.000s extra",
+             "12 special-q: generation=1.000s cofactor=2.000s ",
+             "12 special-q: generation=1.000s cofactor=2.0",
+         }) {
+        TEST_ASSERT(!parse_sieve_timings(prefix + tail).has_value());
+    }
+    TEST_ASSERT(!parse_sieve_timings("Sieve timings for 12").has_value());
+    TEST_ASSERT(!parse_sieve_timings("Sieve timings for").has_value());
+    // For the thread time: a missing field, a missing unit, a negative, empty,
+    // or non-numeric value, a count too wide for its type, a separator other
+    // than one space, fields out of order, or text after the last field.
+    const std::string thread_prefix = "Sieve thread-time: ";
+    for (const std::string& tail : std::vector<std::string>{
+             "basis=7ms lattice_params=12ms init=30ms small_primes=9531ms "
+             "large_primes=18662ms collect=402ms",
+             "basis=7ms lattice_params=12ms init=30ms small_primes=9531ms "
+             "large_primes=18662ms retries=0",
+             "basis=7ms lattice_params=12ms init=30ms small_primes=9531ms collect=402ms "
+             "retries=0",
+             "basis=7 lattice_params=12ms init=30ms small_primes=9531ms large_primes=18662ms "
+             "collect=402ms retries=0",
+             "basis=7ms lattice_params=12ms init=30s small_primes=9531ms large_primes=18662ms "
+             "collect=402ms retries=0",
+             "basis=-7ms lattice_params=12ms init=30ms small_primes=9531ms "
+             "large_primes=18662ms collect=402ms retries=0",
+             "basis=7ms lattice_params=ms init=30ms small_primes=9531ms large_primes=18662ms "
+             "collect=402ms retries=0",
+             "basis=7ms lattice_params=12ms init=30ms small_primes=95a1ms "
+             "large_primes=18662ms collect=402ms retries=0",
+             "basis=7ms lattice_params=12ms init=30ms small_primes=9531ms "
+             "large_primes=18662ms collect=99999999999999999999ms retries=0",
+             "basis=7ms lattice_params=12ms init=30ms small_primes=9531ms "
+             "large_primes=18662ms collect=402ms retries=99999999999999999999",
+             "basis=7ms lattice_params=12ms init=30ms small_primes=9531ms "
+             "large_primes=18662ms collect=402ms retries=0ms",
+             "basis=7ms  lattice_params=12ms init=30ms small_primes=9531ms "
+             "large_primes=18662ms collect=402ms retries=0",
+             "basis=7mslattice_params=12ms init=30ms small_primes=9531ms large_primes=18662ms "
+             "collect=402ms retries=0",
+             "basis=7ms init=30ms lattice_params=12ms small_primes=9531ms large_primes=18662ms "
+             "collect=402ms retries=0",
+             "basis=7ms lattice_params=12ms init=30ms small_primes=9531ms "
+             "large_primes=18662ms collect=402ms retries=0 extra",
+             "basis=7ms lattice_params=12ms init=30ms small_primes=9531ms "
+             "large_primes=18662ms collect=402ms retries=0 ",
+             "basis=7ms lattice_params=12ms init=30ms small_primes=9531ms "
+             "large_primes=18662ms collect=402ms retr",
+             "basis=7ms lattice_params=12ms init=30ms small_primes=9531ms "
+             "large_primes=18662ms collect=402ms retries=-1",
+         }) {
+        TEST_ASSERT(!parse_sieve_thread_time(thread_prefix + tail).has_value());
+    }
+    TEST_ASSERT(!parse_sieve_thread_time("Sieve thread-time").has_value());
+    TEST_ASSERT(!parse_sieve_thread_time("Sieve thread-time: ").has_value());
+
+    // Another text and another level are no summary, and each parser reads
+    // its own line only.
+    TEST_ASSERT(!parse_sieve_timings("Collecting relations").has_value());
+    TEST_ASSERT(!parse_sieve_timings("done: sq=1842 raw=90000 usable=80000").has_value());
+    TEST_ASSERT(!parse_sieve_timings(stage, LogLevel::Warn).has_value());
+    TEST_ASSERT(!parse_sieve_timings(stage, LogLevel::Error).has_value());
+    TEST_ASSERT(!parse_sieve_timings(stage, LogLevel::Debug).has_value());
+    TEST_ASSERT(!parse_sieve_thread_time(thread, LogLevel::Warn).has_value());
+    TEST_ASSERT(!parse_sieve_thread_time(thread, LogLevel::Error).has_value());
+    TEST_ASSERT(!parse_sieve_thread_time(thread, LogLevel::Debug).has_value());
+    TEST_ASSERT(!parse_sieve_thread_time(stage).has_value());
+    TEST_ASSERT(!parse_sieve_timings(thread).has_value());
+    // The two summaries are Info entries, so they are no failure of the square
+    // root stage, and each reads whatever the phase of the entry is.
+    const LogEntry stage_entry = make_log(LogLevel::Info, Phase::FactorExtraction, stage);
+    TEST_ASSERT(!diag::classify_sqrt_failure_log(stage_entry, false).any());
+    const LogEntry thread_entry = make_log(LogLevel::Info, Phase::SquareRoot, thread);
+    TEST_ASSERT(!diag::classify_sqrt_failure_log(thread_entry, false).any());
+    TEST_ASSERT(diag::parse_sieve_timings_log(stage_entry)->special_q == 1842U);
+    TEST_ASSERT(diag::parse_sieve_thread_time_log(thread_entry)->retries == 0U);
+    std::cout << "  Sieve timings log parsing: PASS" << std::endl;
+}
+
+[[nodiscard]] std::optional<diag::LinalgTimings>
+parse_linalg_timings(std::string_view message, LogLevel level = LogLevel::Info) {
+    return diag::parse_linalg_timings_log(
+        make_log(level, Phase::LinearAlgebra, std::string(message)));
+}
+
+void test_linalg_timings_log_parsing() {
+    using Timings = diag::LinalgTimings;
+    // The texts come from src/api/pipeline.cpp. A matrix with excess: the
+    // build, the trim, SGE, and Block Lanczos ran, and Block Lanczos found
+    // the dependencies, so Block Wiedemann stayed at zero.
+    const std::string lanczos = "Linear algebra timings: build=1203ms trim=640ms sge=311ms "
+                                "block_lanczos=8420ms block_wiedemann=0ms expand=12ms "
+                                "rows=96103 cols=76096";
+    const auto solved = parse_linalg_timings(lanczos);
+    TEST_ASSERT(solved.has_value());
+    TEST_ASSERT(*solved == (Timings{1203U, 640U, 311U, 8420U, 0U, 12U, 96103U, 76096U}));
+    // A thin SGE-reduced matrix skips Block Lanczos, and Block Wiedemann
+    // finds the dependencies. A matrix with little excess skips the trim.
+    const std::string thin = "Linear algebra timings: build=1500ms trim=0ms sge=280ms "
+                             "block_lanczos=0ms block_wiedemann=20500ms expand=9ms "
+                             "rows=9000 cols=40000";
+    const auto thin_solve = parse_linalg_timings(thin);
+    TEST_ASSERT(thin_solve.has_value());
+    TEST_ASSERT(*thin_solve == (Timings{1500U, 0U, 280U, 0U, 20500U, 9U, 9000U, 40000U}));
+    // Block Lanczos ran and found nothing, so Block Wiedemann ran as well.
+    const auto both_solvers = parse_linalg_timings(
+        "Linear algebra timings: build=88ms trim=0ms sge=15ms block_lanczos=400ms "
+        "block_wiedemann=900ms expand=1ms rows=300 cols=200");
+    TEST_ASSERT(both_solvers.has_value());
+    TEST_ASSERT(*both_solvers == (Timings{88U, 0U, 15U, 400U, 900U, 1U, 300U, 200U}));
+    // A fast step rounds down to zero.
+    const auto instant =
+        parse_linalg_timings("Linear algebra timings: build=0ms trim=0ms sge=0ms block_lanczos=0ms "
+                             "block_wiedemann=0ms expand=0ms rows=0 cols=0");
+    TEST_ASSERT(instant.has_value());
+    TEST_ASSERT(*instant == (Timings{0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U}));
+    // An 18-digit count is still a count.
+    const auto widest =
+        parse_linalg_timings("Linear algebra timings: build=999999999999999999ms trim=0ms sge=0ms "
+                             "block_lanczos=0ms block_wiedemann=0ms expand=0ms rows=1 cols=1");
+    TEST_ASSERT(widest.has_value());
+    TEST_ASSERT(widest->build_ms == 999999999999999999ULL);
+
+    // A malformed line yields no timings instead of a partial record: a
+    // missing time, a missing unit, a negative, empty, or non-numeric value, a
+    // count too wide for its type, a separator other than one space, fields
+    // out of order, text after the last field, or a truncated line.
+    const std::string prefix = "Linear algebra timings: ";
+    for (const std::string& tail : std::vector<std::string>{
+             "trim=640ms sge=311ms block_lanczos=8420ms block_wiedemann=0ms expand=12ms "
+             "rows=96103 cols=76096",
+             "build=1203ms sge=311ms block_lanczos=8420ms block_wiedemann=0ms expand=12ms "
+             "rows=96103 cols=76096",
+             "build=1203ms trim=640ms sge=311ms block_lanczos=8420ms block_wiedemann=0ms "
+             "rows=96103 cols=76096",
+             "build=1203ms trim=640ms sge=311ms block_lanczos=8420ms block_wiedemann=0ms "
+             "expand=12ms block_lanczos=0ms rows=96103 cols=76096",
+             "build=1203 trim=640ms sge=311ms block_lanczos=8420ms block_wiedemann=0ms "
+             "expand=12ms rows=96103 cols=76096",
+             "build=1203ms trim=640ms sge=311 block_lanczos=8420ms block_wiedemann=0ms "
+             "expand=12ms rows=96103 cols=76096",
+             "build=1203ms trim=640ms sge=311ms block_lanczos=8420ms block_wiedemann=0ms "
+             "expand=12s rows=96103 cols=76096",
+             "build=-1203ms trim=640ms sge=311ms block_lanczos=8420ms block_wiedemann=0ms "
+             "expand=12ms rows=96103 cols=76096",
+             "build=1203ms trim=ms sge=311ms block_lanczos=8420ms block_wiedemann=0ms "
+             "expand=12ms rows=96103 cols=76096",
+             "build=1203ms trim=640ms sge=3a1ms block_lanczos=8420ms block_wiedemann=0ms "
+             "expand=12ms rows=96103 cols=76096",
+             "build=1203ms trim=640ms sge=311ms block_lanczos=8420ms block_wiedemann=0ms "
+             "expand=99999999999999999999ms rows=96103 cols=76096",
+             "build=1203ms trim=640ms sge=311ms block_lanczos=8420ms block_wiedemann=0ms  "
+             "expand=12ms rows=96103 cols=76096",
+             "build=1203ms trim=640ms sge=311ms block_lanczos=8420ms block_wiedemann=0ms "
+             "expand=12msrows=96103 cols=76096",
+             "build=1203ms sge=311ms trim=640ms block_lanczos=8420ms block_wiedemann=0ms "
+             "expand=12ms rows=96103 cols=76096",
+             "build=1203ms trim=640ms sge=311ms block_lanczos=8420ms block_wiedemann=0ms "
+             "expand=12ms rows=96103 cols=76096 extra",
+             "build=1203ms trim=640ms sge=311ms block_lanczos=8420ms block_wiedemann=0ms "
+             "expand=12ms rows=96103 cols=76096 ",
+             "build=1203ms trim=640ms sge=311ms block_lanczos=8420ms block_wiedemann=0ms "
+             "expand=12ms rows=96103 col",
+         }) {
+        TEST_ASSERT(!parse_linalg_timings(prefix + tail).has_value());
+    }
+    // The dimensions of the SGE-reduced matrix belong to the line: none, one,
+    // or a malformed one makes it malformed.
+    for (const std::string& tail : std::vector<std::string>{
+             "build=1203ms trim=640ms sge=311ms block_lanczos=8420ms block_wiedemann=0ms "
+             "expand=12ms",
+             "build=1203ms trim=640ms sge=311ms block_lanczos=8420ms block_wiedemann=0ms "
+             "expand=12ms rows=96103",
+             "build=1203ms trim=640ms sge=311ms block_lanczos=8420ms block_wiedemann=0ms "
+             "expand=12ms cols=76096",
+             "build=1203ms trim=640ms sge=311ms block_lanczos=8420ms block_wiedemann=0ms "
+             "expand=12ms cols=76096 rows=96103",
+             "build=1203ms trim=640ms sge=311ms block_lanczos=8420ms block_wiedemann=0ms "
+             "expand=12ms rows= cols=76096",
+             "build=1203ms trim=640ms sge=311ms block_lanczos=8420ms block_wiedemann=0ms "
+             "expand=12ms rows=96103 cols=",
+             "build=1203ms trim=640ms sge=311ms block_lanczos=8420ms block_wiedemann=0ms "
+             "expand=12ms rows=-1 cols=76096",
+             "build=1203ms trim=640ms sge=311ms block_lanczos=8420ms block_wiedemann=0ms "
+             "expand=12ms rows=96103 cols=76096ms",
+             "build=1203ms trim=640ms sge=311ms block_lanczos=8420ms block_wiedemann=0ms "
+             "expand=12ms rows=96103ms cols=76096",
+             "build=1203ms trim=640ms sge=311ms block_lanczos=8420ms block_wiedemann=0ms "
+             "expand=12ms rows=96103  cols=76096",
+             "build=1203ms trim=640ms sge=311ms block_lanczos=8420ms block_wiedemann=0ms "
+             "expand=12ms rows=96103cols=76096",
+             "build=1203ms trim=640ms sge=311ms block_lanczos=8420ms block_wiedemann=0ms "
+             "expand=12ms rows=99999999999999999999 cols=76096",
+         }) {
+        TEST_ASSERT(!parse_linalg_timings(prefix + tail).has_value());
+    }
+    TEST_ASSERT(!parse_linalg_timings("Linear algebra timings").has_value());
+    // Another text and another level are no summary: the line of the matrix
+    // dimensions, the summary of the dependency count, a failure log of the
+    // square root stage, and a summary of another stage.
+    TEST_ASSERT(!parse_linalg_timings("matrix: 96103x76096 excess=20007").has_value());
+    TEST_ASSERT(!parse_linalg_timings("deps=64 time=10.586000s").has_value());
+    const auto sge_line = parse_linalg_timings("SGE: 99103x75096 -> 96103x76096 (reduce=1.8%)");
+    TEST_ASSERT(!sge_line.has_value());
+    TEST_ASSERT(!parse_linalg_timings("Sieve thread-time: basis=0ms lattice_params=0ms "
+                                      "init=0ms small_primes=0ms large_primes=0ms "
+                                      "collect=0ms retries=0")
+                     .has_value());
+    TEST_ASSERT(!parse_linalg_timings(lanczos, LogLevel::Warn).has_value());
+    TEST_ASSERT(!parse_linalg_timings(lanczos, LogLevel::Error).has_value());
+    TEST_ASSERT(!parse_linalg_timings(lanczos, LogLevel::Debug).has_value());
+    const LogEntry trivial_entry =
+        make_log(LogLevel::Warn, Phase::SquareRoot, gcd_trivial_log("dependency 3/5"));
+    TEST_ASSERT(!diag::parse_linalg_timings_log(trivial_entry).has_value());
+    // The summary is an Info entry, so it is no failure of the square root
+    // stage, and it reads whatever the phase of the entry is.
+    const LogEntry solve_entry = make_log(LogLevel::Info, Phase::SquareRoot, lanczos);
+    TEST_ASSERT(!diag::classify_sqrt_failure_log(solve_entry, false).any());
+    const auto other_phase = diag::parse_linalg_timings_log(solve_entry);
+    TEST_ASSERT(other_phase.has_value());
+    TEST_ASSERT(other_phase->sge_rows == 96103U && other_phase->sge_cols == 76096U);
+    std::cout << "  Linear algebra timings log parsing: PASS" << std::endl;
+}
+
+// ------------------------------------------------------------
 // Attempts of the factor extraction
 // ------------------------------------------------------------
 
@@ -897,6 +1214,8 @@ int main() {
     failed += !gnfs::test::run_case(test_f2_classification_matches_references);
     failed += !gnfs::test::run_case(test_sqrt_failure_log_classification);
     failed += !gnfs::test::run_case(test_sqrt_timings_log_parsing);
+    failed += !gnfs::test::run_case(test_sieve_timings_log_parsing);
+    failed += !gnfs::test::run_case(test_linalg_timings_log_parsing);
     failed += !gnfs::test::run_case(test_attempt_tracker);
     failed += !gnfs::test::run_case(test_selection_comparison);
     failed += !gnfs::test::run_case(test_truncate_utf8);
