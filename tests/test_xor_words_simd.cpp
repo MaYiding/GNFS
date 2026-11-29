@@ -33,18 +33,20 @@
 static int tests_passed = 0;
 static int tests_failed = 0;
 
-#define TEST_ASSERT(cond, msg) do { \
-    if (!(cond)) { \
-        std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, msg); \
-        tests_failed++; \
-        return; \
-    } \
-} while (0)
+#define TEST_ASSERT(cond, msg)                                                                     \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, msg);                             \
+            tests_failed++;                                                                        \
+            return;                                                                                \
+        }                                                                                          \
+    } while (0)
 
-#define TEST_PASS(name) do { \
-    std::printf("  PASS: %s\n", name); \
-    tests_passed++; \
-} while (0)
+#define TEST_PASS(name)                                                                            \
+    do {                                                                                           \
+        std::printf("  PASS: %s\n", name);                                                         \
+        tests_passed++;                                                                            \
+    } while (0)
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -62,11 +64,12 @@ static void set_env_and_reload(const char* value) {
     detail::xor_words_simd_reset_env_cache_for_testing();
 }
 
-static bool words_equal(const std::vector<std::uint64_t>& a,
-                        const std::vector<std::uint64_t>& b) {
-    if (a.size() != b.size()) return false;
+static bool words_equal(const std::vector<std::uint64_t>& a, const std::vector<std::uint64_t>& b) {
+    if (a.size() != b.size())
+        return false;
     for (std::size_t i = 0; i < a.size(); ++i) {
-        if (a[i] != b[i]) return false;
+        if (a[i] != b[i])
+            return false;
     }
     return true;
 }
@@ -74,21 +77,19 @@ static bool words_equal(const std::vector<std::uint64_t>& a,
 // Compare scalar reference against the dispatched helper on the same
 // (dst, src) input. Uses fresh copies of dst per path.
 static void compare_xor(const std::vector<std::uint64_t>& dst_init,
-                        const std::vector<std::uint64_t>& src,
-                        const char* label) {
+                        const std::vector<std::uint64_t>& src, const char* label) {
     std::vector<std::uint64_t> scalar_dst = dst_init;
     std::vector<std::uint64_t> dispatch_dst = dst_init;
     detail::batch_xor_words_scalar(scalar_dst, src);
     detail::batch_xor_words(dispatch_dst, src);
     if (!words_equal(scalar_dst, dispatch_dst)) {
-        std::fprintf(stderr, "  xor mismatch [%s] n=%zu\n",
-                     label, dst_init.size());
+        std::fprintf(stderr, "  xor mismatch [%s] n=%zu\n", label, dst_init.size());
         for (std::size_t i = 0; i < dst_init.size(); ++i) {
             if (scalar_dst[i] != dispatch_dst[i]) {
-                std::fprintf(stderr,
+                std::fprintf(
+                    stderr,
                     "    index %zu: dst_init=%016llx src=%016llx scalar=%016llx dispatch=%016llx\n",
-                    i,
-                    static_cast<unsigned long long>(dst_init[i]),
+                    i, static_cast<unsigned long long>(dst_init[i]),
                     static_cast<unsigned long long>(i < src.size() ? src[i] : 0ULL),
                     static_cast<unsigned long long>(scalar_dst[i]),
                     static_cast<unsigned long long>(dispatch_dst[i]));
@@ -110,14 +111,11 @@ static void test_env_unset_auto() {
     std::printf("[1] env unset -> Auto + supported -> enabled\n");
     set_env_and_reload(nullptr);
     detail::XorWordsSimdMode mode = detail::xor_words_simd_mode();
-    TEST_ASSERT(mode == detail::XorWordsSimdMode::Auto,
-                "unset env should resolve to Auto");
+    TEST_ASSERT(mode == detail::XorWordsSimdMode::Auto, "unset env should resolve to Auto");
     const bool enabled = detail::xor_words_simd_enabled();
     const bool supported = detail::xor_words_simd_supported();
-    std::printf("    supported=%d enabled=%d\n",
-                supported ? 1 : 0, enabled ? 1 : 0);
-    TEST_ASSERT(enabled == supported,
-                "Auto mode must enable iff compile-time SIMD supported");
+    std::printf("    supported=%d enabled=%d\n", supported ? 1 : 0, enabled ? 1 : 0);
+    TEST_ASSERT(enabled == supported, "Auto mode must enable iff compile-time SIMD supported");
     TEST_PASS("env unset -> Auto + supported -> enabled");
 }
 
@@ -126,10 +124,8 @@ static void test_env_force_off() {
     std::printf("[2] env=0 -> ForceOff\n");
     set_env_and_reload("0");
     detail::XorWordsSimdMode mode = detail::xor_words_simd_mode();
-    TEST_ASSERT(mode == detail::XorWordsSimdMode::ForceOff,
-                "env '0' should resolve to ForceOff");
-    TEST_ASSERT(!detail::xor_words_simd_enabled(),
-                "ForceOff must disable the SIMD path");
+    TEST_ASSERT(mode == detail::XorWordsSimdMode::ForceOff, "env '0' should resolve to ForceOff");
+    TEST_ASSERT(!detail::xor_words_simd_enabled(), "ForceOff must disable the SIMD path");
     TEST_PASS("env=0 -> ForceOff");
 }
 
@@ -139,8 +135,7 @@ static void test_env_force_on() {
     std::printf("[3] env=1 -> ForceOn\n");
     set_env_and_reload("1");
     detail::XorWordsSimdMode mode = detail::xor_words_simd_mode();
-    TEST_ASSERT(mode == detail::XorWordsSimdMode::ForceOn,
-                "env '1' should resolve to ForceOn");
+    TEST_ASSERT(mode == detail::XorWordsSimdMode::ForceOn, "env '1' should resolve to ForceOn");
     const bool enabled = detail::xor_words_simd_enabled();
     const bool supported = detail::xor_words_simd_supported();
     TEST_ASSERT(enabled == supported,
@@ -155,9 +150,8 @@ static void test_env_garbage_fallback() {
         set_env_and_reload(value);
         detail::XorWordsSimdMode mode = detail::xor_words_simd_mode();
         if (mode != detail::XorWordsSimdMode::Auto) {
-            std::fprintf(stderr,
-                "  unexpected mode for env='%s': mode=%d\n",
-                value, static_cast<int>(mode));
+            std::fprintf(stderr, "  unexpected mode for env='%s': mode=%d\n", value,
+                         static_cast<int>(mode));
             tests_failed++;
             return;
         }
@@ -174,8 +168,7 @@ static void test_empty_input() {
     std::vector<std::uint64_t> src;
     // Both empty -> no-op, no crash.
     detail::batch_xor_words(dst, src);
-    TEST_ASSERT(dst.empty(),
-                "batch_xor_words on empty dst+src must leave dst empty");
+    TEST_ASSERT(dst.empty(), "batch_xor_words on empty dst+src must leave dst empty");
     // src empty, dst non-empty -> dst preserved.
     std::vector<std::uint64_t> dst_only = {0xABCDULL, 0x1234ULL};
     detail::batch_xor_words(dst_only, src);
@@ -183,8 +176,7 @@ static void test_empty_input() {
                 "batch_xor_words with empty src must preserve dst unchanged");
     // Also exercise scalar reference on empty input.
     detail::batch_xor_words_scalar(dst, src);
-    TEST_ASSERT(dst.empty(),
-                "scalar reference on empty dst+src must leave dst empty");
+    TEST_ASSERT(dst.empty(), "scalar reference on empty dst+src must leave dst empty");
     TEST_PASS("empty input");
 }
 
@@ -195,7 +187,7 @@ static void test_single_word_patterns() {
     struct Case {
         std::uint64_t dst;
         std::uint64_t src;
-        std::uint64_t expected;  // dst ^ src
+        std::uint64_t expected; // dst ^ src
     };
     Case cases[] = {
         // 0 XOR 0 = 0
@@ -220,12 +212,11 @@ static void test_single_word_patterns() {
         std::vector<std::uint64_t> src{c.src};
         detail::batch_xor_words(dst, src);
         if (dst[0] != c.expected) {
-            std::fprintf(stderr,
-                "  dst=%016llx src=%016llx expected=%016llx got=%016llx\n",
-                static_cast<unsigned long long>(c.dst),
-                static_cast<unsigned long long>(c.src),
-                static_cast<unsigned long long>(c.expected),
-                static_cast<unsigned long long>(dst[0]));
+            std::fprintf(stderr, "  dst=%016llx src=%016llx expected=%016llx got=%016llx\n",
+                         static_cast<unsigned long long>(c.dst),
+                         static_cast<unsigned long long>(c.src),
+                         static_cast<unsigned long long>(c.expected),
+                         static_cast<unsigned long long>(dst[0]));
             tests_failed++;
             return;
         }
@@ -240,8 +231,10 @@ static void test_aligned_batch_32() {
     std::vector<std::uint64_t> dst(32);
     std::vector<std::uint64_t> src(32);
     std::mt19937_64 rng(0x1234ULL);
-    for (auto& w : dst) w = rng();
-    for (auto& w : src) w = rng();
+    for (auto& w : dst)
+        w = rng();
+    for (auto& w : src)
+        w = rng();
     compare_xor(dst, src, "aligned batch 32 (random)");
 }
 
@@ -253,8 +246,10 @@ static void test_unaligned_batch_33() {
     std::vector<std::uint64_t> dst(33);
     std::vector<std::uint64_t> src(33);
     std::mt19937_64 rng(0xabcdULL);
-    for (auto& w : dst) w = rng();
-    for (auto& w : src) w = rng();
+    for (auto& w : dst)
+        w = rng();
+    for (auto& w : src)
+        w = rng();
     compare_xor(dst, src, "unaligned batch 33 (random)");
 }
 
@@ -266,8 +261,10 @@ static void test_large_random_1000() {
     std::vector<std::uint64_t> dst(1000);
     std::vector<std::uint64_t> src(1000);
     std::mt19937_64 rng(0xcafeULL);
-    for (auto& w : dst) w = rng();
-    for (auto& w : src) w = rng();
+    for (auto& w : dst)
+        w = rng();
+    for (auto& w : src)
+        w = rng();
     compare_xor(dst, src, "large random batch 1000");
 }
 
@@ -277,8 +274,10 @@ static void test_force_off_vs_auto_parity() {
     std::vector<std::uint64_t> dst_init(1000);
     std::vector<std::uint64_t> src(1000);
     std::mt19937_64 rng(0xbeefULL);
-    for (auto& w : dst_init) w = rng();
-    for (auto& w : src) w = rng();
+    for (auto& w : dst_init)
+        w = rng();
+    for (auto& w : src)
+        w = rng();
 
     // Auto path.
     set_env_and_reload(nullptr);
@@ -304,16 +303,15 @@ static void test_xor_with_self_yields_zero() {
     set_env_and_reload(nullptr);
     std::vector<std::uint64_t> dst(128);
     std::mt19937_64 rng(0x3141ULL);
-    for (auto& w : dst) w = rng();
-    std::vector<std::uint64_t> src = dst;  // same content -> XOR -> 0
+    for (auto& w : dst)
+        w = rng();
+    std::vector<std::uint64_t> src = dst; // same content -> XOR -> 0
     detail::batch_xor_words(dst, src);
     for (std::size_t i = 0; i < dst.size(); ++i) {
         if (dst[i] != 0ULL) {
-            std::fprintf(stderr,
-                "  index %zu: expected 0, got %016llx (src=%016llx)\n",
-                i,
-                static_cast<unsigned long long>(dst[i]),
-                static_cast<unsigned long long>(src[i]));
+            std::fprintf(stderr, "  index %zu: expected 0, got %016llx (src=%016llx)\n", i,
+                         static_cast<unsigned long long>(dst[i]),
+                         static_cast<unsigned long long>(src[i]));
             tests_failed++;
             return;
         }
@@ -327,13 +325,12 @@ static void test_xor_with_self_yields_zero() {
 static void test_dst_shorter_than_src() {
     std::printf("[12] dst shorter than src clamping\n");
     set_env_and_reload(nullptr);
-    std::vector<std::uint64_t> dst = {0xFFULL, 0xAAULL};        // size 2
-    std::vector<std::uint64_t> src = {0x0FULL, 0x05ULL, 0x33ULL, 0x44ULL};  // size 4
+    std::vector<std::uint64_t> dst = {0xFFULL, 0xAAULL};                   // size 2
+    std::vector<std::uint64_t> src = {0x0FULL, 0x05ULL, 0x33ULL, 0x44ULL}; // size 4
     detail::batch_xor_words(dst, src);
     // dst[0] = 0xFF ^ 0x0F = 0xF0
     // dst[1] = 0xAA ^ 0x05 = 0xAF
-    TEST_ASSERT(dst.size() == 2,
-                "dst size must not change");
+    TEST_ASSERT(dst.size() == 2, "dst size must not change");
     TEST_ASSERT(dst[0] == 0xF0ULL && dst[1] == 0xAFULL,
                 "dst shorter than src must clamp to first dst.size() words");
     TEST_PASS("dst shorter than src clamping");
@@ -345,15 +342,14 @@ static void test_dst_shorter_than_src() {
 static void test_src_shorter_than_dst() {
     std::printf("[13] src shorter than dst tail preserved\n");
     set_env_and_reload(nullptr);
-    std::vector<std::uint64_t> dst = {0xFFULL, 0xAAULL, 0x55ULL, 0x11ULL};  // size 4
-    std::vector<std::uint64_t> src = {0x0FULL, 0x05ULL};                    // size 2
+    std::vector<std::uint64_t> dst = {0xFFULL, 0xAAULL, 0x55ULL, 0x11ULL}; // size 4
+    std::vector<std::uint64_t> src = {0x0FULL, 0x05ULL};                   // size 2
     detail::batch_xor_words(dst, src);
     // dst[0] = 0xFF ^ 0x0F = 0xF0
     // dst[1] = 0xAA ^ 0x05 = 0xAF
     // dst[2] preserved = 0x55
     // dst[3] preserved = 0x11
-    TEST_ASSERT(dst.size() == 4,
-                "dst size must not change");
+    TEST_ASSERT(dst.size() == 4, "dst size must not change");
     TEST_ASSERT(dst[0] == 0xF0ULL && dst[1] == 0xAFULL,
                 "first src.size() words of dst must be XORed");
     TEST_ASSERT(dst[2] == 0x55ULL && dst[3] == 0x11ULL,
@@ -369,8 +365,10 @@ static void test_perf_info_1m() {
     std::vector<std::uint64_t> dst_init(kN);
     std::vector<std::uint64_t> src(kN);
     std::mt19937_64 rng(0xdeadULL);
-    for (auto& w : dst_init) w = rng();
-    for (auto& w : src) w = rng();
+    for (auto& w : dst_init)
+        w = rng();
+    for (auto& w : src)
+        w = rng();
 
     // Time the scalar reference path.
     set_env_and_reload("0");
@@ -378,8 +376,7 @@ static void test_perf_info_1m() {
     auto start_scalar = std::chrono::steady_clock::now();
     detail::batch_xor_words(scalar_dst, src);
     auto end_scalar = std::chrono::steady_clock::now();
-    double scalar_us = std::chrono::duration<double, std::micro>(
-        end_scalar - start_scalar).count();
+    double scalar_us = std::chrono::duration<double, std::micro>(end_scalar - start_scalar).count();
 
     // Time the SIMD (or scalar fallback if no SIMD) path.
     set_env_and_reload(nullptr);
@@ -387,8 +384,7 @@ static void test_perf_info_1m() {
     auto start_simd = std::chrono::steady_clock::now();
     detail::batch_xor_words(simd_dst, src);
     auto end_simd = std::chrono::steady_clock::now();
-    double simd_us = std::chrono::duration<double, std::micro>(
-        end_simd - start_simd).count();
+    double simd_us = std::chrono::duration<double, std::micro>(end_simd - start_simd).count();
 
     std::printf("    scalar=%.1f us simd=%.1f us\n", scalar_us, simd_us);
     TEST_ASSERT(words_equal(scalar_dst, simd_dst),

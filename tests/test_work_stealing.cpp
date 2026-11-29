@@ -14,29 +14,31 @@ using gnfs::util::ThreadPool;
 static int tests_passed = 0;
 static int tests_failed = 0;
 
-#define TEST_ASSERT(cond, msg) do { \
-    if (!(cond)) { \
-        std::cerr << "FAIL: " << msg << " (line " << __LINE__ << ")\n"; \
-        tests_failed++; \
-        return; \
-    } \
-} while(0)
+#define TEST_ASSERT(cond, msg)                                                                     \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            std::cerr << "FAIL: " << msg << " (line " << __LINE__ << ")\n";                        \
+            tests_failed++;                                                                        \
+            return;                                                                                \
+        }                                                                                          \
+    } while (0)
 
-#define TEST_PASS(name) do { \
-    std::cout << "  PASS: " << name << "\n"; \
-    tests_passed++; \
-} while(0)
+#define TEST_PASS(name)                                                                            \
+    do {                                                                                           \
+        std::cout << "  PASS: " << name << "\n";                                                   \
+        tests_passed++;                                                                            \
+    } while (0)
 
 /// Test basic correctness: all indices visited exactly once
 void test_all_indices_visited() {
     ThreadPool pool(0);
     const size_t N = 10000;
     std::vector<std::atomic<int>> visited(N);
-    for (auto& v : visited) v.store(0);
+    for (auto& v : visited)
+        v.store(0);
 
-    pool.parallel_for_stealing(0, N, [&](size_t i) {
-        visited[i].fetch_add(1, std::memory_order_relaxed);
-    });
+    pool.parallel_for_stealing(
+        0, N, [&](size_t i) { visited[i].fetch_add(1, std::memory_order_relaxed); });
 
     for (size_t i = 0; i < N; ++i) {
         TEST_ASSERT(visited[i].load() == 1, "each index should be visited exactly once");
@@ -49,11 +51,12 @@ void test_grain_size() {
     ThreadPool pool(0);
     const size_t N = 1000;
     std::vector<std::atomic<int>> visited(N);
-    for (auto& v : visited) v.store(0);
+    for (auto& v : visited)
+        v.store(0);
 
-    pool.parallel_for_stealing(0, N, [&](size_t i) {
-        visited[i].fetch_add(1, std::memory_order_relaxed);
-    }, 16);  // grain = 16
+    pool.parallel_for_stealing(
+        0, N, [&](size_t i) { visited[i].fetch_add(1, std::memory_order_relaxed); },
+        16); // grain = 16
 
     for (size_t i = 0; i < N; ++i) {
         TEST_ASSERT(visited[i].load() == 1, "grain=16: each index visited once");
@@ -64,13 +67,13 @@ void test_grain_size() {
 /// Test with non-aligned end
 void test_non_aligned() {
     ThreadPool pool(0);
-    const size_t N = 137;  // Prime, not aligned to any grain
+    const size_t N = 137; // Prime, not aligned to any grain
     std::vector<std::atomic<int>> visited(N);
-    for (auto& v : visited) v.store(0);
+    for (auto& v : visited)
+        v.store(0);
 
-    pool.parallel_for_stealing(10, 10 + N, [&](size_t i) {
-        visited[i - 10].fetch_add(1, std::memory_order_relaxed);
-    }, 8);
+    pool.parallel_for_stealing(
+        10, 10 + N, [&](size_t i) { visited[i - 10].fetch_add(1, std::memory_order_relaxed); }, 8);
 
     for (size_t i = 0; i < N; ++i) {
         TEST_ASSERT(visited[i].load() == 1, "non-aligned range: each index visited once");
@@ -84,9 +87,8 @@ void test_accumulation() {
     const size_t N = 50000;
     std::atomic<uint64_t> sum{0};
 
-    pool.parallel_for_stealing(1, N + 1, [&](size_t i) {
-        sum.fetch_add(i, std::memory_order_relaxed);
-    });
+    pool.parallel_for_stealing(1, N + 1,
+                               [&](size_t i) { sum.fetch_add(i, std::memory_order_relaxed); });
 
     uint64_t expected = N * (N + 1) / 2;
     TEST_ASSERT(sum.load() == expected, "sum should equal N*(N+1)/2");
@@ -98,15 +100,21 @@ void test_load_balance() {
     ThreadPool pool(0);
     const size_t N = 100;
     std::vector<std::atomic<size_t>> thread_work(pool.num_threads());
-    for (auto& w : thread_work) w.store(0);
+    for (auto& w : thread_work)
+        w.store(0);
 
     // Simulate uneven work: index i does i iterations of busy-wait
-    pool.parallel_for_stealing(0, N, [&](size_t i) {
-        // Record which "thread" did this work (approximate via thread_id hash)
-        int dummy = 0;
-        for (size_t k = 0; k < i * 100; ++k) dummy += static_cast<int>(k);
-        if (dummy < 0) std::abort();  // prevent optimization
-    }, 1);
+    pool.parallel_for_stealing(
+        0, N,
+        [&](size_t i) {
+            // Record which "thread" did this work (approximate via thread_id hash)
+            int dummy = 0;
+            for (size_t k = 0; k < i * 100; ++k)
+                dummy += static_cast<int>(k);
+            if (dummy < 0)
+                std::abort(); // prevent optimization
+        },
+        1);
 
     // Just verify all work was done — load balance is hard to assert precisely
     TEST_PASS("uneven work completed without deadlock");
@@ -116,7 +124,7 @@ void test_load_balance() {
 /// 理想完成时间(sum_work / num_threads)。
 void test_load_balance_stress() {
     ThreadPool pool(0);
-    const size_t N = 32;  // 不算太多,但 work 量极不均衡
+    const size_t N = 32; // 不算太多,但 work 量极不均衡
     const size_t num_threads = pool.num_threads();
 
     // Work[i] = 2^min(i, 16) 单位 — 末尾几个任务占绝大多数总工作量
@@ -125,13 +133,16 @@ void test_load_balance_stress() {
         return static_cast<size_t>(1) << std::min<size_t>(i, 16);
     };
     size_t total_work = 0;
-    for (size_t i = 0; i < N; ++i) total_work += work_at(i);
+    for (size_t i = 0; i < N; ++i)
+        total_work += work_at(i);
     (void)total_work;
 
     auto busy = [&](size_t i) {
         volatile int sum = 0;
-        for (size_t k = 0; k < work_at(i); ++k) sum += static_cast<int>(k);
-        if (sum < 0) std::abort();
+        for (size_t k = 0; k < work_at(i); ++k)
+            sum += static_cast<int>(k);
+        if (sum < 0)
+            std::abort();
     };
 
     // Static schedule
@@ -146,10 +157,9 @@ void test_load_balance_stress() {
     auto t3 = std::chrono::high_resolution_clock::now();
     double steal_ms = std::chrono::duration<double, std::milli>(t3 - t2).count();
 
-    std::cout << "  Load-balance stress (informational): N=" << N
-              << ", threads=" << num_threads
-              << ", static=" << static_ms << "ms, stealing=" << steal_ms << "ms"
-              << " (ratio " << (steal_ms / static_ms) << "x)" << std::endl;
+    std::cout << "  Load-balance stress (informational): N=" << N << ", threads=" << num_threads
+              << ", static=" << static_ms << "ms, stealing=" << steal_ms << "ms" << " (ratio "
+              << (steal_ms / static_ms) << "x)" << std::endl;
 
     // Timing 仅 informational — 在 GitHub Actions 等共享 CI runner 上,
     // CPU 噪声、超线程争用、scheduling 开销让 stealing/static ratio 抖动可达 5-10x。
@@ -170,17 +180,17 @@ void test_comparison_with_static() {
 
     // Static (parallel_for_index)
     std::vector<std::atomic<int>> visited_static(N);
-    for (auto& v : visited_static) v.store(0);
-    pool.parallel_for_index(0, N, [&](size_t i) {
-        visited_static[i].fetch_add(1, std::memory_order_relaxed);
-    });
+    for (auto& v : visited_static)
+        v.store(0);
+    pool.parallel_for_index(
+        0, N, [&](size_t i) { visited_static[i].fetch_add(1, std::memory_order_relaxed); });
 
     // Stealing
     std::vector<std::atomic<int>> visited_steal(N);
-    for (auto& v : visited_steal) v.store(0);
-    pool.parallel_for_stealing(0, N, [&](size_t i) {
-        visited_steal[i].fetch_add(1, std::memory_order_relaxed);
-    });
+    for (auto& v : visited_steal)
+        v.store(0);
+    pool.parallel_for_stealing(
+        0, N, [&](size_t i) { visited_steal[i].fetch_add(1, std::memory_order_relaxed); });
 
     // Both should visit all indices
     for (size_t i = 0; i < N; ++i) {

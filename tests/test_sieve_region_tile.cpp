@@ -32,18 +32,20 @@ namespace rt = gnfs::sieve;
 static int tests_passed = 0;
 static int tests_failed = 0;
 
-#define TEST_ASSERT(cond, msg) do {                                           \
-    if (!(cond)) {                                                            \
-        std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, msg);            \
-        tests_failed++;                                                       \
-        return;                                                               \
-    }                                                                         \
-} while (0)
+#define TEST_ASSERT(cond, msg)                                                                     \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, msg);                             \
+            tests_failed++;                                                                        \
+            return;                                                                                \
+        }                                                                                          \
+    } while (0)
 
-#define TEST_PASS(name) do {                                                  \
-    std::printf("  PASS: %s\n", name);                                        \
-    tests_passed++;                                                           \
-} while (0)
+#define TEST_PASS(name)                                                                            \
+    do {                                                                                           \
+        std::printf("  PASS: %s\n", name);                                                         \
+        tests_passed++;                                                                            \
+    } while (0)
 
 // Helpers -------------------------------------------------------------------
 
@@ -69,10 +71,8 @@ static void test_env_unset_default_zero() {
     set_env_and_reload(nullptr);
 
     TEST_ASSERT(rt::region_tile_bits() == 0, "unset bits should be 0");
-    TEST_ASSERT(!rt::region_tile_enabled(),
-                "unset must not enable tiling");
-    TEST_ASSERT(rt::region_tile_size_rows() == 0,
-                "unset must yield 0 rows");
+    TEST_ASSERT(!rt::region_tile_enabled(), "unset must not enable tiling");
+    TEST_ASSERT(rt::region_tile_size_rows() == 0, "unset must yield 0 rows");
     TEST_PASS("env unset defaults to N=0");
 }
 
@@ -83,12 +83,9 @@ static void test_env_zero_explicit() {
     std::printf("[2] env=\"0\" explicit disable\n");
     set_env_and_reload("0");
 
-    TEST_ASSERT(rt::region_tile_bits() == 0,
-                "explicit 0 should resolve to 0 bits");
-    TEST_ASSERT(!rt::region_tile_enabled(),
-                "explicit 0 must not enable tiling");
-    TEST_ASSERT(rt::region_tile_size_rows() == 0,
-                "explicit 0 must yield 0 rows");
+    TEST_ASSERT(rt::region_tile_bits() == 0, "explicit 0 should resolve to 0 bits");
+    TEST_ASSERT(!rt::region_tile_enabled(), "explicit 0 must not enable tiling");
+    TEST_ASSERT(rt::region_tile_size_rows() == 0, "explicit 0 must yield 0 rows");
     TEST_PASS("env=\"0\" explicit disable");
 }
 
@@ -104,24 +101,19 @@ static void test_env_valid_range() {
 
         const int got = rt::region_tile_bits();
         if (got != n) {
-            std::fprintf(stderr,
-                         "  N=%d expected bits=%d got=%d\n", n, n, got);
+            std::fprintf(stderr, "  N=%d expected bits=%d got=%d\n", n, n, got);
             tests_failed++;
             return;
         }
         if (!rt::region_tile_enabled()) {
-            std::fprintf(stderr,
-                         "  N=%d enabled=false (expected true)\n", n);
+            std::fprintf(stderr, "  N=%d enabled=false (expected true)\n", n);
             tests_failed++;
             return;
         }
         const std::size_t rows = rt::region_tile_size_rows();
-        const std::size_t expected_rows =
-            static_cast<std::size_t>(1) << static_cast<unsigned>(n);
+        const std::size_t expected_rows = static_cast<std::size_t>(1) << static_cast<unsigned>(n);
         if (rows != expected_rows) {
-            std::fprintf(stderr,
-                         "  N=%d expected size_rows=%zu got=%zu\n",
-                         n, expected_rows, rows);
+            std::fprintf(stderr, "  N=%d expected size_rows=%zu got=%zu\n", n, expected_rows, rows);
             tests_failed++;
             return;
         }
@@ -138,18 +130,15 @@ static void test_env_above_max_clamps_to_8() {
     set_env_and_reload("9");
     TEST_ASSERT(rt::region_tile_bits() == rt::kRegionTileMaxBits,
                 "N=9 should clamp to kRegionTileMaxBits");
-    TEST_ASSERT(rt::region_tile_size_rows() == 256,
-                "N=9 clamped tile size must be 256 rows");
+    TEST_ASSERT(rt::region_tile_size_rows() == 256, "N=9 clamped tile size must be 256 rows");
 
     set_env_and_reload("100");
     TEST_ASSERT(rt::region_tile_bits() == rt::kRegionTileMaxBits,
                 "N=100 should clamp to kRegionTileMaxBits");
-    TEST_ASSERT(rt::region_tile_size_rows() == 256,
-                "N=100 clamped tile size must be 256 rows");
+    TEST_ASSERT(rt::region_tile_size_rows() == 256, "N=100 clamped tile size must be 256 rows");
 
-    set_env_and_reload("2147483647");  // INT_MAX-like ceiling
-    TEST_ASSERT(rt::region_tile_bits() == rt::kRegionTileMaxBits,
-                "very large N must still clamp");
+    set_env_and_reload("2147483647"); // INT_MAX-like ceiling
+    TEST_ASSERT(rt::region_tile_bits() == rt::kRegionTileMaxBits, "very large N must still clamp");
     TEST_PASS("env above max clamps to 8");
 }
 
@@ -163,31 +152,27 @@ static void test_env_invalid_non_numeric() {
     const char* cases[] = {
         "garbage",
         "abc",
-        "1.5",       // decimal point trailing junk
-        "1x",        // numeric prefix + suffix
-        "+",         // sign without digits
+        "1.5", // decimal point trailing junk
+        "1x",  // numeric prefix + suffix
+        "+",   // sign without digits
         "-",
-        "",          // empty string
+        "", // empty string
         " ",
-        "  3  ",     // whitespace around number (strtol allows leading ws,
-                     // but our parser rejects trailing junk)
-        "-1",        // negative
+        "  3  ", // whitespace around number (strtol allows leading ws,
+                 // but our parser rejects trailing junk)
+        "-1",    // negative
         "-5",
     };
     for (const char* v : cases) {
         set_env_and_reload(v);
         const int got = rt::region_tile_bits();
         if (got != 0) {
-            std::fprintf(stderr,
-                         "  invalid env=\"%s\" should yield 0, got %d\n",
-                         v, got);
+            std::fprintf(stderr, "  invalid env=\"%s\" should yield 0, got %d\n", v, got);
             tests_failed++;
             return;
         }
         if (rt::region_tile_enabled()) {
-            std::fprintf(stderr,
-                         "  invalid env=\"%s\" enabled=true (expected false)\n",
-                         v);
+            std::fprintf(stderr, "  invalid env=\"%s\" enabled=true (expected false)\n", v);
             tests_failed++;
             return;
         }
@@ -202,15 +187,15 @@ static void test_env_invalid_non_numeric() {
 static void test_region_tile_size_rows() {
     std::printf("[6] region_tile_size_rows == 2^N\n");
     const std::size_t expected[] = {
-        0,    // N=0 (disabled): no tile
-        2,    // N=1
-        4,    // N=2
-        8,    // N=3
-        16,   // N=4
-        32,   // N=5
-        64,   // N=6
-        128,  // N=7
-        256,  // N=8 = kRegionTileMaxBits
+        0,   // N=0 (disabled): no tile
+        2,   // N=1
+        4,   // N=2
+        8,   // N=3
+        16,  // N=4
+        32,  // N=5
+        64,  // N=6
+        128, // N=7
+        256, // N=8 = kRegionTileMaxBits
     };
     for (int n = 0; n <= rt::kRegionTileMaxBits; ++n) {
         if (n == 0) {
@@ -221,9 +206,7 @@ static void test_region_tile_size_rows() {
         }
         const std::size_t got = rt::region_tile_size_rows();
         if (got != expected[n]) {
-            std::fprintf(stderr,
-                         "  N=%d expected size=%zu got=%zu\n",
-                         n, expected[n], got);
+            std::fprintf(stderr, "  N=%d expected size=%zu got=%zu\n", n, expected[n], got);
             tests_failed++;
             return;
         }
@@ -239,30 +222,23 @@ static void test_reset_env_cache() {
     std::printf("[7] reset_env_cache re-reads env\n");
     // off -> on -> off chain
     set_env_and_reload(nullptr);
-    TEST_ASSERT(rt::region_tile_bits() == 0,
-                "baseline unset should yield 0");
+    TEST_ASSERT(rt::region_tile_bits() == 0, "baseline unset should yield 0");
 
     set_env_and_reload("4");
-    TEST_ASSERT(rt::region_tile_bits() == 4,
-                "reset to N=4 should yield 4");
-    TEST_ASSERT(rt::region_tile_size_rows() == 16,
-                "reset to N=4 should yield 16 rows");
+    TEST_ASSERT(rt::region_tile_bits() == 4, "reset to N=4 should yield 4");
+    TEST_ASSERT(rt::region_tile_size_rows() == 16, "reset to N=4 should yield 16 rows");
 
     set_env_and_reload("0");
-    TEST_ASSERT(rt::region_tile_bits() == 0,
-                "reset back to 0 should yield 0");
-    TEST_ASSERT(!rt::region_tile_enabled(),
-                "reset back to 0 should disable");
+    TEST_ASSERT(rt::region_tile_bits() == 0, "reset back to 0 should yield 0");
+    TEST_ASSERT(!rt::region_tile_enabled(), "reset back to 0 should disable");
 
     set_env_and_reload("6");
-    TEST_ASSERT(rt::region_tile_bits() == 6,
-                "reset to N=6 should yield 6");
+    TEST_ASSERT(rt::region_tile_bits() == 6, "reset to N=6 should yield 6");
 
     // Idempotent re-read - calling the hook twice with the same env must
     // not change the cached value.
     set_env_and_reload("6");
-    TEST_ASSERT(rt::region_tile_bits() == 6,
-                "idempotent reload at N=6 should still be 6");
+    TEST_ASSERT(rt::region_tile_bits() == 6, "idempotent reload at N=6 should still be 6");
 
     set_env_and_reload(nullptr);
     TEST_PASS("reset_env_cache re-reads env");
@@ -277,16 +253,14 @@ static void test_enabled_predicate() {
     std::printf("[8] enabled() iff bits > 0\n");
     // N = 0 must report disabled.
     set_env_and_reload("0");
-    TEST_ASSERT(!rt::region_tile_enabled(),
-                "N=0 should report disabled");
+    TEST_ASSERT(!rt::region_tile_enabled(), "N=0 should report disabled");
 
     // All N in [1, 8] must report enabled.
     for (int n = 1; n <= rt::kRegionTileMaxBits; ++n) {
         const std::string s = std::to_string(n);
         set_env_and_reload(s.c_str());
         if (!rt::region_tile_enabled()) {
-            std::fprintf(stderr,
-                         "  N=%d enabled=false expected true\n", n);
+            std::fprintf(stderr, "  N=%d enabled=false expected true\n", n);
             tests_failed++;
             return;
         }

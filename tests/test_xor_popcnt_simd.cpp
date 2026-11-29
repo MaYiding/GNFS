@@ -35,18 +35,20 @@
 static int tests_passed = 0;
 static int tests_failed = 0;
 
-#define TEST_ASSERT(cond, msg) do { \
-    if (!(cond)) { \
-        std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, msg); \
-        tests_failed++; \
-        return; \
-    } \
-} while (0)
+#define TEST_ASSERT(cond, msg)                                                                     \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, msg);                             \
+            tests_failed++;                                                                        \
+            return;                                                                                \
+        }                                                                                          \
+    } while (0)
 
-#define TEST_PASS(name) do { \
-    std::printf("  PASS: %s\n", name); \
-    tests_passed++; \
-} while (0)
+#define TEST_PASS(name)                                                                            \
+    do {                                                                                           \
+        std::printf("  PASS: %s\n", name);                                                         \
+        tests_passed++;                                                                            \
+    } while (0)
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -66,9 +68,11 @@ static void set_env_and_reload(const char* value) {
 
 static bool batch_results_equal(const std::vector<std::uint32_t>& a,
                                 const std::vector<std::uint32_t>& b) {
-    if (a.size() != b.size()) return false;
+    if (a.size() != b.size())
+        return false;
     for (std::size_t i = 0; i < a.size(); ++i) {
-        if (a[i] != b[i]) return false;
+        if (a[i] != b[i])
+            return false;
     }
     return true;
 }
@@ -76,13 +80,11 @@ static bool batch_results_equal(const std::vector<std::uint32_t>& a,
 // Compare scalar reference against the dispatched helper on the same
 // (a, b) input. Tests both the per-word batch entry and the total
 // reduction entry.
-static void compare_batch(const std::vector<std::uint64_t>& a,
-                          const std::vector<std::uint64_t>& b,
+static void compare_batch(const std::vector<std::uint64_t>& a, const std::vector<std::uint64_t>& b,
                           const char* label) {
     if (a.size() != b.size()) {
-        std::fprintf(stderr,
-            "  compare_batch internal error: a.size=%zu b.size=%zu\n",
-            a.size(), b.size());
+        std::fprintf(stderr, "  compare_batch internal error: a.size=%zu b.size=%zu\n", a.size(),
+                     b.size());
         tests_failed++;
         return;
     }
@@ -91,16 +93,12 @@ static void compare_batch(const std::vector<std::uint64_t>& a,
     detail::batch_xor_popcount_words_scalar(a, b, scalar_out);
     detail::batch_xor_popcount_words(a, b, dispatch_out);
     if (!batch_results_equal(scalar_out, dispatch_out)) {
-        std::fprintf(stderr, "  batch mismatch [%s] n=%zu\n",
-                     label, a.size());
+        std::fprintf(stderr, "  batch mismatch [%s] n=%zu\n", label, a.size());
         for (std::size_t i = 0; i < a.size(); ++i) {
             if (scalar_out[i] != dispatch_out[i]) {
-                std::fprintf(stderr,
-                    "    index %zu: a=%016llx b=%016llx scalar=%u dispatch=%u\n",
-                    i,
-                    static_cast<unsigned long long>(a[i]),
-                    static_cast<unsigned long long>(b[i]),
-                    scalar_out[i], dispatch_out[i]);
+                std::fprintf(stderr, "    index %zu: a=%016llx b=%016llx scalar=%u dispatch=%u\n",
+                             i, static_cast<unsigned long long>(a[i]),
+                             static_cast<unsigned long long>(b[i]), scalar_out[i], dispatch_out[i]);
                 break;
             }
         }
@@ -111,10 +109,9 @@ static void compare_batch(const std::vector<std::uint64_t>& a,
     std::uint64_t scalar_total = detail::total_xor_popcount_words_scalar(a, b);
     std::uint64_t dispatch_total = detail::total_xor_popcount_words(a, b);
     if (scalar_total != dispatch_total) {
-        std::fprintf(stderr,
-            "  total mismatch [%s] scalar=%llu dispatch=%llu\n",
-            label, static_cast<unsigned long long>(scalar_total),
-            static_cast<unsigned long long>(dispatch_total));
+        std::fprintf(stderr, "  total mismatch [%s] scalar=%llu dispatch=%llu\n", label,
+                     static_cast<unsigned long long>(scalar_total),
+                     static_cast<unsigned long long>(dispatch_total));
         tests_failed++;
         return;
     }
@@ -130,14 +127,11 @@ static void test_env_unset_auto() {
     std::printf("[1] env unset -> Auto + supported -> enabled\n");
     set_env_and_reload(nullptr);
     detail::XorPopcntSimdMode mode = detail::xor_popcnt_simd_mode();
-    TEST_ASSERT(mode == detail::XorPopcntSimdMode::Auto,
-                "unset env should resolve to Auto");
+    TEST_ASSERT(mode == detail::XorPopcntSimdMode::Auto, "unset env should resolve to Auto");
     const bool enabled = detail::xor_popcnt_simd_enabled();
     const bool supported = detail::xor_popcnt_simd_supported();
-    std::printf("    supported=%d enabled=%d\n",
-                supported ? 1 : 0, enabled ? 1 : 0);
-    TEST_ASSERT(enabled == supported,
-                "Auto mode must enable iff compile-time SIMD supported");
+    std::printf("    supported=%d enabled=%d\n", supported ? 1 : 0, enabled ? 1 : 0);
+    TEST_ASSERT(enabled == supported, "Auto mode must enable iff compile-time SIMD supported");
     TEST_PASS("env unset -> Auto + supported -> enabled");
 }
 
@@ -146,10 +140,8 @@ static void test_env_force_off() {
     std::printf("[2] env=0 -> ForceOff\n");
     set_env_and_reload("0");
     detail::XorPopcntSimdMode mode = detail::xor_popcnt_simd_mode();
-    TEST_ASSERT(mode == detail::XorPopcntSimdMode::ForceOff,
-                "env '0' should resolve to ForceOff");
-    TEST_ASSERT(!detail::xor_popcnt_simd_enabled(),
-                "ForceOff must disable the SIMD path");
+    TEST_ASSERT(mode == detail::XorPopcntSimdMode::ForceOff, "env '0' should resolve to ForceOff");
+    TEST_ASSERT(!detail::xor_popcnt_simd_enabled(), "ForceOff must disable the SIMD path");
     TEST_PASS("env=0 -> ForceOff");
 }
 
@@ -159,8 +151,7 @@ static void test_env_force_on() {
     std::printf("[3] env=1 -> ForceOn\n");
     set_env_and_reload("1");
     detail::XorPopcntSimdMode mode = detail::xor_popcnt_simd_mode();
-    TEST_ASSERT(mode == detail::XorPopcntSimdMode::ForceOn,
-                "env '1' should resolve to ForceOn");
+    TEST_ASSERT(mode == detail::XorPopcntSimdMode::ForceOn, "env '1' should resolve to ForceOn");
     const bool enabled = detail::xor_popcnt_simd_enabled();
     const bool supported = detail::xor_popcnt_simd_supported();
     TEST_ASSERT(enabled == supported,
@@ -175,9 +166,8 @@ static void test_env_garbage_fallback() {
         set_env_and_reload(value);
         detail::XorPopcntSimdMode mode = detail::xor_popcnt_simd_mode();
         if (mode != detail::XorPopcntSimdMode::Auto) {
-            std::fprintf(stderr,
-                "  unexpected mode for env='%s': mode=%d\n",
-                value, static_cast<int>(mode));
+            std::fprintf(stderr, "  unexpected mode for env='%s': mode=%d\n", value,
+                         static_cast<int>(mode));
             tests_failed++;
             return;
         }
@@ -194,15 +184,12 @@ static void test_empty_input() {
     std::vector<std::uint64_t> b;
     std::vector<std::uint32_t> out;
     detail::batch_xor_popcount_words(a, b, out);
-    TEST_ASSERT(out.empty(),
-                "batch_xor_popcount_words on empty input must leave out empty");
+    TEST_ASSERT(out.empty(), "batch_xor_popcount_words on empty input must leave out empty");
     std::uint64_t total = detail::total_xor_popcount_words(a, b);
-    TEST_ASSERT(total == 0,
-                "total_xor_popcount_words on empty input must be zero");
+    TEST_ASSERT(total == 0, "total_xor_popcount_words on empty input must be zero");
     // Also exercise scalar reference on empty input.
     detail::batch_xor_popcount_words_scalar(a, b, out);
-    TEST_ASSERT(out.empty(),
-                "scalar reference on empty input must leave out empty");
+    TEST_ASSERT(out.empty(), "scalar reference on empty input must leave out empty");
     TEST_ASSERT(detail::total_xor_popcount_words_scalar(a, b) == 0,
                 "scalar total on empty input must be zero");
     TEST_PASS("empty input");
@@ -216,7 +203,7 @@ static void test_single_word_patterns() {
     struct Case {
         std::uint64_t a;
         std::uint64_t b;
-        std::uint32_t expected;  // popcount(a ^ b)
+        std::uint32_t expected; // popcount(a ^ b)
     };
     Case cases[] = {
         // Both zero -> 0 (no differing bits)
@@ -248,22 +235,18 @@ static void test_single_word_patterns() {
         std::vector<std::uint32_t> out(1, 0);
         detail::batch_xor_popcount_words(a, b, out);
         if (out[0] != c.expected) {
-            std::fprintf(stderr,
-                "  a=%016llx b=%016llx expected=%u got=%u\n",
-                static_cast<unsigned long long>(c.a),
-                static_cast<unsigned long long>(c.b),
-                c.expected, out[0]);
+            std::fprintf(stderr, "  a=%016llx b=%016llx expected=%u got=%u\n",
+                         static_cast<unsigned long long>(c.a), static_cast<unsigned long long>(c.b),
+                         c.expected, out[0]);
             tests_failed++;
             return;
         }
         // Builtin cross-check.
         std::uint32_t builtin = static_cast<std::uint32_t>(gnfs::util::popcount64(c.a ^ c.b));
         if (out[0] != builtin) {
-            std::fprintf(stderr,
-                "  a=%016llx b=%016llx expected=%u dispatch=%u builtin=%u\n",
-                static_cast<unsigned long long>(c.a),
-                static_cast<unsigned long long>(c.b),
-                c.expected, out[0], builtin);
+            std::fprintf(stderr, "  a=%016llx b=%016llx expected=%u dispatch=%u builtin=%u\n",
+                         static_cast<unsigned long long>(c.a), static_cast<unsigned long long>(c.b),
+                         c.expected, out[0], builtin);
             tests_failed++;
             return;
         }
@@ -278,8 +261,10 @@ static void test_aligned_batch_32() {
     std::vector<std::uint64_t> a(32);
     std::vector<std::uint64_t> b(32);
     std::mt19937_64 rng(0x1234ULL);
-    for (auto& w : a) w = rng();
-    for (auto& w : b) w = rng();
+    for (auto& w : a)
+        w = rng();
+    for (auto& w : b)
+        w = rng();
     compare_batch(a, b, "aligned batch 32 (random)");
 }
 
@@ -291,8 +276,10 @@ static void test_unaligned_batch_33() {
     std::vector<std::uint64_t> a(33);
     std::vector<std::uint64_t> b(33);
     std::mt19937_64 rng(0xabcdULL);
-    for (auto& w : a) w = rng();
-    for (auto& w : b) w = rng();
+    for (auto& w : a)
+        w = rng();
+    for (auto& w : b)
+        w = rng();
     compare_batch(a, b, "unaligned batch 33 (random)");
 }
 
@@ -304,8 +291,10 @@ static void test_large_random_1000() {
     std::vector<std::uint64_t> a(1000);
     std::vector<std::uint64_t> b(1000);
     std::mt19937_64 rng(0xcafeULL);
-    for (auto& w : a) w = rng();
-    for (auto& w : b) w = rng();
+    for (auto& w : a)
+        w = rng();
+    for (auto& w : b)
+        w = rng();
     compare_batch(a, b, "large random batch 1000");
 }
 
@@ -315,25 +304,26 @@ static void test_total_xor_popcount_equivalence() {
     std::printf("[10] total XOR-popcount equivalence\n");
     set_env_and_reload(nullptr);
     std::mt19937_64 rng(0xfeedULL);
-    for (std::size_t n : {std::size_t{1}, std::size_t{2}, std::size_t{3},
-                          std::size_t{4}, std::size_t{8}, std::size_t{16},
-                          std::size_t{31}, std::size_t{32}, std::size_t{63},
-                          std::size_t{64}, std::size_t{100}, std::size_t{1000}}) {
+    for (std::size_t n : {std::size_t{1}, std::size_t{2}, std::size_t{3}, std::size_t{4},
+                          std::size_t{8}, std::size_t{16}, std::size_t{31}, std::size_t{32},
+                          std::size_t{63}, std::size_t{64}, std::size_t{100}, std::size_t{1000}}) {
         std::vector<std::uint64_t> a(n);
         std::vector<std::uint64_t> b(n);
-        for (auto& w : a) w = rng();
-        for (auto& w : b) w = rng();
+        for (auto& w : a)
+            w = rng();
+        for (auto& w : b)
+            w = rng();
         // Per-word sum vs total entry point.
         std::vector<std::uint32_t> per_word(n, 0);
         detail::batch_xor_popcount_words(a, b, per_word);
         std::uint64_t per_word_sum = 0;
-        for (auto v : per_word) per_word_sum += v;
+        for (auto v : per_word)
+            per_word_sum += v;
         std::uint64_t total = detail::total_xor_popcount_words(a, b);
         if (per_word_sum != total) {
-            std::fprintf(stderr,
-                "  total mismatch n=%zu per_word_sum=%llu total=%llu\n",
-                n, static_cast<unsigned long long>(per_word_sum),
-                static_cast<unsigned long long>(total));
+            std::fprintf(stderr, "  total mismatch n=%zu per_word_sum=%llu total=%llu\n", n,
+                         static_cast<unsigned long long>(per_word_sum),
+                         static_cast<unsigned long long>(total));
             tests_failed++;
             return;
         }
@@ -341,9 +331,9 @@ static void test_total_xor_popcount_equivalence() {
         std::uint64_t scalar_total = detail::total_xor_popcount_words_scalar(a, b);
         if (scalar_total != total) {
             std::fprintf(stderr,
-                "  scalar/dispatch total mismatch n=%zu scalar=%llu dispatch=%llu\n",
-                n, static_cast<unsigned long long>(scalar_total),
-                static_cast<unsigned long long>(total));
+                         "  scalar/dispatch total mismatch n=%zu scalar=%llu dispatch=%llu\n", n,
+                         static_cast<unsigned long long>(scalar_total),
+                         static_cast<unsigned long long>(total));
             tests_failed++;
             return;
         }
@@ -357,8 +347,10 @@ static void test_force_off_vs_auto_parity() {
     std::vector<std::uint64_t> a(1000);
     std::vector<std::uint64_t> b(1000);
     std::mt19937_64 rng(0xbeefULL);
-    for (auto& w : a) w = rng();
-    for (auto& w : b) w = rng();
+    for (auto& w : a)
+        w = rng();
+    for (auto& w : b)
+        w = rng();
 
     // Auto path.
     set_env_and_reload(nullptr);
@@ -374,8 +366,7 @@ static void test_force_off_vs_auto_parity() {
 
     TEST_ASSERT(batch_results_equal(auto_out, off_out),
                 "ForceOff and Auto batch outputs must match bit-for-bit");
-    TEST_ASSERT(auto_total == off_total,
-                "ForceOff and Auto totals must match bit-for-bit");
+    TEST_ASSERT(auto_total == off_total, "ForceOff and Auto totals must match bit-for-bit");
 
     set_env_and_reload(nullptr);
     TEST_PASS("ForceOff vs Auto parity");
@@ -389,30 +380,28 @@ static void test_perf_info_1m() {
     std::vector<std::uint64_t> a(kN);
     std::vector<std::uint64_t> b(kN);
     std::mt19937_64 rng(0xdeadULL);
-    for (auto& w : a) w = rng();
-    for (auto& w : b) w = rng();
+    for (auto& w : a)
+        w = rng();
+    for (auto& w : b)
+        w = rng();
 
     // Time the scalar reference path.
     set_env_and_reload("0");
     auto start_scalar = std::chrono::steady_clock::now();
     std::uint64_t scalar_total = detail::total_xor_popcount_words(a, b);
     auto end_scalar = std::chrono::steady_clock::now();
-    double scalar_us = std::chrono::duration<double, std::micro>(
-        end_scalar - start_scalar).count();
+    double scalar_us = std::chrono::duration<double, std::micro>(end_scalar - start_scalar).count();
 
     // Time the SIMD (or scalar fallback if no SIMD) path.
     set_env_and_reload(nullptr);
     auto start_simd = std::chrono::steady_clock::now();
     std::uint64_t simd_total = detail::total_xor_popcount_words(a, b);
     auto end_simd = std::chrono::steady_clock::now();
-    double simd_us = std::chrono::duration<double, std::micro>(
-        end_simd - start_simd).count();
+    double simd_us = std::chrono::duration<double, std::micro>(end_simd - start_simd).count();
 
-    std::printf("    scalar=%.1f us simd=%.1f us total=%llu\n",
-                scalar_us, simd_us,
+    std::printf("    scalar=%.1f us simd=%.1f us total=%llu\n", scalar_us, simd_us,
                 static_cast<unsigned long long>(simd_total));
-    TEST_ASSERT(scalar_total == simd_total,
-                "SIMD and scalar totals must match on 1M words");
+    TEST_ASSERT(scalar_total == simd_total, "SIMD and scalar totals must match on 1M words");
     set_env_and_reload(nullptr);
     TEST_PASS("perf info (1M words)");
 }
@@ -444,23 +433,21 @@ static void test_self_xor_zero_identity() {
     set_env_and_reload(nullptr);
     std::vector<std::uint64_t> a(128);
     std::mt19937_64 rng(0x3141ULL);
-    for (auto& w : a) w = rng();
-    std::vector<std::uint64_t> b = a;  // identical
-    std::vector<std::uint32_t> dispatch_out(128, 0xDEADBEEF);  // sentinel
+    for (auto& w : a)
+        w = rng();
+    std::vector<std::uint64_t> b = a;                         // identical
+    std::vector<std::uint32_t> dispatch_out(128, 0xDEADBEEF); // sentinel
     detail::batch_xor_popcount_words(a, b, dispatch_out);
     for (std::size_t i = 0; i < a.size(); ++i) {
         if (dispatch_out[i] != 0) {
-            std::fprintf(stderr,
-                "  a==b[%zu]=%016llx expected popcount(a^a)=0 got=%u\n",
-                i, static_cast<unsigned long long>(a[i]),
-                dispatch_out[i]);
+            std::fprintf(stderr, "  a==b[%zu]=%016llx expected popcount(a^a)=0 got=%u\n", i,
+                         static_cast<unsigned long long>(a[i]), dispatch_out[i]);
             tests_failed++;
             return;
         }
     }
     std::uint64_t total = detail::total_xor_popcount_words(a, b);
-    TEST_ASSERT(total == 0,
-                "total_xor_popcount(a, a) must equal 0 (self-XOR identity)");
+    TEST_ASSERT(total == 0, "total_xor_popcount(a, a) must equal 0 (self-XOR identity)");
     TEST_PASS("a==b -> all-zero XOR-popcount identity");
 }
 

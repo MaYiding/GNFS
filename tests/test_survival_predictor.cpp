@@ -7,8 +7,8 @@
 //   - 4 integration tests via classify_cofactor (filter ON vs OFF)
 //   - 2 perf info tests (timing measurement, not assertions)
 
-#include <gnfs/cofactor/survival_predictor.hpp>
 #include <gnfs/cofactor/smooth_check.hpp>
+#include <gnfs/cofactor/survival_predictor.hpp>
 #include <gnfs/core/integer.hpp>
 
 #include <chrono>
@@ -18,36 +18,39 @@
 #include <random>
 #include <vector>
 
-using gnfs::cofactor::dickman_rho;
-using gnfs::cofactor::estimate_survival;
-using gnfs::cofactor::survival_filter_enabled;
-using gnfs::cofactor::survival_threshold;
-using gnfs::cofactor::should_reject_cofactor;
-using gnfs::cofactor::survival_stats;
 using gnfs::cofactor::classify_cofactor;
 using gnfs::cofactor::CofactorClass;
 using gnfs::cofactor::CofactorClassification;
+using gnfs::cofactor::dickman_rho;
+using gnfs::cofactor::estimate_survival;
+using gnfs::cofactor::should_reject_cofactor;
+using gnfs::cofactor::survival_filter_enabled;
+using gnfs::cofactor::survival_stats;
+using gnfs::cofactor::survival_threshold;
 using gnfs::core::Integer;
 
 static int tests_passed = 0;
 static int tests_failed = 0;
 
-#define TEST_ASSERT(cond, msg) do { \
-    if (!(cond)) { \
-        std::cerr << "FAIL: " << msg << " (line " << __LINE__ << ")\n"; \
-        ++tests_failed; \
-        return; \
-    } \
-} while (0)
+#define TEST_ASSERT(cond, msg)                                                                     \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            std::cerr << "FAIL: " << msg << " (line " << __LINE__ << ")\n";                        \
+            ++tests_failed;                                                                        \
+            return;                                                                                \
+        }                                                                                          \
+    } while (0)
 
-#define TEST_PASS(name) do { \
-    std::cout << "  PASS: " << name << "\n"; \
-    ++tests_passed; \
-} while (0)
+#define TEST_PASS(name)                                                                            \
+    do {                                                                                           \
+        std::cout << "  PASS: " << name << "\n";                                                   \
+        ++tests_passed;                                                                            \
+    } while (0)
 
 // Helper: relative tolerance check
 static bool approx_eq(double a, double b, double rel_tol = 0.05) {
-    if (a == b) return true;
+    if (a == b)
+        return true;
     const double scale = std::max(std::abs(a), std::abs(b));
     return std::abs(a - b) <= rel_tol * scale;
 }
@@ -129,13 +132,12 @@ void test_estimate_survival_2lp_realistic() {
 void test_estimate_survival_lp_lifts() {
     // u_smooth small (cofactor near B), LP path should not lift much.
     // u_smooth big (cofactor >> B), LP path should lift.
-    const double small_cofactor = estimate_survival(22, 20, 30);  // u_s=1.1, u_lp=0.73
-    const double big_cofactor = estimate_survival(60, 20, 30);    // u_s=3, u_lp=2
+    const double small_cofactor = estimate_survival(22, 20, 30); // u_s=1.1, u_lp=0.73
+    const double big_cofactor = estimate_survival(60, 20, 30);   // u_s=3, u_lp=2
     // LP path lifts big_cofactor (rho(2) > rho(3))
     TEST_ASSERT(big_cofactor > 0.0, "big cofactor still has LP survival");
     // big_cofactor should ~= rho(u_lp) = rho(60/30) = rho(2) ~= 0.307
-    TEST_ASSERT(approx_eq(big_cofactor, 1.0 - std::log(2.0), 0.1),
-                "big_cofactor ~= rho(u_lp=2)");
+    TEST_ASSERT(approx_eq(big_cofactor, 1.0 - std::log(2.0), 0.1), "big_cofactor ~= rho(u_lp=2)");
     // small_cofactor with LP_bits > cofactor_bits → p_lp = 1.0 from helper logic
     TEST_ASSERT(small_cofactor == 1.0, "cofactor < LP → survival = 1");
     TEST_PASS("estimate_survival LP path lifts");
@@ -150,8 +152,7 @@ void test_estimate_survival_edge_cases() {
     TEST_ASSERT(no_lp < with_lp, "LP path > smooth-only path");
     TEST_ASSERT(no_lp > 0.0 && no_lp < 1.0, "no-LP estimate ∈ (0,1)");
     // Extremely high cofactor
-    TEST_ASSERT(estimate_survival(1000, 20, 23) >= 0.0,
-                "huge cofactor returns non-negative");
+    TEST_ASSERT(estimate_survival(1000, 20, 23) >= 0.0, "huge cofactor returns non-negative");
     TEST_PASS("estimate_survival edge cases");
 }
 
@@ -173,12 +174,9 @@ void test_env_threshold_zero_invariant() {
     // assert the contract holds when threshold == 0.
     const double th = survival_threshold();
     if (th == 0.0) {
-        TEST_ASSERT(!should_reject_cofactor(100, 20, 23),
-                    "th=0 never rejects (big cofactor)");
-        TEST_ASSERT(!should_reject_cofactor(1000, 20, 23),
-                    "th=0 never rejects (huge cofactor)");
-        TEST_ASSERT(!should_reject_cofactor(50, 25, 30),
-                    "th=0 never rejects");
+        TEST_ASSERT(!should_reject_cofactor(100, 20, 23), "th=0 never rejects (big cofactor)");
+        TEST_ASSERT(!should_reject_cofactor(1000, 20, 23), "th=0 never rejects (huge cofactor)");
+        TEST_ASSERT(!should_reject_cofactor(50, 25, 30), "th=0 never rejects");
         TEST_PASS("env threshold==0 invariant: never rejects");
     } else {
         // Filter active in this process — verify the THRESHOLD condition
@@ -194,16 +192,13 @@ void test_env_filter_disabled_invariant() {
     // ALWAYS returns false, regardless of threshold value.
     if (!survival_filter_enabled()) {
         // Even with a tiny threshold, we shouldn't reject anything.
-        TEST_ASSERT(!should_reject_cofactor(100, 20, 23),
-                    "filter off: never rejects huge");
-        TEST_ASSERT(!should_reject_cofactor(1000, 20, 23),
-                    "filter off: never rejects huge");
+        TEST_ASSERT(!should_reject_cofactor(100, 20, 23), "filter off: never rejects huge");
+        TEST_ASSERT(!should_reject_cofactor(1000, 20, 23), "filter off: never rejects huge");
         TEST_PASS("env filter==off: never rejects");
     } else {
         // Filter enabled — verify the FILTER condition properly gates.
         // Small cofactor should pass.
-        TEST_ASSERT(!should_reject_cofactor(15, 20, 25),
-                    "filter on, small cofactor still passes");
+        TEST_ASSERT(!should_reject_cofactor(15, 20, 25), "filter on, small cofactor still passes");
         TEST_PASS("env filter==on with safe cofactor passes");
     }
 }
@@ -216,8 +211,7 @@ void test_classify_smooth_not_rejected_filter_off() {
     // Test cofactor = 6 = 2*3 with B = 1<<20 (LP = 1<<25).
     Integer c6(static_cast<uint64_t>(6));
     auto r = classify_cofactor(c6, 1ULL << 25, false, /*smoothness_bound=*/0);
-    TEST_ASSERT(r.type != CofactorClass::TooLarge,
-                "smooth cofactor 6 not TooLarge");
+    TEST_ASSERT(r.type != CofactorClass::TooLarge, "smooth cofactor 6 not TooLarge");
     TEST_PASS("smooth small cofactor (predictor disabled) not rejected");
 }
 
@@ -237,16 +231,15 @@ void test_classify_predictor_filter_disabled_no_change() {
     // as before. Test a hard semiprime to make sure the dispatch chain
     // still runs (returns Semiprime / Composite, NOT TooLarge from
     // predictor).
-    const uint64_t p = 1000003;  // prime
-    const uint64_t q = 1000033;  // prime
+    const uint64_t p = 1000003; // prime
+    const uint64_t q = 1000033; // prime
     const uint64_t n = p * q;
     Integer cn(n);
     auto r = classify_cofactor(cn, 1ULL << 21, false, /*smoothness_bound=*/0);
     // Without predictor: should classify as Semiprime (p, q both < 2^21=2097152)
     TEST_ASSERT(r.type == CofactorClass::Semiprime,
                 "predictor disabled: 2LP cofactor classifies as Semiprime");
-    TEST_ASSERT(r.factor1 == p && r.factor2 == q,
-                "semiprime factors recovered");
+    TEST_ASSERT(r.factor1 == p && r.factor2 == q, "semiprime factors recovered");
     TEST_PASS("predictor disabled: cofactor classifies unchanged");
 }
 
@@ -272,8 +265,7 @@ void test_classify_predictor_large_cofactor_routing() {
     TEST_ASSERT(rejects_after == rejects_before,
                 "predictor disabled (smoothness_bound=0): no rejects recorded");
     // Should be TooLarge or Composite (both are valid for huge cofactor)
-    TEST_ASSERT(r.type == CofactorClass::TooLarge ||
-                r.type == CofactorClass::Composite,
+    TEST_ASSERT(r.type == CofactorClass::TooLarge || r.type == CofactorClass::Composite,
                 "huge cofactor classified as TooLarge or Composite");
     TEST_PASS("predictor disabled: huge cofactor uses normal routing");
 }
@@ -293,8 +285,8 @@ void test_perf_dickman_rho_throughput() {
     }
     const auto t1 = std::chrono::steady_clock::now();
     const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-    std::cout << "  [perf info] dickman_rho: " << n << " evals in "
-              << ms << " ms (" << (n / ms / 1000.0) << " Meval/s, sum=" << sum << ")\n";
+    std::cout << "  [perf info] dickman_rho: " << n << " evals in " << ms << " ms ("
+              << (n / ms / 1000.0) << " Meval/s, sum=" << sum << ")\n";
     // Sanity: should be plenty fast (< 1s)
     TEST_ASSERT(ms < 5000.0, "1M dickman_rho < 5s");
     TEST_PASS("perf: dickman_rho throughput");
@@ -315,8 +307,8 @@ void test_perf_estimate_survival_throughput() {
     }
     const auto t1 = std::chrono::steady_clock::now();
     const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-    std::cout << "  [perf info] estimate_survival: " << n << " evals in "
-              << ms << " ms (" << (n / ms / 1000.0) << " Meval/s, sum=" << sum << ")\n";
+    std::cout << "  [perf info] estimate_survival: " << n << " evals in " << ms << " ms ("
+              << (n / ms / 1000.0) << " Meval/s, sum=" << sum << ")\n";
     TEST_ASSERT(ms < 1000.0, "100K estimate_survival < 1s");
     TEST_PASS("perf: estimate_survival throughput");
 }
@@ -348,8 +340,7 @@ int main() {
     test_perf_estimate_survival_throughput();
 
     std::cout << "\n===========================================\n";
-    std::cout << "  Results: " << tests_passed << " passed, "
-              << tests_failed << " failed\n";
+    std::cout << "  Results: " << tests_passed << " passed, " << tests_failed << " failed\n";
     std::cout << "===========================================\n";
 
     return tests_failed > 0 ? 1 : 0;

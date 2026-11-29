@@ -2,13 +2,13 @@
 
 // #define COUVEIGNES_DEBUG 1
 
-#include <gnfs/sqrt/algebraic_sqrt.hpp>
-#include <gnfs/sqrt/rational_sqrt.hpp>
-#include <gnfs/sqrt/number_field.hpp>
-#include <gnfs/sqrt/couveignes.hpp>
 #include <gnfs/core/integer.hpp>
 #include <gnfs/core/polynomial_context.hpp>
 #include <gnfs/polynomial/int_polynomial.hpp>
+#include <gnfs/sqrt/algebraic_sqrt.hpp>
+#include <gnfs/sqrt/couveignes.hpp>
+#include <gnfs/sqrt/number_field.hpp>
+#include <gnfs/sqrt/rational_sqrt.hpp>
 
 #include <chrono>
 #include <iostream>
@@ -30,9 +30,9 @@ void test_number_field_sqrt() {
 
     // f(x) = x^2 + 1
     std::vector<Integer> f_coeffs;
-    f_coeffs.push_back(Integer(1));  // 常数项
-    f_coeffs.push_back(Integer(static_cast<int64_t>(0)));  // x 系数
-    f_coeffs.push_back(Integer(1));  // x^2 系数
+    f_coeffs.push_back(Integer(1));                       // 常数项
+    f_coeffs.push_back(Integer(static_cast<int64_t>(0))); // x 系数
+    f_coeffs.push_back(Integer(1));                       // x^2 系数
 
     PolynomialContext ctx(N.clone(), std::move(f_coeffs), m.clone());
 
@@ -45,15 +45,16 @@ void test_number_field_sqrt() {
 
     // 测试 1: 简单乘法
     std::cout << "--- Test 1: Simple multiplication ---\n";
-    auto elem1 = nf.from_ab(1, 1);  // 1 - α
-    auto elem2 = nf.from_ab(1, 1);  // 1 - α
+    auto elem1 = nf.from_ab(1, 1); // 1 - α
+    auto elem2 = nf.from_ab(1, 1); // 1 - α
     auto product = nf.multiply(elem1, elem2);
 
     std::cout << "elem1 = 1 - α\n";
     std::cout << "elem2 = 1 - α\n";
     std::cout << "product = (1 - α)^2 = ";
     for (size_t i = 0; i <= product.degree(); ++i) {
-        if (i > 0) std::cout << " + ";
+        if (i > 0)
+            std::cout << " + ";
         std::cout << product.coeff(i).to_string() << "*α^" << i;
     }
     std::cout << "\n";
@@ -78,7 +79,7 @@ void test_number_field_sqrt() {
 
     // 使用 Couveignes 计算平方根
     CouveignesSqrt::Config cfg;
-    cfg.num_primes = 4;  // 减少到 4 个素数以加快测试
+    cfg.num_primes = 4; // 减少到 4 个素数以加快测试
     cfg.prime_start = 100;
 
     std::cout << "Starting Couveignes with " << cfg.num_primes << " primes...\n";
@@ -87,14 +88,15 @@ void test_number_field_sqrt() {
     // 从 ab_pairs 计算
     std::vector<std::pair<int64_t, uint64_t>> ab_pairs;
     ab_pairs.emplace_back(1, 1);
-    ab_pairs.emplace_back(1, 1);  // 两个 (1 - α) 相乘
+    ab_pairs.emplace_back(1, 1); // 两个 (1 - α) 相乘
 
     auto sqrt_opt = couveignes.compute(ab_pairs, nf);
 
     if (sqrt_opt) {
         std::cout << "Couveignes sqrt found: ";
         for (size_t i = 0; i <= sqrt_opt->degree(); ++i) {
-            if (i > 0) std::cout << " + ";
+            if (i > 0)
+                std::cout << " + ";
             std::cout << sqrt_opt->coeff(i).to_string() << "*α^" << i;
         }
         std::cout << "\n";
@@ -103,7 +105,8 @@ void test_number_field_sqrt() {
         auto sqrt_squared = nf.multiply_mod_n(*sqrt_opt, *sqrt_opt);
         std::cout << "sqrt^2 = ";
         for (size_t i = 0; i <= sqrt_squared.degree(); ++i) {
-            if (i > 0) std::cout << " + ";
+            if (i > 0)
+                std::cout << " + ";
             std::cout << sqrt_squared.coeff(i).to_string() << "*α^" << i;
         }
         std::cout << "\n";
@@ -155,20 +158,20 @@ void test_larger_number() {
     Integer m(5);
 
     std::vector<Integer> f_coeffs;
-    f_coeffs.push_back(Integer(3));   // c0
-    f_coeffs.push_back(Integer(3));   // c1
-    f_coeffs.push_back(Integer(static_cast<int64_t>(0)));   // c2
-    f_coeffs.push_back(Integer(1));   // c3
+    f_coeffs.push_back(Integer(3));                       // c0
+    f_coeffs.push_back(Integer(3));                       // c1
+    f_coeffs.push_back(Integer(static_cast<int64_t>(0))); // c2
+    f_coeffs.push_back(Integer(1));                       // c3
 
     // 验证 f(m) mod N = 0
     // f(m) = m^3 + 3*m + 3
     Integer fm = m.clone();
     fm *= m;
-    fm *= m;  // m^3
+    fm *= m; // m^3
     Integer term = m.clone();
-    term *= Integer(3);  // 3*m
+    term *= Integer(3); // 3*m
     fm += term;
-    fm += Integer(3);  // + 3
+    fm += Integer(3); // + 3
     Integer fm_mod_N = fm.clone();
     fm_mod_N %= N;
 
@@ -193,8 +196,8 @@ void test_larger_number() {
     // (a - b*α) 的乘积是完全平方
     // 简单情况: 同样的元素相乘两次
     std::vector<std::pair<int64_t, uint64_t>> ab_pairs;
-    ab_pairs.emplace_back(2, 1);  // 2 - α
-    ab_pairs.emplace_back(2, 1);  // 2 - α
+    ab_pairs.emplace_back(2, 1); // 2 - α
+    ab_pairs.emplace_back(2, 1); // 2 - α
 
     auto elem = nf.from_ab(2, 1);
     auto product = nf.multiply(elem, elem.clone());
@@ -202,16 +205,18 @@ void test_larger_number() {
     std::cout << "Computing sqrt of (2 - α)^2\n";
     std::cout << "(2 - α)^2 = ";
     for (size_t i = 0; i <= product.degree(); ++i) {
-        if (i > 0) std::cout << " + ";
+        if (i > 0)
+            std::cout << " + ";
         std::cout << product.coeff(i).to_string() << "*α^" << i;
     }
     std::cout << "\n";
 
     CouveignesSqrt::Config cfg;
-    cfg.num_primes = 4;  // 减少到 4 个素数以加快测试
+    cfg.num_primes = 4;   // 减少到 4 个素数以加快测试
     cfg.prime_start = 50; // 使用较小的素数
 
-    std::cout << "Starting Couveignes with " << cfg.num_primes << " primes starting at " << cfg.prime_start << "...\n";
+    std::cout << "Starting Couveignes with " << cfg.num_primes << " primes starting at "
+              << cfg.prime_start << "...\n";
     std::cout.flush();
 
     auto start_time = std::chrono::high_resolution_clock::now();
@@ -226,7 +231,8 @@ void test_larger_number() {
     if (sqrt_opt) {
         std::cout << "SUCCESS: sqrt = ";
         for (size_t i = 0; i <= sqrt_opt->degree(); ++i) {
-            if (i > 0) std::cout << " + ";
+            if (i > 0)
+                std::cout << " + ";
             std::cout << sqrt_opt->coeff(i).to_string() << "*α^" << i;
         }
         std::cout << "\n";
@@ -235,7 +241,8 @@ void test_larger_number() {
         auto sqrt_sq = nf.multiply_mod_n(*sqrt_opt, *sqrt_opt);
         std::cout << "sqrt^2 = ";
         for (size_t i = 0; i <= sqrt_sq.degree(); ++i) {
-            if (i > 0) std::cout << " + ";
+            if (i > 0)
+                std::cout << " + ";
             std::cout << sqrt_sq.coeff(i).to_string() << "*α^" << i;
         }
         std::cout << "\n";

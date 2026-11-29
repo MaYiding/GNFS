@@ -37,18 +37,20 @@
 static int tests_passed = 0;
 static int tests_failed = 0;
 
-#define TEST_ASSERT(cond, msg) do {                              \
-    if (!(cond)) {                                               \
-        std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, msg); \
-        tests_failed++;                                          \
-        return;                                                  \
-    }                                                            \
-} while (0)
+#define TEST_ASSERT(cond, msg)                                                                     \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, msg);                             \
+            tests_failed++;                                                                        \
+            return;                                                                                \
+        }                                                                                          \
+    } while (0)
 
-#define TEST_PASS(name) do {                                      \
-    std::printf("  PASS: %s\n", name);                            \
-    tests_passed++;                                               \
-} while (0)
+#define TEST_PASS(name)                                                                            \
+    do {                                                                                           \
+        std::printf("  PASS: %s\n", name);                                                         \
+        tests_passed++;                                                                            \
+    } while (0)
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -68,45 +70,37 @@ static void set_env_and_reload(const char* value) {
 
 static bool int64_vectors_equal(const std::vector<std::int64_t>& a,
                                 const std::vector<std::int64_t>& b) {
-    if (a.size() != b.size()) return false;
+    if (a.size() != b.size())
+        return false;
     for (std::size_t i = 0; i < a.size(); ++i) {
-        if (a[i] != b[i]) return false;
+        if (a[i] != b[i])
+            return false;
     }
     return true;
 }
 
 // Run scalar reference vs dispatched helper on the same inputs and assert
 // bit-for-bit parity on both `a_out` and `b_out`.
-static void compare_projection(sieve::LatticeBasis basis,
-                               const std::vector<std::int64_t>& i_in,
-                               const std::vector<std::int64_t>& j_in,
-                               const char* label) {
+static void compare_projection(sieve::LatticeBasis basis, const std::vector<std::int64_t>& i_in,
+                               const std::vector<std::int64_t>& j_in, const char* label) {
     const std::size_t n = i_in.size();
     std::vector<std::int64_t> a_scalar(n, 0xDEADBEEFLL);
     std::vector<std::int64_t> b_scalar(n, 0xDEADBEEFLL);
     std::vector<std::int64_t> a_dispatch(n, 0xDEADBEEFLL);
     std::vector<std::int64_t> b_dispatch(n, 0xDEADBEEFLL);
 
-    sieve::batch_lattice_coords_scalar(basis, i_in, j_in,
-                                       a_scalar, b_scalar);
-    sieve::batch_lattice_coords(basis, i_in, j_in,
-                                a_dispatch, b_dispatch);
+    sieve::batch_lattice_coords_scalar(basis, i_in, j_in, a_scalar, b_scalar);
+    sieve::batch_lattice_coords(basis, i_in, j_in, a_dispatch, b_dispatch);
 
-    if (!int64_vectors_equal(a_scalar, a_dispatch) ||
-        !int64_vectors_equal(b_scalar, b_dispatch)) {
+    if (!int64_vectors_equal(a_scalar, a_dispatch) || !int64_vectors_equal(b_scalar, b_dispatch)) {
         std::fprintf(stderr, "  projection mismatch [%s] n=%zu\n", label, n);
         for (std::size_t k = 0; k < n; ++k) {
-            if (a_scalar[k] != a_dispatch[k] ||
-                b_scalar[k] != b_dispatch[k]) {
-                std::fprintf(stderr,
-                    "    k=%zu i=%lld j=%lld scalar a=%lld b=%lld dispatch a=%lld b=%lld\n",
-                    k,
-                    static_cast<long long>(i_in[k]),
-                    static_cast<long long>(j_in[k]),
-                    static_cast<long long>(a_scalar[k]),
-                    static_cast<long long>(b_scalar[k]),
-                    static_cast<long long>(a_dispatch[k]),
-                    static_cast<long long>(b_dispatch[k]));
+            if (a_scalar[k] != a_dispatch[k] || b_scalar[k] != b_dispatch[k]) {
+                std::fprintf(
+                    stderr, "    k=%zu i=%lld j=%lld scalar a=%lld b=%lld dispatch a=%lld b=%lld\n",
+                    k, static_cast<long long>(i_in[k]), static_cast<long long>(j_in[k]),
+                    static_cast<long long>(a_scalar[k]), static_cast<long long>(b_scalar[k]),
+                    static_cast<long long>(a_dispatch[k]), static_cast<long long>(b_dispatch[k]));
                 break;
             }
         }
@@ -125,14 +119,11 @@ static void test_env_unset_auto() {
     std::printf("[1] env unset -> Auto + supported -> enabled\n");
     set_env_and_reload(nullptr);
     sieve::LatticeCoordsSimdMode mode = sieve::lattice_coords_simd_mode();
-    TEST_ASSERT(mode == sieve::LatticeCoordsSimdMode::Auto,
-                "unset env should resolve to Auto");
+    TEST_ASSERT(mode == sieve::LatticeCoordsSimdMode::Auto, "unset env should resolve to Auto");
     const bool enabled = sieve::lattice_coords_simd_enabled();
     const bool supported = sieve::lattice_coords_simd_supported();
-    std::printf("    supported=%d enabled=%d\n",
-                supported ? 1 : 0, enabled ? 1 : 0);
-    TEST_ASSERT(enabled == supported,
-                "Auto mode must enable iff compile-time SIMD supported");
+    std::printf("    supported=%d enabled=%d\n", supported ? 1 : 0, enabled ? 1 : 0);
+    TEST_ASSERT(enabled == supported, "Auto mode must enable iff compile-time SIMD supported");
     TEST_PASS("env unset -> Auto + supported -> enabled");
 }
 
@@ -143,11 +134,9 @@ static void test_env_force_off() {
     sieve::LatticeCoordsSimdMode mode = sieve::lattice_coords_simd_mode();
     TEST_ASSERT(mode == sieve::LatticeCoordsSimdMode::ForceOff,
                 "env '0' should resolve to ForceOff");
-    TEST_ASSERT(!sieve::lattice_coords_simd_enabled(),
-                "ForceOff must disable the SIMD path");
+    TEST_ASSERT(!sieve::lattice_coords_simd_enabled(), "ForceOff must disable the SIMD path");
     set_env_and_reload("off");
-    TEST_ASSERT(sieve::lattice_coords_simd_mode() ==
-                    sieve::LatticeCoordsSimdMode::ForceOff,
+    TEST_ASSERT(sieve::lattice_coords_simd_mode() == sieve::LatticeCoordsSimdMode::ForceOff,
                 "env 'off' should resolve to ForceOff");
     TEST_ASSERT(!sieve::lattice_coords_simd_enabled(),
                 "ForceOff (alias 'off') must disable the SIMD path");
@@ -161,15 +150,13 @@ static void test_env_force_on() {
     std::printf("[3] env=1 -> ForceOn\n");
     set_env_and_reload("1");
     sieve::LatticeCoordsSimdMode mode = sieve::lattice_coords_simd_mode();
-    TEST_ASSERT(mode == sieve::LatticeCoordsSimdMode::ForceOn,
-                "env '1' should resolve to ForceOn");
+    TEST_ASSERT(mode == sieve::LatticeCoordsSimdMode::ForceOn, "env '1' should resolve to ForceOn");
     const bool enabled = sieve::lattice_coords_simd_enabled();
     const bool supported = sieve::lattice_coords_simd_supported();
     TEST_ASSERT(enabled == supported,
                 "ForceOn + supported must enable; ForceOn + unsupported must disable");
     set_env_and_reload("on");
-    TEST_ASSERT(sieve::lattice_coords_simd_mode() ==
-                    sieve::LatticeCoordsSimdMode::ForceOn,
+    TEST_ASSERT(sieve::lattice_coords_simd_mode() == sieve::LatticeCoordsSimdMode::ForceOn,
                 "env 'on' should resolve to ForceOn");
     set_env_and_reload(nullptr);
     TEST_PASS("env=1/on -> ForceOn");
@@ -178,14 +165,12 @@ static void test_env_force_on() {
 // Test 4 — ENV "auto" / "" / "garbage" / "2" / "true" / "On" / mixed-case → Auto.
 static void test_env_garbage_fallback() {
     std::printf("[4] env=auto / '' / garbage / case-variants -> Auto\n");
-    for (const char* value :
-         {"auto", "", "garbage", "2", "true", "On", "OFF", "01", "00"}) {
+    for (const char* value : {"auto", "", "garbage", "2", "true", "On", "OFF", "01", "00"}) {
         set_env_and_reload(value);
         sieve::LatticeCoordsSimdMode mode = sieve::lattice_coords_simd_mode();
         if (mode != sieve::LatticeCoordsSimdMode::Auto) {
-            std::fprintf(stderr,
-                "  unexpected mode for env='%s': mode=%d\n",
-                value, static_cast<int>(mode));
+            std::fprintf(stderr, "  unexpected mode for env='%s': mode=%d\n", value,
+                         static_cast<int>(mode));
             tests_failed++;
             return;
         }
@@ -203,8 +188,7 @@ static void test_empty_input() {
     std::vector<std::int64_t> a_out;
     std::vector<std::int64_t> b_out;
     sieve::batch_lattice_coords(basis, empty, empty, a_out, b_out);
-    TEST_ASSERT(a_out.empty() && b_out.empty(),
-                "empty input must leave empty outputs unchanged");
+    TEST_ASSERT(a_out.empty() && b_out.empty(), "empty input must leave empty outputs unchanged");
 
     // i_coords non-empty but j_coords empty -> no-op (clamp to min).
     std::vector<std::int64_t> i_only = {1, 2, 3};
@@ -253,13 +237,9 @@ static void test_identity_basis() {
     sieve::batch_lattice_coords(basis, i_in, j_in, a_out, b_out);
     for (std::size_t k = 0; k < i_in.size(); ++k) {
         if (a_out[k] != i_in[k] || b_out[k] != j_in[k]) {
-            std::fprintf(stderr,
-                "  identity mismatch at k=%zu: a=%lld i=%lld b=%lld j=%lld\n",
-                k,
-                static_cast<long long>(a_out[k]),
-                static_cast<long long>(i_in[k]),
-                static_cast<long long>(b_out[k]),
-                static_cast<long long>(j_in[k]));
+            std::fprintf(stderr, "  identity mismatch at k=%zu: a=%lld i=%lld b=%lld j=%lld\n", k,
+                         static_cast<long long>(a_out[k]), static_cast<long long>(i_in[k]),
+                         static_cast<long long>(b_out[k]), static_cast<long long>(j_in[k]));
             tests_failed++;
             return;
         }
@@ -272,8 +252,8 @@ static void test_realistic_basis_hand_checked() {
     std::printf("[8] realistic basis 5 hand-checked cells\n");
     set_env_and_reload(nullptr);
     sieve::LatticeBasis basis{10, -3, 2, 7};
-    std::vector<std::int64_t> i_in = {0,  1,  -2, 100, -50};
-    std::vector<std::int64_t> j_in = {0, -1,   3, -10, -20};
+    std::vector<std::int64_t> i_in = {0, 1, -2, 100, -50};
+    std::vector<std::int64_t> j_in = {0, -1, 3, -10, -20};
     // expected:
     //   k=0: a=0,         b=0
     //   k=1: a=10*1+2*(-1)=8,        b=-3*1+7*(-1)=-10
@@ -287,13 +267,9 @@ static void test_realistic_basis_hand_checked() {
     sieve::batch_lattice_coords(basis, i_in, j_in, a_out, b_out);
     for (std::size_t k = 0; k < 5; ++k) {
         if (a_out[k] != exp_a[k] || b_out[k] != exp_b[k]) {
-            std::fprintf(stderr,
-                "  cell %zu: expected a=%lld b=%lld, got a=%lld b=%lld\n",
-                k,
-                static_cast<long long>(exp_a[k]),
-                static_cast<long long>(exp_b[k]),
-                static_cast<long long>(a_out[k]),
-                static_cast<long long>(b_out[k]));
+            std::fprintf(stderr, "  cell %zu: expected a=%lld b=%lld, got a=%lld b=%lld\n", k,
+                         static_cast<long long>(exp_a[k]), static_cast<long long>(exp_b[k]),
+                         static_cast<long long>(a_out[k]), static_cast<long long>(b_out[k]));
             tests_failed++;
             return;
         }
@@ -311,10 +287,8 @@ static void test_random_100_parity() {
     std::mt19937_64 rng(0xABCDEFULL);
     for (std::size_t k = 0; k < 100; ++k) {
         // Keep coords small enough that a/b stay in int64 by orders of magnitude.
-        i_in.push_back(static_cast<std::int64_t>(rng() & 0xFFFFULL) -
-                       0x8000LL);
-        j_in.push_back(static_cast<std::int64_t>(rng() & 0xFFFFULL) -
-                       0x8000LL);
+        i_in.push_back(static_cast<std::int64_t>(rng() & 0xFFFFULL) - 0x8000LL);
+        j_in.push_back(static_cast<std::int64_t>(rng() & 0xFFFFULL) - 0x8000LL);
     }
     compare_projection(basis, i_in, j_in, "random 100 cells parity");
 }
@@ -328,10 +302,8 @@ static void test_random_1000_parity() {
     std::vector<std::int64_t> j_in;
     std::mt19937_64 rng(0x123456ULL);
     for (std::size_t k = 0; k < 1000; ++k) {
-        i_in.push_back(static_cast<std::int64_t>(rng() & 0xFFFFULL) -
-                       0x8000LL);
-        j_in.push_back(static_cast<std::int64_t>(rng() & 0xFFFFULL) -
-                       0x8000LL);
+        i_in.push_back(static_cast<std::int64_t>(rng() & 0xFFFFULL) - 0x8000LL);
+        j_in.push_back(static_cast<std::int64_t>(rng() & 0xFFFFULL) - 0x8000LL);
     }
     compare_projection(basis, i_in, j_in, "random 1000 cells parity");
 }
@@ -344,18 +316,16 @@ static void test_force_off_vs_auto_parity() {
     std::vector<std::int64_t> j_in;
     std::mt19937_64 rng(0xDEAD0123ULL);
     for (std::size_t k = 0; k < 500; ++k) {
-        i_in.push_back(static_cast<std::int64_t>(rng() & 0xFFFFFULL) -
-                       0x80000LL);
-        j_in.push_back(static_cast<std::int64_t>(rng() & 0xFFFFFULL) -
-                       0x80000LL);
+        i_in.push_back(static_cast<std::int64_t>(rng() & 0xFFFFFULL) - 0x80000LL);
+        j_in.push_back(static_cast<std::int64_t>(rng() & 0xFFFFFULL) - 0x80000LL);
     }
 
-    set_env_and_reload(nullptr);  // Auto
+    set_env_and_reload(nullptr); // Auto
     std::vector<std::int64_t> a_auto(500, 0);
     std::vector<std::int64_t> b_auto(500, 0);
     sieve::batch_lattice_coords(basis, i_in, j_in, a_auto, b_auto);
 
-    set_env_and_reload("0");  // ForceOff (scalar)
+    set_env_and_reload("0"); // ForceOff (scalar)
     std::vector<std::int64_t> a_off(500, 0);
     std::vector<std::int64_t> b_off(500, 0);
     sieve::batch_lattice_coords(basis, i_in, j_in, a_off, b_off);
@@ -379,10 +349,8 @@ static void test_unaligned_33() {
     std::vector<std::int64_t> j_in;
     std::mt19937_64 rng(0xFEEDFACEULL);
     for (std::size_t k = 0; k < 33; ++k) {
-        i_in.push_back(static_cast<std::int64_t>(rng() & 0xFFFFULL) -
-                       0x8000LL);
-        j_in.push_back(static_cast<std::int64_t>(rng() & 0xFFFFULL) -
-                       0x8000LL);
+        i_in.push_back(static_cast<std::int64_t>(rng() & 0xFFFFULL) - 0x8000LL);
+        j_in.push_back(static_cast<std::int64_t>(rng() & 0xFFFFULL) - 0x8000LL);
     }
     compare_projection(basis, i_in, j_in, "unaligned 33 cells");
 }
@@ -424,8 +392,7 @@ static void test_undersized_a_out_clamps() {
     sieve::batch_lattice_coords(basis, i_in, j_in, a_out, b_out);
 
     // Expected (only first 2 entries written): a=1*10+3*1=13, b=2*10+4*1=24
-    TEST_ASSERT(a_out.size() == 2,
-                "a_out size must not change");
+    TEST_ASSERT(a_out.size() == 2, "a_out size must not change");
     TEST_ASSERT(a_out[0] == 13 && a_out[1] == 1 * 20 + 3 * 2,
                 "first 2 a_out entries must be projected; rest of a_out absent");
     TEST_ASSERT(b_out[0] == 24 && b_out[1] == 2 * 20 + 4 * 2,
@@ -433,8 +400,7 @@ static void test_undersized_a_out_clamps() {
     // Entries at index 2..4 of b_out must remain at sentinel because the
     // dispatcher clamps to min(i,j,a,b) = 2.
     for (std::size_t k = 2; k < 5; ++k) {
-        TEST_ASSERT(b_out[k] == 0xBEEF,
-                    "b_out tail beyond clamp must remain untouched");
+        TEST_ASSERT(b_out[k] == 0xBEEF, "b_out tail beyond clamp must remain untouched");
     }
     TEST_PASS("undersized a_out clamps without UB writes");
 }

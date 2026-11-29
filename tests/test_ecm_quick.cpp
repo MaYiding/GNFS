@@ -1,6 +1,6 @@
+#include <chrono>
 #include <gnfs/cofactor/ecm.hpp>
 #include <gnfs/core/integer.hpp>
-#include <chrono>
 #include <iostream>
 using namespace gnfs::core;
 using namespace gnfs::cofactor;
@@ -19,7 +19,7 @@ static void test_stage2_boundaries() {
         ECM::Config cfg;
         cfg.auto_params = false;
         cfg.B1 = 100;
-        cfg.B2 = 100;  // B2=B1
+        cfg.B2 = 100; // B2=B1
         cfg.num_curves = 5;
         auto r = ECM::factor(n, cfg);
         std::cout << "  B2=B1: " << (r ? r->to_string() : "nullopt") << "\n";
@@ -31,7 +31,7 @@ static void test_stage2_boundaries() {
         ECM::Config cfg;
         cfg.auto_params = false;
         cfg.B1 = 200;
-        cfg.B2 = 5000;  // 差 4800 < 6930 → stage2_naive
+        cfg.B2 = 5000; // 差 4800 < 6930 → stage2_naive
         cfg.num_curves = 10;
         auto r = ECM::factor(n, cfg);
         std::cout << "  B2-B1<D*3 (naive): " << (r ? r->to_string() : "nullopt") << "\n";
@@ -41,8 +41,8 @@ static void test_stage2_boundaries() {
     {
         ECM::Config cfg;
         cfg.auto_params = false;
-        cfg.B1 = 100;  // < D=2310
-        cfg.B2 = 20000;  // 差 > 6930 → BSGS 路径
+        cfg.B1 = 100;   // < D=2310
+        cfg.B2 = 20000; // 差 > 6930 → BSGS 路径
         cfg.num_curves = 10;
         auto r = ECM::factor(n, cfg);
         std::cout << "  B1<D BSGS: " << (r ? r->to_string() : "nullopt") << "\n";
@@ -65,7 +65,10 @@ static void test_stage2_boundaries() {
 int main() {
     test_stage2_boundaries();
 
-    struct TC { const char* n; int digits; };
+    struct TC {
+        const char* n;
+        int digits;
+    };
     TC cases[] = {
         {"2261419229", 10},
         {"2035431132824962728145373", 25},
@@ -80,22 +83,34 @@ int main() {
     for (auto& tc : cases) {
         Integer n(tc.n);
         size_t bits = n.bit_length();
-        size_t efb = bits / 2;  // expected factor bits
+        size_t efb = bits / 2; // expected factor bits
 
         ECM::Config config;
         config.auto_params = false;
         if (efb <= 40) {
-            config.B1 = 2000; config.B2 = 100000; config.num_curves = 15;
+            config.B1 = 2000;
+            config.B2 = 100000;
+            config.num_curves = 15;
         } else if (efb <= 50) {
-            config.B1 = 5000; config.B2 = 500000; config.num_curves = 25;
+            config.B1 = 5000;
+            config.B2 = 500000;
+            config.num_curves = 25;
         } else if (efb <= 60) {
-            config.B1 = 11000; config.B2 = 1100000; config.num_curves = 30;
+            config.B1 = 11000;
+            config.B2 = 1100000;
+            config.num_curves = 30;
         } else if (efb <= 70) {
-            config.B1 = 25000; config.B2 = 5000000; config.num_curves = 50;
+            config.B1 = 25000;
+            config.B2 = 5000000;
+            config.num_curves = 50;
         } else if (efb <= 83) {
-            config.B1 = 50000; config.B2 = 12500000; config.num_curves = 90;
+            config.B1 = 50000;
+            config.B2 = 12500000;
+            config.num_curves = 90;
         } else {
-            config.B1 = 250000; config.B2 = 128000000; config.num_curves = 200;
+            config.B1 = 250000;
+            config.B2 = 128000000;
+            config.num_curves = 200;
         }
 
         auto t0 = std::chrono::high_resolution_clock::now();
@@ -103,8 +118,8 @@ int main() {
         auto t1 = std::chrono::high_resolution_clock::now();
         double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
 
-        std::cout << tc.digits << "d (" << bits << "b, efb=" << efb
-                  << ", B1=" << config.B1 << ", c=" << config.num_curves << "): ";
+        std::cout << tc.digits << "d (" << bits << "b, efb=" << efb << ", B1=" << config.B1
+                  << ", c=" << config.num_curves << "): ";
         if (result) {
             std::cout << "FOUND " << result->to_string() << " in " << ms << "ms\n";
         } else {

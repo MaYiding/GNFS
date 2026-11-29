@@ -4,45 +4,49 @@
 // existing tests. This is the Phase 2 "dual-path build" guarantee: an
 // in-memory path and an OOC path land on the same matrix.
 
-#include <gnfs/linalg/mmap_csr_matrix.hpp>
-#include <gnfs/linalg/sparse_matrix.hpp>
-#include <gnfs/linalg/block_lanczos.hpp>
-#include <gnfs/util/temp_path.hpp>
 #include <cstdio>
 #include <cstdlib>
+#include <gnfs/linalg/block_lanczos.hpp>
+#include <gnfs/linalg/mmap_csr_matrix.hpp>
+#include <gnfs/linalg/sparse_matrix.hpp>
+#include <gnfs/util/temp_path.hpp>
 #include <random>
 #include <string>
 
 using gnfs::linalg::BlockVector;
 using gnfs::linalg::CSRMatrix;
 using gnfs::linalg::MmapCSRMatrix;
-using gnfs::linalg::SparseMatrix;
 using gnfs::linalg::save_sparse_as_mmap;
+using gnfs::linalg::SparseMatrix;
 
 static int tests_passed = 0;
 static int tests_failed = 0;
 
-#define TEST_ASSERT(cond, msg) do { \
-    if (!(cond)) { \
-        std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, msg); \
-        tests_failed++; \
-        return; \
-    } \
-} while (0)
+#define TEST_ASSERT(cond, msg)                                                                     \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, msg);                             \
+            tests_failed++;                                                                        \
+            return;                                                                                \
+        }                                                                                          \
+    } while (0)
 
-#define TEST_PASS(name) do { \
-    std::printf("  PASS: %s\n", name); \
-    tests_passed++; \
-} while (0)
+#define TEST_PASS(name)                                                                            \
+    do {                                                                                           \
+        std::printf("  PASS: %s\n", name);                                                         \
+        tests_passed++;                                                                            \
+    } while (0)
 
 struct TempFile {
     std::string path;
     explicit TempFile(std::string p) : path(std::move(p)) {}
-    ~TempFile() { std::remove(path.c_str()); }
+    ~TempFile() {
+        std::remove(path.c_str());
+    }
 };
 
-static SparseMatrix make_random_matrix(std::size_t rows, std::size_t cols,
-                                       std::uint32_t seed, std::size_t nnz_per_row = 5) {
+static SparseMatrix make_random_matrix(std::size_t rows, std::size_t cols, std::uint32_t seed,
+                                       std::size_t nnz_per_row = 5) {
     SparseMatrix M(rows, cols);
     std::mt19937 rng(seed);
     for (std::size_t i = 0; i < rows; ++i) {
@@ -71,11 +75,10 @@ void test_helper_bitwise_identical_to_explicit_path() {
 
     TEST_ASSERT(a_mmap.num_rows() == b_mmap.num_rows(), "row count parity");
     TEST_ASSERT(a_mmap.num_cols() == b_mmap.num_cols(), "col count parity");
-    TEST_ASSERT(a_mmap.nnz()      == b_mmap.nnz(),      "nnz parity");
+    TEST_ASSERT(a_mmap.nnz() == b_mmap.nnz(), "nnz parity");
 
     for (std::size_t i = 0; i < a_mmap.num_rows(); ++i) {
-        TEST_ASSERT(a_mmap.row_nnz(i) == b_mmap.row_nnz(i),
-                    "row_nnz parity per row");
+        TEST_ASSERT(a_mmap.row_nnz(i) == b_mmap.row_nnz(i), "row_nnz parity per row");
         const std::uint32_t* pa = a_mmap.row_begin(i);
         const std::uint32_t* pb = b_mmap.row_begin(i);
         for (std::size_t k = 0; k < a_mmap.row_nnz(i); ++k) {
@@ -106,7 +109,8 @@ void test_helper_spmv_matches_in_memory() {
     // Random input vector.
     BlockVector x(csr.num_cols());
     std::mt19937_64 rng(8675309);
-    for (std::size_t i = 0; i < x.length; ++i) x.data[i] = rng();
+    for (std::size_t i = 0; i < x.length; ++i)
+        x.data[i] = rng();
 
     BlockVector y_csr(csr.num_rows()), y_mmap(csr.num_rows());
     spmv_forward_simple(csr, x, y_csr);

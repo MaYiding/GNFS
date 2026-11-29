@@ -34,8 +34,8 @@ using gnfs::core::Relation;
 using gnfs::relation::OOCRelationReader;
 using gnfs::relation::OOCRelationWriter;
 using gnfs::relation::OOCSnapshotDescriptor;
-using gnfs::util::NativeBinaryUpdateFile;
 using gnfs::relation::RelationSequenceReceiptAccumulator;
+using gnfs::util::NativeBinaryUpdateFile;
 using gnfs::util::OwnedNativeFile;
 
 static int tests_passed = 0;
