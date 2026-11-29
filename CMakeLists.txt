@@ -208,8 +208,9 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # warm-cache run of the Windows CI build, where ccache answered 389 of 389
 # compiles, about 36 /LTCG links of test executables took 40 to 84 seconds
 # each and about nine tenths of the 14.9-minute build step (16.4 minutes for
-# the job). The Windows CI row runs the instant tier and one fast contract,
-# and no test executable that kept LTO is in either, so the workflow now
+# the job). The Windows CI row runs the instant and fast tiers. Of the test
+# executables that keep LTO with GCC and Clang, only test_gnfs_progressive is
+# in them, and it links plain objects on MSVC. The workflow therefore still
 # runs the product configuration itself with scripts/release_smoke.py.
 # Keeping /GL in the libraries and linking the tests with /LTCG:OFF is not an
 # alternative. The MSVC linker processes /GL objects slowly in a link that
@@ -3967,13 +3968,13 @@ if(GNFS_BUILD_TESTS)
         # or its definitions say. Each /LTCG link of a test executable took
         # 40 to 84 seconds. A warm-cache Windows CI build spent about nine
         # tenths of its 14.9-minute build step (16.4 minutes for the job) on
-        # about 36 of them. The Windows CI row runs the instant tier and one
-        # fast contract, and neither holds an executable that the next
-        # branch selects, so the links built binaries that the row never ran.
-        # The workflow runs the product configuration instead, with
-        # scripts/release_smoke.py on the gnfs executable. The empty list
-        # leaves every test with plain objects: no /GL, no /LTCG, and no link
-        # to gnfs_lto_objects.
+        # about 36 of them. The Windows CI row runs the instant and fast
+        # tiers. Of the executables that the next branch selects, only
+        # test_gnfs_progressive is in them, and it links plain objects on
+        # MSVC, so the row still runs no LTO-linked test. The workflow runs
+        # the product configuration instead, with scripts/release_smoke.py on
+        # the gnfs executable. The empty list leaves every test with plain
+        # objects: no /GL, no /LTCG, and no link to gnfs_lto_objects.
         set(_gnfs_lto_targets "")
     else()
         set(_gnfs_lto_targets ${GNFS_LTO_TEST_TARGETS})

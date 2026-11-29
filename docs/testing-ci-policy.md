@@ -36,7 +36,7 @@ Longest measured enabled tests:
 | Tier | Definition | CI placement |
 |---|---|---|
 | `instant` | Isolated unit or helper correctness tests. Single-run target is under 5s on Debug. | Cross-platform PR matrix, ASan/UBSan, coverage; selected concurrency tests under TSan |
-| `fast` | Medium integration or resource-sensitive helper tests. Single-run target is under 30s on Debug. | Release PR matrix on Linux and macOS |
+| `fast` | Medium integration or resource-sensitive helper tests. Single-run target is under 30s on Debug. | Release PR matrix on Linux, macOS, and Windows |
 | `gate` | Multi-size correctness gate, especially 17/27/40/81-bit pipeline coverage. | Linux Release deep gate |
 | `slow` | Real GNFS or API pipeline tests. Debug may take 30s to 5min. | Linux Release deep gate, targeted platform-specific PR lanes, nightly, local pre-merge |
 | `heavy` | Long algorithmic or size-sensitive tests. | Manual, the nightly GNFS evidence ladder, never required PR |
@@ -45,7 +45,7 @@ Longest measured enabled tests:
 
 Do not classify a test from Release timing alone. Debug, sanitizer, coverage, Windows, and high CTest parallelism can change runtime by an order of magnitude.
 
-One test is a documented exception to the `fast` definition. `SchirokauerPrecisionE2E` is a complete forced-GNFS factorization of an 81-bit semiprime through `Pipeline::run()`, which the table places in `slow` by kind. It carries the `fast` label on purpose, so that all three Release PR lanes run it, Linux gcc on Ubuntu 24.04 and 22.04 and macOS clang, while a `slow` test without its own platform lane reaches the PR workflow only through the Linux Release deep gate. The exception is confined to that placement. CTest runs `fast` on Release builds only, so CI never exercises the Debug target of the tier on it, and a local `./scripts/test.sh module linalg` or `changed` run, which builds Debug by default, pays the Debug cost of the pipeline inside the 180-second budget. Keep the exception to this one test: a new real-pipeline test belongs in `slow` unless a cross-platform PR lane is its point, and then it needs a paragraph here.
+One test is a documented exception to the `fast` definition. `SchirokauerPrecisionE2E` is a complete forced-GNFS factorization of an 81-bit semiprime through `Pipeline::run()`, which the table places in `slow` by kind. It carries the `fast` label on purpose, so that all four Release PR lanes run it: Linux gcc on Ubuntu 24.04 and 22.04, macOS clang, and Windows MSVC. A `slow` test without its own platform lane reaches the PR workflow only through the Linux Release deep gate. The exception is confined to that placement. CTest runs `fast` on Release builds only, so CI never exercises the Debug target of the tier on it, and a local `./scripts/test.sh module linalg` or `changed` run, which builds Debug by default, pays the Debug cost of the pipeline inside the 180-second budget. Keep the exception to this one test: a new real-pipeline test belongs in `slow` unless a cross-platform PR lane is its point, and then it needs a paragraph here.
 
 The four GNFS evidence ladder CTests also carry the `ladder` label, which is
 not a tier. `unit` and `full` select every CTest with `ctest -R '.*'` and pass
