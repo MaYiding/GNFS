@@ -418,7 +418,10 @@ jobs:
         rem The restored directory also carries older counters; start at zero
         rem so the statistics printed after the build describe this run.
         "%CCACHE_EXE%" --zero-stats || exit /b 1
-        cmake -B build -G Ninja ^
+        echo DIAG VCPKG_ROOT=%VCPKG_ROOT% || exit /b 1
+        dir "%VCPKG_ROOT%\installed\x64-windows\lib" || exit /b 1
+        dir "%VCPKG_ROOT%\installed\x64-windows\share" || exit /b 1
+        cmake -B build -G Ninja --debug-find ^
           -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} ^
           -DCMAKE_MAKE_PROGRAM=ninja ^
           -DCMAKE_CXX_COMPILER=cl ^
