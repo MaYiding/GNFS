@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -245,12 +246,60 @@ struct SieveCandidate {
     uint8_t residual; // 残余 log 值
 };
 
+/// Wall-clock time of the steps of one special-q, in whole milliseconds, with
+/// the number of adaptive retries.
+///
+/// LatticeSieve measures every step on the thread that calls it, with
+/// std::chrono::steady_clock, and only at that level: the row sieve and the
+/// bucket sieve start worker threads of their own, and their time runs until
+/// those threads end. A counter is therefore the wall-clock time that the
+/// calling thread spent in its step. Several batch workers run at once, and
+/// the counters of their special-q add up, so a sum over a batch can exceed
+/// the wall-clock time of the sieve. The counters never enter any sieve
+/// decision.
+struct SieveTimings final {
+    /// The initial lattice basis and the basis of every adaptive retry.
+    uint64_t basis_ms = 0;
+    /// The lattice parameters of the factor-base primes.
+    uint64_t lattice_params_ms = 0;
+    /// The zeroing of the sieve array.
+    uint64_t init_ms = 0;
+    /// The row sieve of the small primes.
+    uint64_t small_primes_ms = 0;
+    /// The sieve of the large primes: the bucket sieve, or the row sieve when
+    /// too few large primes remain for buckets. A region wider than the
+    /// compact row width sends every prime through the bucket sieve, and that
+    /// whole pass counts here.
+    uint64_t large_primes_ms = 0;
+    /// The collection of the candidates.
+    uint64_t collect_ms = 0;
+    /// The adaptive retries that sieved the region again.
+    uint64_t retries = 0;
+
+    [[nodiscard]] bool operator==(const SieveTimings&) const = default;
+
+    /// Adds the counters of `other` to these, so that one value can hold the
+    /// time of every special-q of a batch.
+    void accumulate(const SieveTimings& other) noexcept {
+        basis_ms += other.basis_ms;
+        lattice_params_ms += other.lattice_params_ms;
+        init_ms += other.init_ms;
+        small_primes_ms += other.small_primes_ms;
+        large_primes_ms += other.large_primes_ms;
+        collect_ms += other.collect_ms;
+        retries += other.retries;
+    }
+};
+
 /// 单个 special-q 的筛结果
 struct SieveResult {
     SpecialQ special_q;                     // special-q
     std::vector<SieveCandidate> candidates; // 候选点
     size_t sieved_positions = 0;            // 筛过的位置数
     size_t smooth_count = 0;                // 光滑数数量
+    // The wall-clock time of the steps of this special-q, every adaptive
+    // retry included.
+    SieveTimings timings;
 };
 
 /// 回调类型定义
@@ -429,12 +478,19 @@ public:
         AdaptiveBasisManager& mgr =
             (adaptive_external_ != nullptr) ? *adaptive_external_ : adaptive_internal_;
 
+        // The step times accumulate over the first pass and every adaptive
+        // retry. A retry that finds more candidates replaces `result`, so the
+        // counters stay outside it until the end.
+        SieveTimings timings;
+
         // 1. 计算初始格基. Explicit instances use their captured policy;
         // legacy instances retain per-special-q ambient ENV reads.
+        const auto basis_started = std::chrono::steady_clock::now();
         LatticeBasis basis = initial_basis_for_special_q_(sq, mgr);
+        timings.basis_ms += elapsed_milliseconds_(basis_started);
 
         // First pass: sieve with initial basis.
-        sieve_region_once_(basis, sq, result);
+        sieve_region_once_(basis, sq, result, timings);
 
         // Adaptive retry path: only entered when manager is enabled.
         // When disabled, the next call returns nullopt instantly (single bool
@@ -449,7 +505,11 @@ public:
             bool any_retry_adopted = false;
             const double threshold = mgr.config().density_threshold;
             while (true) {
+                // The basis of the retry counts as basis time, whether or not
+                // a retry follows.
+                const auto retry_basis_started = std::chrono::steady_clock::now();
                 auto opt = mgr.try_perturb_and_rereduce(basis, hits, cells, retry);
+                timings.basis_ms += elapsed_milliseconds_(retry_basis_started);
                 if (!opt.has_value())
                     break;
 
@@ -457,7 +517,8 @@ public:
                 basis = *opt;
                 SieveResult retry_result;
                 retry_result.special_q = sq;
-                sieve_region_once_(basis, sq, retry_result);
+                sieve_region_once_(basis, sq, retry_result, timings);
+                ++timings.retries;
 
                 uint64_t new_hits = static_cast<uint64_t>(retry_result.candidates.size());
                 mgr.record_hit_stats(basis, new_hits, cells);
@@ -489,6 +550,7 @@ public:
             }
         }
 
+        result.timings = timings;
         return result;
     }
 
@@ -515,19 +577,37 @@ private:
         }
     }
 
+    // The clock of the step timings.
+    using Clock = std::chrono::steady_clock;
+
+    /// Whole milliseconds between `start` and now.
+    [[nodiscard]] static uint64_t elapsed_milliseconds_(Clock::time_point start) noexcept {
+        const auto elapsed = Clock::now() - start;
+        const auto count = std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
+        return count > 0 ? static_cast<uint64_t>(count) : 0;
+    }
+
     /// Internal helper: run a single sieve pass over `region_` with `basis`,
     /// populate `result.candidates` and `result.sieved_positions`.
     /// All five sieve sub-phases (init array, build primes, global hits,
     /// row-major, bucket region, collect_candidates) live here.
     /// Caller is responsible for adaptive bookkeeping and retry decisions.
-    void sieve_region_once_(const LatticeBasis& basis, const SpecialQ& sq, SieveResult& result) {
+    /// The wall-clock time of each step on the calling thread accumulates
+    /// into `timings`; the split of the primes into small and large ones, with
+    /// its global hits, lies outside the five steps.
+    void sieve_region_once_(const LatticeBasis& basis, const SpecialQ& sq, SieveResult& result,
+                            SieveTimings& timings) {
         require_region_projection_(basis);
 
         // 2. 初始化筛数组（memset(0)，加法筛）
+        const auto init_started = std::chrono::steady_clock::now();
         init_sieve_array(basis);
+        timings.init_ms += elapsed_milliseconds_(init_started);
 
         // 3. 预计算所有 FB 素数的格参数
+        const auto lattice_params_started = std::chrono::steady_clock::now();
         auto primes = build_prime_entries(basis, sq);
+        timings.lattice_params_ms += elapsed_milliseconds_(lattice_params_started);
 
         // CompactSmallPrime stores residues below the row width in int16_t,
         // so 32768 is its exact inclusive width boundary. Wider regions must
@@ -539,9 +619,13 @@ private:
         constexpr uint32_t max_compact_row_width = static_cast<uint32_t>(INT16_MAX) + 1U;
         const uint32_t sieve_width = static_cast<uint32_t>(region_.i_width());
         if (sieve_width > max_compact_row_width) {
+            const auto large_primes_started = std::chrono::steady_clock::now();
             sieve_bucket_region(primes);
+            timings.large_primes_ms += elapsed_milliseconds_(large_primes_started);
+            const auto collect_started = std::chrono::steady_clock::now();
             result.candidates = collect_candidates(basis);
             result.sieved_positions = region_.size();
+            timings.collect_ms += elapsed_milliseconds_(collect_started);
             return;
         }
 
@@ -571,21 +655,27 @@ private:
         }
 
         // Phase A: row-major for small primes (excellent L1 cache locality)
+        const auto small_primes_started = std::chrono::steady_clock::now();
         if (!small_primes.empty()) {
             sieve_row_major(small_primes);
         }
+        timings.small_primes_ms += elapsed_milliseconds_(small_primes_started);
 
         // Phase B: bucket region for large primes (at most 1 hit per row)
         // force_row_major_ 是测试钩子,production 时永远 false。
+        const auto large_primes_started = std::chrono::steady_clock::now();
         if (large_primes.size() >= 100 && !force_row_major_) {
             sieve_bucket_region(large_primes);
         } else if (!large_primes.empty()) {
             sieve_row_major(large_primes);
         }
+        timings.large_primes_ms += elapsed_milliseconds_(large_primes_started);
 
         // 5. 收集候选点
+        const auto collect_started = std::chrono::steady_clock::now();
         result.candidates = collect_candidates(basis);
         result.sieved_positions = region_.size();
+        timings.collect_ms += elapsed_milliseconds_(collect_started);
     }
 
 public:
