@@ -1951,6 +1951,15 @@ if(GNFS_BUILD_TESTS)
     add_test(NAME TrialWheel COMMAND test_trial_wheel)
     set_tests_properties(TrialWheel PROPERTIES LABELS "instant" TIMEOUT 10)
 
+    # Reciprocal pre-check of TrialDivider against `%`: the remainder helper,
+    # then the rational and the algebraic path against a norm-first reference.
+    add_executable(test_trial_division_reciprocal
+        tests/test_trial_division_reciprocal.cpp
+    )
+    target_link_libraries(test_trial_division_reciprocal PRIVATE gnfs_core)
+    add_test(NAME TrialDivisionReciprocal COMMAND test_trial_division_reciprocal)
+    set_tests_properties(TrialDivisionReciprocal PROPERTIES LABELS "instant" TIMEOUT 30)
+
     # Micro-benchmark: not run by default test suites (label "bench")
     # Invoke manually:  ./build-release/test_trial_wheel_bench [count] [seed]
     add_executable(test_trial_wheel_bench

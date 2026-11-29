@@ -45,6 +45,7 @@ batch / 0..8 boundary sweep / ForceOff 路径 / append 语义).
 **ROI 与定位**:
 - helper-only future-infrastructure. 当前主 pipeline cofactor 入口
   (`trial_division.hpp` / `batch_trial.hpp`) 未 wire-in, 行为完全不变.
+  主 pipeline 实际走的试除见下文「因子基试除的可除性预检查」。
 - 当 caller 显式 wire-in 时 ROI 主要在 retired uop 数 (4 个 lane 的
   prime load + index extract 由 SIMD register 批量完成, 避免 4 次独立
   memory load 的 address-gen 串联). 实际 wall-time 提升依赖具体调用
@@ -61,6 +62,39 @@ batch / 0..8 boundary sweep / ForceOff 路径 / append 语义).
 
 **Default ON (auto)**: helper standalone, 当前主 pipeline 无调用点,
 ENV 对运行行为无影响. 仅 helper 被 wire-in 后 ENV 才生效.
+
+---
+
+## 因子基试除的可除性预检查（TrialDivider）
+
+`TrialDivider`（`include/gnfs/cofactor/trial_division.hpp`）对每个候选把有理、代数两张因子基素数表各走一遍。本节记录它判断「能否整除」的做法和逐位合同。它不是开关，没有 `GNFS_*` 变量可以关闭。
+
+**做法**。被除数 $c$ 不超过 64 位，素数 $p$ 不超过 32 位。构造 `TrialDivider` 时对每个 $p$ 计算倒数 $v=\lfloor 2^{64}/p\rfloor$，有理侧、代数侧各一张表，下标与因子基条目一一对应，候选之间不重算。`util::rem_u64()`（`include/gnfs/util/reciprocal_mod.hpp`）用它求 $c \bmod p$：
+
+$$
+\hat q=\left\lfloor \frac{cv}{2^{64}} \right\rfloor,\qquad r=c-\hat q p,\qquad r\ge p\ \Rightarrow\ r\leftarrow r-p
+$$
+
+- **只需一次条件减法**。记 $e=2^{64}-pv$，由 $pv\le 2^{64}<p(v+1)$ 得 $0\le e<p$。$\hat q$ 的定义给出 $\hat q\,2^{64}\le cv<(\hat q+1)\,2^{64}$；两边各乘 $p$，并代入 $pcv=c\,2^{64}-ce$，得 $p\hat q\le c-ce/2^{64}<p\hat q+p$。左半说明 $r\ge ce/2^{64}\ge 0$，减法不借位；右半说明 $r<p+ce/2^{64}<2p$，因为 $c<2^{64}$ 且 $e<p$。于是 $r$ 是余数或余数加 $p$，减一次 $p$ 后就是 $c \bmod p$。同两式还给出 $p\hat q\le c<p(\hat q+2)$，即估计商与真实商至多差 1。
+- **有理侧**（`divide_rational_u64_from()`）：每个素数先用 `rem_u64()` 判是否整除，整除时才用原来的精确除法提取指数。
+- **代数侧**（`divide_algebraic_prefix()`）：先判根条件 $a\equiv b\cdot r\pmod p$，其中 $b \bmod p$、$(b \bmod p)\cdot r \bmod p$ 与 $a \bmod p$ 三个余数都走 `rem_u64()`；通过后再做原来的范数整除检查与提取。射影根条目（条件 $p\mid b$）、范数检查与提取代码都没有改。随机的一对 $(a,b)$ 对单个条目通过根条件的概率是 $1/p$，范数的取模只对少数条目做。
+- **`mulhi_u64()`**：GCC 与 Clang 用 `__uint128_t`，MSVC x64 与 ARM64 用 `__umulh`，其余目标用四个 32 位部分积。部分积版本 `mulhi_u64_portable()` 可以单独调用，各平台都能测到回退路径。
+
+**逐位合同**。同一个因子基、同一批输入，改动前后每个候选的 `factor_indices`、`exponents`、`cofactor` 与 `is_smooth` 完全相同，关系、关系数与试过的依赖数逐位不变。
+
+- `rem_u64()` 返回精确的余数。整除判断与根条件都只读输入，交换次序不改变哪些条目留下；提取、指数上限（255，以及 GMP 档的分块）与早退条件都没有改。
+- 负 $a$ 的根条件余数在 $|a|\bmod p\ne 0$ 时取 $p-(|a|\bmod p)$，与原来 `a % p` 为负时加 $p$ 的结果一致。
+- 倒数在构造时算好，因子基要在构造 `TrialDivider` 之前建完并预留容量。因子基的公开接口有两种改法：追加条目会改变条目数，移动赋值会整体替换条目的存储，条目数可以不变。条目数或条目存储的地址与构造时不同，试除就抛 `std::logic_error`，既不会用另一个素数的倒数去约减，也不会读过表的末尾；有理侧与代数侧各查各的。没有接口能就地改写条目：`FactorBase::load()` 填的是它尚未返回的因子基。`reserve()` 引起的重分配同样会被拒绝，所以要在构造之前做完。
+- 没有改的部分仍是硬件取模：超过 64 位的有理值（`divide_rational()` 的 uint128 与 GMP 路径）、根条件通过之后的范数检查，以及 `quick_divide()`。
+
+**测试**。`tests/test_trial_division_reciprocal.cpp`（instant，30 秒超时，cofactor 模块）的参照实现写在测试里，只用 `%`：
+
+- `rem_u64()` 对硬件 `%` 逐值比较，不少于 10 万组。$p$ 取 2、3、$2^{31}$ 以下最大的三个素数、$2^{32}$ 以下最大的三个素数等；$c$ 取 0、1、$p-1$、$p$、$2^{64}-1$ 附近、$2^{64}$ 以下 $p$ 的最大倍数附近与随机值。`mulhi_u64_portable()` 与平台实现比较。
+- 有理试除：随机值与素数幂的乘积，因子基含不以 2、3、5 开头、只有 $\{2,3,5\}$、空表与很小的 `rational_bound`；另测超过 127 位、落到 GMP 回退再接 64 位循环的值。
+- 代数试除：随机范数、素数幂的乘积、uint128 档与 GMP 档（含指数在 255 附近的范数）、射影根、$b=0$ 与 $p\mid b$、各种前缀长度。参照保持原来的次序：先判范数，后判根条件。
+- 因子基在构造之后追加条目，或被条目数相同的另一个因子基移动赋值替换，试除都抛 `std::logic_error`；只追加有理素数时，代数试除照常工作。
+
+**计时**。[sieve.md](sieve.md#cofactor-step-timings-cofactor-timings) 的 `Cofactor timings` 行里，`rational_division` 与 `algebraic_division` 两项就是这两段循环的线程时间。
 
 ---
 
