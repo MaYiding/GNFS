@@ -38,7 +38,7 @@ The General Number Field Sieve (GNFS) is the asymptotically fastest known classi
 | Metric | Value |
 |---|---|
 | Largest verified input | 65 decimal digits (213 bits), balanced semiprime, 24 s via SIQS |
-| Concurrency model | Multi-threaded lattice sieve, `ThreadPool`-driven Block Lanczos, parallel Cantor-Zassenhaus |
+| Concurrency model | Multi-threaded lattice sieve, `ThreadPool`-driven dense elimination, parallel Cantor-Zassenhaus |
 | Memory scaling | mmap-backed CSR matrices, streaming relation store, Block Wiedemann Krylov mmap, sieve mid-flight checkpoint |
 | Release platforms | macOS 13+ CLI, macOS 26+ Workbench, Linux glibc 2.31+, and Windows UCRT64 |
 
@@ -432,7 +432,7 @@ flowchart LR
 | 3. Lattice sieve | Special-Q lattice sieve and bucket sieve | Multi-threaded scatter; `CompactSmallPrime` packs to 12 bytes |
 | 4. Cofactor | Trial division, then SQUFOF, then ECM Stage 1+2 | SQUFOF is 10 to 100 times faster than Pollard rho on 2-word cofactors; ECM uses D=2310 |
 | 5. Relations | V0 greedy and V3 BFS clique cascade | Adaptive activation; `GNFS_V0_BFS` enables BFS chain merge |
-| 6. Linear algebra | SGE preprocessing, then Block Lanczos or Block Wiedemann | SGE reduces matrices by 30–60%; thin matrix BW handles rank-deficient cases |
+| 6. Linear algebra | SGE preprocessing, then dense elimination (the `BlockLanczos` class) or Block Wiedemann | SGE reduces matrices by 30–60%; thin matrix BW handles rank-deficient cases |
 | 7. Square root | Nguyen Hybrid primary path and Couveignes fallback | K small primes with Hensel lift and CRT, 200 times faster than a large-prime CRT |
 | 8. GCD | gcd(a ± b, N) | Falls back to additional dependencies if needed |
 
@@ -444,7 +444,7 @@ flowchart LR
 
 **Integer types.** `gnfs::core::Integer` wraps GMP `mpz_class` and carries all big-integer arithmetic. `uint64_t` covers factor base primes and sieve indices. `__uint128_t` holds intermediate products that may overflow `uint64_t`. `Integer` covers higher-precision scenarios such as Hensel lifting.
 
-**Thread safety.** `RelationCollector` combines `std::atomic` counters with thread-local relation buffers. `LatticeSieve::sieve_parallel()` distributes Special-Q primes across worker threads. `BlockLanczos` and `BlockWiedemann` share a `ThreadPool` for parallel sparse matrix-vector multiplication. `FactorBaseBuilder` parallelizes Cantor-Zassenhaus root finding.
+**Thread safety.** `RelationCollector` combines `std::atomic` counters with thread-local relation buffers. `LatticeSieve::sieve_parallel()` distributes Special-Q primes across worker threads. `BlockLanczos` uses a `ThreadPool` for the row XORs of its dense elimination, and `BlockWiedemann` uses one for parallel sparse matrix-vector multiplication. `FactorBaseBuilder` parallelizes Cantor-Zassenhaus root finding.
 
 **Naming.** Functions and variables use `snake_case`. Types and classes use `PascalCase`. Namespaces follow `gnfs::core`, `gnfs::linalg`, `gnfs::sieve`, and so on.
 
