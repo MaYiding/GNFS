@@ -266,6 +266,7 @@ jobs:
         $env:VCPKG_BINARY_SOURCES = "clear;files,${binaryCache},readwrite"
 
         echo "VCPKG_ROOT=$vcpkgRoot" >> $env:GITHUB_ENV
+        echo "GNFS_VCPKG_ROOT=$vcpkgRoot" >> $env:GITHUB_ENV
         & "$vcpkgRoot\vcpkg.exe" install gmp:x64-windows
         if ($LASTEXITCODE -ne 0) {
           throw "Pinned vcpkg GMP install failed with exit code $LASTEXITCODE"
@@ -413,15 +414,15 @@ jobs:
       shell: cmd
       run: |
         call "%VS_INSTALL_PATH%\VC\Auxiliary\Build\vcvarsall.bat" x64 || exit /b 1
+        rem vcvarsall.bat points VCPKG_ROOT at the vcpkg bundled with Visual
+        rem Studio. Put back the pinned clone that GMP was installed into.
+        set "VCPKG_ROOT=%GNFS_VCPKG_ROOT%" || exit /b 1
         where cl >nul 2>&1 || exit /b 1
         ninja --version || exit /b 1
         rem The restored directory also carries older counters; start at zero
         rem so the statistics printed after the build describe this run.
         "%CCACHE_EXE%" --zero-stats || exit /b 1
-        echo DIAG VCPKG_ROOT=%VCPKG_ROOT% || exit /b 1
-        dir "%VCPKG_ROOT%\installed\x64-windows\lib" || exit /b 1
-        dir "%VCPKG_ROOT%\installed\x64-windows\share" || exit /b 1
-        cmake -B build -G Ninja --debug-find ^
+        cmake -B build -G Ninja ^
           -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} ^
           -DCMAKE_MAKE_PROGRAM=ninja ^
           -DCMAKE_CXX_COMPILER=cl ^
