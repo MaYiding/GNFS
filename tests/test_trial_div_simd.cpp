@@ -34,18 +34,20 @@ namespace cof = gnfs::cofactor;
 static int tests_passed = 0;
 static int tests_failed = 0;
 
-#define TEST_ASSERT(cond, msg) do { \
-    if (!(cond)) { \
-        std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, msg); \
-        tests_failed++; \
-        return; \
-    } \
-} while (0)
+#define TEST_ASSERT(cond, msg)                                                                     \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, msg);                             \
+            tests_failed++;                                                                        \
+            return;                                                                                \
+        }                                                                                          \
+    } while (0)
 
-#define TEST_PASS(name) do { \
-    std::printf("  PASS: %s\n", name); \
-    tests_passed++; \
-} while (0)
+#define TEST_PASS(name)                                                                            \
+    do {                                                                                           \
+        std::printf("  PASS: %s\n", name);                                                         \
+        tests_passed++;                                                                            \
+    } while (0)
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -54,17 +56,15 @@ static int tests_failed = 0;
 // Project-relative small prime list. Enough for the multi-divisible
 // tests but small enough to be obvious by inspection.
 static const std::vector<std::uint32_t> small_primes = {
-    2u, 3u, 5u, 7u, 11u, 13u, 17u, 19u, 23u, 29u,
-    31u, 37u, 41u, 43u, 47u, 53u, 59u, 61u, 67u, 71u,
-    73u, 79u, 83u, 89u, 97u, 101u, 103u, 107u, 109u, 113u,
+    2u,  3u,  5u,  7u,  11u, 13u, 17u, 19u, 23u, 29u, 31u,  37u,  41u,  43u,  47u,
+    53u, 59u, 61u, 67u, 71u, 73u, 79u, 83u, 89u, 97u, 101u, 103u, 107u, 109u, 113u,
 };
 
 // Naive reference: identical to `batch_check_divisibility_scalar` but
 // rewritten here so tests do not transitively depend on the helper they
 // are validating.
-static std::vector<std::uint32_t>
-naive_divisible_indices(std::uint64_t cofactor,
-                        std::span<const std::uint32_t> primes) {
+static std::vector<std::uint32_t> naive_divisible_indices(std::uint64_t cofactor,
+                                                          std::span<const std::uint32_t> primes) {
     std::vector<std::uint32_t> out;
     for (std::size_t i = 0; i < primes.size(); ++i) {
         if (cofactor % primes[i] == 0) {
@@ -76,9 +76,11 @@ naive_divisible_indices(std::uint64_t cofactor,
 
 static bool vectors_equal(const std::vector<std::uint32_t>& a,
                           const std::vector<std::uint32_t>& b) {
-    if (a.size() != b.size()) return false;
+    if (a.size() != b.size())
+        return false;
     for (std::size_t i = 0; i < a.size(); ++i) {
-        if (a[i] != b[i]) return false;
+        if (a[i] != b[i])
+            return false;
     }
     return true;
 }
@@ -111,8 +113,7 @@ static void test_env_unset_is_auto() {
     unset_env();
     cof::trial_div_simd_reset_env_cache_for_testing();
     auto m = cof::trial_div_simd_mode();
-    TEST_ASSERT(m == cof::TrialDivSimdMode::Auto,
-                "ENV unset must yield Auto");
+    TEST_ASSERT(m == cof::TrialDivSimdMode::Auto, "ENV unset must yield Auto");
     TEST_PASS("ENV unset -> Auto");
 }
 
@@ -122,10 +123,8 @@ static void test_env_zero_is_force_off() {
     set_env("0");
     cof::trial_div_simd_reset_env_cache_for_testing();
     auto m = cof::trial_div_simd_mode();
-    TEST_ASSERT(m == cof::TrialDivSimdMode::ForceOff,
-                "ENV \"0\" must yield ForceOff");
-    TEST_ASSERT(cof::trial_div_simd_enabled() == false,
-                "ForceOff must disable runtime SIMD path");
+    TEST_ASSERT(m == cof::TrialDivSimdMode::ForceOff, "ENV \"0\" must yield ForceOff");
+    TEST_ASSERT(cof::trial_div_simd_enabled() == false, "ForceOff must disable runtime SIMD path");
     TEST_PASS("ENV \"0\" -> ForceOff");
 }
 
@@ -137,13 +136,11 @@ static void test_env_one_is_force_on() {
     set_env("1");
     cof::trial_div_simd_reset_env_cache_for_testing();
     auto m = cof::trial_div_simd_mode();
-    TEST_ASSERT(m == cof::TrialDivSimdMode::ForceOn,
-                "ENV \"1\" must yield ForceOn");
+    TEST_ASSERT(m == cof::TrialDivSimdMode::ForceOn, "ENV \"1\" must yield ForceOn");
     bool runtime = cof::trial_div_simd_enabled();
     bool support = cof::trial_div_simd_supported();
     // runtime should be true iff platform supports it.
-    TEST_ASSERT(runtime == support,
-                "ForceOn must match compile-time support flag");
+    TEST_ASSERT(runtime == support, "ForceOn must match compile-time support flag");
     TEST_PASS("ENV \"1\" -> ForceOn");
 }
 
@@ -153,8 +150,7 @@ static void test_env_auto_is_auto() {
     set_env("auto");
     cof::trial_div_simd_reset_env_cache_for_testing();
     auto m = cof::trial_div_simd_mode();
-    TEST_ASSERT(m == cof::TrialDivSimdMode::Auto,
-                "ENV \"auto\" must yield Auto");
+    TEST_ASSERT(m == cof::TrialDivSimdMode::Auto, "ENV \"auto\" must yield Auto");
     TEST_PASS("ENV \"auto\" -> Auto");
 }
 
@@ -169,9 +165,8 @@ static void test_env_garbage_is_auto() {
         cof::trial_div_simd_reset_env_cache_for_testing();
         auto m = cof::trial_div_simd_mode();
         if (m != cof::TrialDivSimdMode::Auto) {
-            std::fprintf(stderr,
-                "  ENV value %s did not yield Auto (mode=%d)\n", v,
-                static_cast<int>(m));
+            std::fprintf(stderr, "  ENV value %s did not yield Auto (mode=%d)\n", v,
+                         static_cast<int>(m));
             tests_failed++;
             return;
         }
@@ -191,13 +186,11 @@ static void test_empty_primes() {
     cof::trial_div_simd_reset_env_cache_for_testing();
     std::vector<std::uint32_t> out;
     out.reserve(8);
-    cof::batch_check_divisibility(123456789ull, std::span<const std::uint32_t>(),
-                                  out);
+    cof::batch_check_divisibility(123456789ull, std::span<const std::uint32_t>(), out);
     TEST_ASSERT(out.empty(), "empty primes must yield empty output");
     // Also confirm the scalar variant with the same input.
     std::vector<std::uint32_t> out2;
-    cof::batch_check_divisibility_scalar(
-        123456789ull, std::span<const std::uint32_t>(), out2);
+    cof::batch_check_divisibility_scalar(123456789ull, std::span<const std::uint32_t>(), out2);
     TEST_ASSERT(out2.empty(), "scalar empty input must yield empty output");
     TEST_PASS("empty primes -> empty output");
 }
@@ -216,14 +209,12 @@ static void test_single_prime() {
     // Cofactor divisible by p.
     std::vector<std::uint32_t> out_div;
     cof::batch_check_divisibility(49ull, span, out_div);
-    TEST_ASSERT(out_div.size() == 1 && out_div[0] == 0u,
-                "49 must report index 0 divisible by 7");
+    TEST_ASSERT(out_div.size() == 1 && out_div[0] == 0u, "49 must report index 0 divisible by 7");
 
     // Cofactor coprime to p.
     std::vector<std::uint32_t> out_nodiv;
     cof::batch_check_divisibility(50ull, span, out_nodiv);
-    TEST_ASSERT(out_nodiv.empty(),
-                "50 must not report any divisible prime");
+    TEST_ASSERT(out_nodiv.empty(), "50 must not report any divisible prime");
 
     TEST_PASS("single-prime inputs");
 }
@@ -238,17 +229,13 @@ static void test_mixed_8_primes() {
     // primes[0..7] = 2, 3, 5, 7, 11, 13, 17, 19
     // cofactor = 5 * 13 * 23 = 1495 (coprime to all other small primes
     // in the pool), so only indexes 2 (=5) and 5 (=13) divide.
-    std::vector<std::uint32_t> primes(small_primes.begin(),
-                                       small_primes.begin() + 8);
+    std::vector<std::uint32_t> primes(small_primes.begin(), small_primes.begin() + 8);
     const std::uint64_t cofactor = 1495ull;
     std::vector<std::uint32_t> out;
     cof::batch_check_divisibility(
-        cofactor,
-        std::span<const std::uint32_t>(primes.data(), primes.size()),
-        out);
+        cofactor, std::span<const std::uint32_t>(primes.data(), primes.size()), out);
     std::vector<std::uint32_t> expected = {2u, 5u};
-    TEST_ASSERT(vectors_equal(out, expected),
-                "mixed-divisibility output must match expected");
+    TEST_ASSERT(vectors_equal(out, expected), "mixed-divisibility output must match expected");
     TEST_PASS("mixed divisible/non-divisible 8 primes");
 }
 
@@ -262,26 +249,25 @@ static void test_parity_100_cofactors_30_primes() {
     unset_env();
     cof::trial_div_simd_reset_env_cache_for_testing();
     std::mt19937_64 rng(0x900D5EEDULL);
-    std::span<const std::uint32_t> span(small_primes.data(),
-                                        small_primes.size());
+    std::span<const std::uint32_t> span(small_primes.data(), small_primes.size());
 
     int mismatches = 0;
     for (int trial = 0; trial < 100; ++trial) {
         // Mix small cofactors (many divisors) with large 60-bit cofactors
         // (typical real-world cases) by alternating.
-        std::uint64_t c = (trial & 1)
-            ? rng() & ((1ull << 60) - 1)
-            : static_cast<std::uint64_t>(rng() % 1'000'000ull);
-        if (c == 0) c = 1;
+        std::uint64_t c = (trial & 1) ? rng() & ((1ull << 60) - 1)
+                                      : static_cast<std::uint64_t>(rng() % 1'000'000ull);
+        if (c == 0)
+            c = 1;
         std::vector<std::uint32_t> simd_out;
         cof::batch_check_divisibility(c, span, simd_out);
         std::vector<std::uint32_t> ref = naive_divisible_indices(c, span);
         if (!vectors_equal(simd_out, ref)) {
-            std::fprintf(stderr,
-                "  parity mismatch trial=%d cofactor=%llu\n", trial,
-                static_cast<unsigned long long>(c));
+            std::fprintf(stderr, "  parity mismatch trial=%d cofactor=%llu\n", trial,
+                         static_cast<unsigned long long>(c));
             mismatches++;
-            if (mismatches > 3) break;
+            if (mismatches > 3)
+                break;
         }
     }
     TEST_ASSERT(mismatches == 0, "parity sweep must produce no mismatches");
@@ -311,22 +297,22 @@ static void test_large_batch_parity() {
     std::mt19937_64 rng(0xC0FFEEULL);
     for (int trial = 0; trial < 20; ++trial) {
         std::uint64_t c = rng();
-        if (c == 0) c = 1;
+        if (c == 0)
+            c = 1;
         std::vector<std::uint32_t> simd_out;
         cof::batch_check_divisibility(c, span, simd_out);
         std::vector<std::uint32_t> ref = naive_divisible_indices(c, span);
         if (!vectors_equal(simd_out, ref)) {
             std::fprintf(stderr,
-                "  large-batch mismatch trial=%d cofactor=%llu "
-                "(simd=%zu, ref=%zu)\n", trial,
-                static_cast<unsigned long long>(c),
-                simd_out.size(), ref.size());
+                         "  large-batch mismatch trial=%d cofactor=%llu "
+                         "(simd=%zu, ref=%zu)\n",
+                         trial, static_cast<unsigned long long>(c), simd_out.size(), ref.size());
             mismatches++;
-            if (mismatches > 3) break;
+            if (mismatches > 3)
+                break;
         }
     }
-    TEST_ASSERT(mismatches == 0,
-                "large batch must produce no mismatches");
+    TEST_ASSERT(mismatches == 0, "large batch must produce no mismatches");
     TEST_PASS("large batch parity (1000 primes)");
 }
 
@@ -346,9 +332,8 @@ static void test_batch_boundary_sweep() {
         cof::batch_check_divisibility(cofactor, span, simd_out);
         std::vector<std::uint32_t> ref = naive_divisible_indices(cofactor, span);
         if (!vectors_equal(simd_out, ref)) {
-            std::fprintf(stderr,
-                "  boundary mismatch n=%zu (simd=%zu ref=%zu)\n", n,
-                simd_out.size(), ref.size());
+            std::fprintf(stderr, "  boundary mismatch n=%zu (simd=%zu ref=%zu)\n", n,
+                         simd_out.size(), ref.size());
             tests_failed++;
             return;
         }
@@ -363,14 +348,12 @@ static void test_force_off_matches_scalar() {
     std::printf("[12] ForceOff path matches scalar reference\n");
     set_env("0");
     cof::trial_div_simd_reset_env_cache_for_testing();
-    std::uint64_t cofactor = 30030ull;  // 2*3*5*7*11*13
-    std::span<const std::uint32_t> span(small_primes.data(),
-                                        small_primes.size());
+    std::uint64_t cofactor = 30030ull; // 2*3*5*7*11*13
+    std::span<const std::uint32_t> span(small_primes.data(), small_primes.size());
     std::vector<std::uint32_t> simd_out;
     cof::batch_check_divisibility(cofactor, span, simd_out);
     std::vector<std::uint32_t> ref = naive_divisible_indices(cofactor, span);
-    TEST_ASSERT(vectors_equal(simd_out, ref),
-                "ForceOff dispatcher must match scalar reference");
+    TEST_ASSERT(vectors_equal(simd_out, ref), "ForceOff dispatcher must match scalar reference");
     // Restore default for downstream tests.
     unset_env();
     cof::trial_div_simd_reset_env_cache_for_testing();
@@ -384,15 +367,13 @@ static void test_append_semantics() {
     std::printf("[13] dispatcher appends (does not clear)\n");
     unset_env();
     cof::trial_div_simd_reset_env_cache_for_testing();
-    std::vector<std::uint32_t> out = {999u, 998u};  // pre-existing
+    std::vector<std::uint32_t> out = {999u, 998u}; // pre-existing
     std::vector<std::uint32_t> primes = {2u, 3u, 5u};
     cof::batch_check_divisibility(
-        6ull, std::span<const std::uint32_t>(primes.data(), primes.size()),
-        out);
+        6ull, std::span<const std::uint32_t>(primes.data(), primes.size()), out);
     // 6 divides 2 and 3 (indexes 0 and 1) but not 5.
     std::vector<std::uint32_t> expected = {999u, 998u, 0u, 1u};
-    TEST_ASSERT(vectors_equal(out, expected),
-                "dispatcher must append, not clear");
+    TEST_ASSERT(vectors_equal(out, expected), "dispatcher must append, not clear");
     TEST_PASS("dispatcher appends (does not clear)");
 }
 
@@ -405,8 +386,7 @@ int main() {
     std::printf("compile-time SIMD supported: %s\n",
                 cof::trial_div_simd_supported() ? "yes" : "no");
     const char* env_at_start = std::getenv("GNFS_TRIAL_DIV_SIMD");
-    std::printf("GNFS_TRIAL_DIV_SIMD at start: %s\n",
-                env_at_start ? env_at_start : "(unset)");
+    std::printf("GNFS_TRIAL_DIV_SIMD at start: %s\n", env_at_start ? env_at_start : "(unset)");
 
     test_env_unset_is_auto();
     test_env_zero_is_force_off();

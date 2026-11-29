@@ -39,17 +39,17 @@
 #include <cstring>
 
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
-  #if __has_include(<arm_neon.h>)
-    #include <arm_neon.h>
-    #define GNFS_SPMV_SIMD_NEON 1
-  #endif
+#if __has_include(<arm_neon.h>)
+#include <arm_neon.h>
+#define GNFS_SPMV_SIMD_NEON 1
+#endif
 #endif
 
 #if defined(__AVX2__)
-  #if __has_include(<immintrin.h>)
-    #include <immintrin.h>
-    #define GNFS_SPMV_SIMD_AVX2 1
-  #endif
+#if __has_include(<immintrin.h>)
+#include <immintrin.h>
+#define GNFS_SPMV_SIMD_AVX2 1
+#endif
 #endif
 
 namespace gnfs::linalg::detail::simd {
@@ -83,10 +83,10 @@ namespace gnfs::linalg::detail::simd {
     static const bool cached = []() noexcept {
         const char* v = std::getenv("GNFS_SPMV_SIMD");
         if (v == nullptr) {
-            return is_simd_available();           // default: auto
+            return is_simd_available(); // default: auto
         }
         if (std::strcmp(v, "0") == 0) {
-            return false;                         // explicit off
+            return false; // explicit off
         }
         if (std::strcmp(v, "1") == 0) {
             // Forced on, but never claim availability we do not have.
@@ -103,10 +103,9 @@ namespace gnfs::linalg::detail::simd {
 // Used by the forward SpMV path. Returns the accumulator value.
 // ---------------------------------------------------------------------------
 
-[[nodiscard]] inline std::uint64_t
-gather_xor_row(const std::uint32_t* cols_begin,
-               const std::uint32_t* cols_end,
-               const std::uint64_t* x) noexcept {
+[[nodiscard]] inline std::uint64_t gather_xor_row(const std::uint32_t* cols_begin,
+                                                  const std::uint32_t* cols_end,
+                                                  const std::uint64_t* x) noexcept {
     std::uint64_t acc = 0;
     const std::uint32_t* p = cols_begin;
 
@@ -118,19 +117,14 @@ gather_xor_row(const std::uint32_t* cols_begin,
     // the win comes from the wide XOR + fewer retired uops.
     while (p + 4 <= cols_end) {
         std::uint32_t i0 = p[0], i1 = p[1], i2 = p[2], i3 = p[3];
-        __m256i v = _mm256_set_epi64x(
-            static_cast<long long>(x[i3]),
-            static_cast<long long>(x[i2]),
-            static_cast<long long>(x[i1]),
-            static_cast<long long>(x[i0]));
+        __m256i v = _mm256_set_epi64x(static_cast<long long>(x[i3]), static_cast<long long>(x[i2]),
+                                      static_cast<long long>(x[i1]), static_cast<long long>(x[i0]));
         // Horizontal XOR of the 4 lanes.
         __m128i lo = _mm256_castsi256_si128(v);
         __m128i hi = _mm256_extracti128_si256(v, 1);
         __m128i x128 = _mm_xor_si128(lo, hi);
-        std::uint64_t lane0 = static_cast<std::uint64_t>(
-            _mm_cvtsi128_si64(x128));
-        std::uint64_t lane1 = static_cast<std::uint64_t>(
-            _mm_extract_epi64(x128, 1));
+        std::uint64_t lane0 = static_cast<std::uint64_t>(_mm_cvtsi128_si64(x128));
+        std::uint64_t lane1 = static_cast<std::uint64_t>(_mm_extract_epi64(x128, 1));
         acc ^= (lane0 ^ lane1);
         p += 4;
     }
@@ -141,7 +135,7 @@ gather_xor_row(const std::uint32_t* cols_begin,
     // of the previous pair.
     while (p + 2 <= cols_end) {
         std::uint32_t i0 = p[0], i1 = p[1];
-        std::uint64_t pair[2] = { x[i0], x[i1] };
+        std::uint64_t pair[2] = {x[i0], x[i1]};
         uint64x2_t v = vld1q_u64(pair);
         // Horizontal XOR of the 2 lanes.
         std::uint64_t lane0 = vgetq_lane_u64(v, 0);
@@ -171,10 +165,8 @@ gather_xor_row(const std::uint32_t* cols_begin,
 // but lower latency between independent column index lookups.
 // ---------------------------------------------------------------------------
 
-inline void scatter_xor_row(const std::uint32_t* cols_begin,
-                            const std::uint32_t* cols_end,
-                            std::uint64_t xi,
-                            std::uint64_t* local) noexcept {
+inline void scatter_xor_row(const std::uint32_t* cols_begin, const std::uint32_t* cols_end,
+                            std::uint64_t xi, std::uint64_t* local) noexcept {
     const std::uint32_t* p = cols_begin;
 
 #if defined(GNFS_SPMV_SIMD_AVX2)
@@ -220,12 +212,9 @@ inline void scatter_xor_row(const std::uint32_t* cols_begin,
 // num_cols) and the caller must clear it first.
 // ---------------------------------------------------------------------------
 
-inline void spmv_forward_simd(std::size_t num_rows,
-                              std::size_t /*num_cols*/,
-                              const std::size_t* row_offsets,
-                              const std::uint32_t* col_indices,
-                              const std::uint64_t* x,
-                              std::uint64_t* y) noexcept {
+inline void spmv_forward_simd(std::size_t num_rows, std::size_t /*num_cols*/,
+                              const std::size_t* row_offsets, const std::uint32_t* col_indices,
+                              const std::uint64_t* x, std::uint64_t* y) noexcept {
     for (std::size_t i = 0; i < num_rows; ++i) {
         const std::size_t row_begin = row_offsets[i];
         const std::size_t row_end = row_offsets[i + 1];
@@ -239,12 +228,9 @@ inline void spmv_forward_simd(std::size_t num_rows,
     }
 }
 
-inline void spmv_transpose_simd(std::size_t num_rows,
-                                std::size_t num_cols,
-                                const std::size_t* row_offsets,
-                                const std::uint32_t* col_indices,
-                                const std::uint64_t* x,
-                                std::uint64_t* y) noexcept {
+inline void spmv_transpose_simd(std::size_t num_rows, std::size_t num_cols,
+                                const std::size_t* row_offsets, const std::uint32_t* col_indices,
+                                const std::uint64_t* x, std::uint64_t* y) noexcept {
     // Caller responsibility: `y` must be pre-zeroed. We do not call memset
     // here because the dispatcher version reuses a per-thread scratch
     // buffer that the SpmvLocals helper already zeroes.
@@ -254,10 +240,12 @@ inline void spmv_transpose_simd(std::size_t num_rows,
     std::memset(y, 0, num_cols * sizeof(std::uint64_t));
     for (std::size_t i = 0; i < num_rows; ++i) {
         std::uint64_t xi = x[i];
-        if (xi == 0) continue;
+        if (xi == 0)
+            continue;
         const std::size_t row_begin = row_offsets[i];
         const std::size_t row_end = row_offsets[i + 1];
-        if (row_begin == row_end) continue;
+        if (row_begin == row_end)
+            continue;
         const std::uint32_t* b = col_indices + row_begin;
         const std::uint32_t* e = col_indices + row_end;
         scatter_xor_row(b, e, xi, y);

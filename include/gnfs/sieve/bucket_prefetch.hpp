@@ -31,12 +31,12 @@
 // runtime gate reports unavailable. This keeps the header drop-in for
 // MSVC / Intel ICC without conditional includes at every call site.
 
+#include "../util/cpu_intrin.hpp"
 #include <atomic>
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
-#include "../util/cpu_intrin.hpp"
 
 namespace gnfs::sieve {
 
@@ -108,7 +108,7 @@ inline bool resolve_gate_from_env() noexcept {
     return bucket_prefetch_supported();
 }
 
-}  // namespace detail
+} // namespace detail
 
 /// Returns whether the bucket prefetch helpers should issue real prefetch
 /// hints at the current call site. Result is cached after the first call
@@ -128,8 +128,7 @@ inline bool resolve_gate_from_env() noexcept {
 /// tests that flip `GNFS_BUCKET_PREFETCH` between scenarios. Not called
 /// from the sieve hot path — production resolves the gate exactly once.
 inline void reload_bucket_prefetch_gate() noexcept {
-    detail::cached_gate_state().store(detail::resolve_gate_from_env(),
-                                      std::memory_order_relaxed);
+    detail::cached_gate_state().store(detail::resolve_gate_from_env(), std::memory_order_relaxed);
     // Ensure subsequent calls see the new value even if `call_once` was
     // never triggered before (the flag must record completion so the
     // lambda does not run later and overwrite us).
@@ -138,4 +137,4 @@ inline void reload_bucket_prefetch_gate() noexcept {
     });
 }
 
-}  // namespace gnfs::sieve
+} // namespace gnfs::sieve

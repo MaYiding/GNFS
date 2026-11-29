@@ -16,4 +16,4 @@ namespace gnfs::util {
 #endif
 }
 
-}  // namespace gnfs::util
+} // namespace gnfs::util

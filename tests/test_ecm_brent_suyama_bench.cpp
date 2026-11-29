@@ -12,8 +12,8 @@
 
 #include <algorithm>
 #include <chrono>
-#include <cstdlib>
 #include <cstdint>
+#include <cstdlib>
 #include <iomanip>
 #include <iostream>
 #include <random>
@@ -31,7 +31,8 @@ namespace {
 Integer make_random_semiprime(std::mt19937_64& rng, size_t bits) {
     while (true) {
         size_t half = bits / 2;
-        if (half < 16) half = 16;
+        if (half < 16)
+            half = 16;
 
         // Generate random odd value of `half` bits and snap to next prime.
         Integer a, b;
@@ -40,8 +41,7 @@ Integer make_random_semiprime(std::mt19937_64& rng, size_t bits) {
             uint64_t hi = rng();
             // Set top bit so width matches.
             if (half <= 64) {
-                lo &= (half == 64) ? ~uint64_t(0)
-                                   : ((uint64_t(1) << half) - 1);
+                lo &= (half == 64) ? ~uint64_t(0) : ((uint64_t(1) << half) - 1);
                 lo |= uint64_t(1) << (half - 1);
                 lo |= 1u;
                 a = Integer(static_cast<unsigned long long>(lo));
@@ -54,14 +54,14 @@ Integer make_random_semiprime(std::mt19937_64& rng, size_t bits) {
                 mpz_add(a.get_mpz(), shifted.get_mpz(), add.get_mpz());
             }
             mpz_nextprime(a.get_mpz(), a.get_mpz());
-            if (mpz_sgn(a.get_mpz()) > 0) break;
+            if (mpz_sgn(a.get_mpz()) > 0)
+                break;
         }
         for (int attempt = 0; attempt < 10; ++attempt) {
             uint64_t lo = rng();
             uint64_t hi = rng();
             if (half <= 64) {
-                lo &= (half == 64) ? ~uint64_t(0)
-                                   : ((uint64_t(1) << half) - 1);
+                lo &= (half == 64) ? ~uint64_t(0) : ((uint64_t(1) << half) - 1);
                 lo |= uint64_t(1) << (half - 1);
                 lo |= 1u;
                 b = Integer(static_cast<unsigned long long>(lo));
@@ -73,13 +73,16 @@ Integer make_random_semiprime(std::mt19937_64& rng, size_t bits) {
                 mpz_add(b.get_mpz(), shifted.get_mpz(), add.get_mpz());
             }
             mpz_nextprime(b.get_mpz(), b.get_mpz());
-            if (mpz_sgn(b.get_mpz()) > 0) break;
+            if (mpz_sgn(b.get_mpz()) > 0)
+                break;
         }
-        if (a.compare(b) == 0) continue;
+        if (a.compare(b) == 0)
+            continue;
 
         Integer n;
         mpz_mul(n.get_mpz(), a.get_mpz(), b.get_mpz());
-        if (n.bit_length() < bits - 2 || n.bit_length() > bits + 2) continue;
+        if (n.bit_length() < bits - 2 || n.bit_length() > bits + 2)
+            continue;
         return n;
     }
 }
@@ -92,13 +95,15 @@ struct Trial {
     double ms_bs12;
 };
 
-}  // namespace
+} // namespace
 
 int main(int argc, char* argv[]) {
     size_t count = 100;
     uint64_t seed = 42;
-    if (argc >= 2) count = static_cast<size_t>(std::atol(argv[1]));
-    if (argc >= 3) seed = static_cast<uint64_t>(std::atoll(argv[2]));
+    if (argc >= 2)
+        count = static_cast<size_t>(std::atol(argv[1]));
+    if (argc >= 3)
+        seed = static_cast<uint64_t>(std::atoll(argv[2]));
 
     std::cout << "=== ECM Brent-Suyama (d=12) vs classical BSGS benchmark ===\n";
     std::cout << "count=" << count << " seed=" << seed << "\n\n";
@@ -125,7 +130,8 @@ int main(int argc, char* argv[]) {
         // Classical BSGS
         ECM::Config cfg0;
         cfg0.auto_params = false;
-        cfg0.B1 = B1; cfg0.B2 = B2;
+        cfg0.B1 = B1;
+        cfg0.B2 = B2;
         cfg0.num_curves = num_curves;
         cfg0.brent_suyama_degree = 0;
         auto t0a = std::chrono::high_resolution_clock::now();
@@ -136,7 +142,8 @@ int main(int argc, char* argv[]) {
         // Brent-Suyama d=12
         ECM::Config cfg12;
         cfg12.auto_params = false;
-        cfg12.B1 = B1; cfg12.B2 = B2;
+        cfg12.B1 = B1;
+        cfg12.B2 = B2;
         cfg12.num_curves = num_curves;
         cfg12.brent_suyama_degree = 12;
         auto t1a = std::chrono::high_resolution_clock::now();
@@ -165,11 +172,13 @@ int main(int argc, char* argv[]) {
             sum_ms_bs12 += t.ms_bs12;
             ms_bs12_list.push_back(t.ms_bs12);
         }
-        if (t.found_bsgs && t.found_bs12) ++both_found;
+        if (t.found_bsgs && t.found_bs12)
+            ++both_found;
     }
 
     auto median = [](std::vector<double>& v) -> double {
-        if (v.empty()) return 0.0;
+        if (v.empty())
+            return 0.0;
         std::sort(v.begin(), v.end());
         return v[v.size() / 2];
     };
@@ -198,8 +207,7 @@ int main(int argc, char* argv[]) {
     // Success criterion: both methods find a similar number of factors,
     // and Brent-Suyama is not catastrophically slower (>10x).
     if (found_bs12 == 0 && found_bsgs > 0) {
-        std::cerr << "FAIL: Brent-Suyama found nothing while BSGS found "
-                  << found_bsgs << "\n";
+        std::cerr << "FAIL: Brent-Suyama found nothing while BSGS found " << found_bsgs << "\n";
         return 1;
     }
     if (med_bsgs > 0 && med_bs12 > med_bsgs * 10.0) {

@@ -103,17 +103,17 @@
 #include <span>
 
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
-  #if __has_include(<arm_neon.h>)
-    #include <arm_neon.h>
-    #define GNFS_HORNER_MOD_SIMD_NEON 1
-  #endif
+#if __has_include(<arm_neon.h>)
+#include <arm_neon.h>
+#define GNFS_HORNER_MOD_SIMD_NEON 1
+#endif
 #endif
 
 #if defined(__AVX2__)
-  #if __has_include(<immintrin.h>)
-    #include <immintrin.h>
-    #define GNFS_HORNER_MOD_SIMD_AVX2 1
-  #endif
+#if __has_include(<immintrin.h>)
+#include <immintrin.h>
+#define GNFS_HORNER_MOD_SIMD_AVX2 1
+#endif
 #endif
 
 namespace gnfs::polynomial {
@@ -134,8 +134,7 @@ enum class PolyHornerModSimdMode : std::uint8_t {
 namespace horner_mod_detail {
 
 inline std::atomic<std::uint8_t>& cached_state() noexcept {
-    static std::atomic<std::uint8_t> state{
-        static_cast<std::uint8_t>(PolyHornerModSimdMode::Auto)};
+    static std::atomic<std::uint8_t> state{static_cast<std::uint8_t>(PolyHornerModSimdMode::Auto)};
     return state;
 }
 
@@ -152,35 +151,37 @@ inline std::once_flag& cached_flag() noexcept {
 ///   any other token         → Auto
 inline PolyHornerModSimdMode resolve_mode_from_env() noexcept {
     const char* v = std::getenv("GNFS_POLY_HORNER_MOD_SIMD");
-    if (v == nullptr) return PolyHornerModSimdMode::Auto;
-    if (std::strcmp(v, "0") == 0) return PolyHornerModSimdMode::ForceOff;
-    if (std::strcmp(v, "off") == 0) return PolyHornerModSimdMode::ForceOff;
-    if (std::strcmp(v, "1") == 0) return PolyHornerModSimdMode::ForceOn;
-    if (std::strcmp(v, "on") == 0) return PolyHornerModSimdMode::ForceOn;
+    if (v == nullptr)
+        return PolyHornerModSimdMode::Auto;
+    if (std::strcmp(v, "0") == 0)
+        return PolyHornerModSimdMode::ForceOff;
+    if (std::strcmp(v, "off") == 0)
+        return PolyHornerModSimdMode::ForceOff;
+    if (std::strcmp(v, "1") == 0)
+        return PolyHornerModSimdMode::ForceOn;
+    if (std::strcmp(v, "on") == 0)
+        return PolyHornerModSimdMode::ForceOn;
     // "auto" / "" / "garbage" / "2" / "true" / " 1" → Auto (strict).
     return PolyHornerModSimdMode::Auto;
 }
 
 inline PolyHornerModSimdMode load_mode() noexcept {
     std::call_once(cached_flag(), []() noexcept {
-        cached_state().store(
-            static_cast<std::uint8_t>(resolve_mode_from_env()),
-            std::memory_order_relaxed);
+        cached_state().store(static_cast<std::uint8_t>(resolve_mode_from_env()),
+                             std::memory_order_relaxed);
     });
-    return static_cast<PolyHornerModSimdMode>(
-        cached_state().load(std::memory_order_relaxed));
+    return static_cast<PolyHornerModSimdMode>(cached_state().load(std::memory_order_relaxed));
 }
 
 /// Predicate: is the modulus in the SIMD-accelerated window?
 /// `p <= 2^31` keeps `acc * x` below `2^62` for `acc, x < p`, which
 /// leaves headroom for the `+ c[k]` addend and the final `% p`
 /// reduction in `uint64`. We accept `p in [1, 2^31]`.
-[[nodiscard]] constexpr bool
-modulus_in_simd_window(std::uint32_t p) noexcept {
+[[nodiscard]] constexpr bool modulus_in_simd_window(std::uint32_t p) noexcept {
     return p != 0u && p <= 0x80000000u;
 }
 
-}  // namespace horner_mod_detail
+} // namespace horner_mod_detail
 
 /// Compile-time SIMD availability. Constant-folds on any given build.
 /// Used by the dispatcher to decide whether `Auto` / `ForceOn` actually
@@ -205,7 +206,8 @@ modulus_in_simd_window(std::uint32_t p) noexcept {
 /// `batch_eval_poly_mod` (so this predicate models gate state alone).
 [[nodiscard]] inline bool poly_horner_mod_simd_enabled() noexcept {
     const PolyHornerModSimdMode mode = poly_horner_mod_simd_mode();
-    if (mode == PolyHornerModSimdMode::ForceOff) return false;
+    if (mode == PolyHornerModSimdMode::ForceOff)
+        return false;
     // ForceOn and Auto both require compile-time availability.
     return horner_mod_simd_supported();
 }
@@ -233,11 +235,11 @@ inline void poly_horner_mod_simd_reset_env_cache_for_testing() noexcept {
 /// yields 0. Uses 64-bit widening for the intermediate product so any
 /// `p < 2^32` works without overflow. Preconditions: `x < p` and
 /// `coeffs[k] < p` for all k.
-[[nodiscard]] inline std::uint32_t
-horner_eval_one_mod_scalar(std::span<const std::uint32_t> coeffs,
-                           std::uint32_t x,
-                           std::uint32_t p) noexcept {
-    if (coeffs.empty()) return 0u;
+[[nodiscard]] inline std::uint32_t horner_eval_one_mod_scalar(std::span<const std::uint32_t> coeffs,
+                                                              std::uint32_t x,
+                                                              std::uint32_t p) noexcept {
+    if (coeffs.empty())
+        return 0u;
     const std::size_t d = coeffs.size() - 1;
     const std::uint64_t pp = static_cast<std::uint64_t>(p);
     std::uint64_t acc = static_cast<std::uint64_t>(coeffs[d]);
@@ -252,15 +254,15 @@ horner_eval_one_mod_scalar(std::span<const std::uint32_t> coeffs,
 /// for each `i in [0, min(xs.size(), ys.size()))`. Empty `xs` returns
 /// without touching `ys`. Empty `coeffs` writes zero to every `ys[i]`
 /// in `[0, bound)`. This is the golden reference for the SIMD dispatcher.
-inline void
-batch_eval_poly_mod_scalar(std::span<const std::uint32_t> coeffs,
-                           std::span<const std::uint32_t> xs,
-                           std::uint32_t p,
-                           std::span<std::uint32_t> ys) noexcept {
+inline void batch_eval_poly_mod_scalar(std::span<const std::uint32_t> coeffs,
+                                       std::span<const std::uint32_t> xs, std::uint32_t p,
+                                       std::span<std::uint32_t> ys) noexcept {
     const std::size_t n = xs.size();
-    if (n == 0) return;
+    if (n == 0)
+        return;
     const std::size_t bound = (ys.size() < n) ? ys.size() : n;
-    if (bound == 0) return;
+    if (bound == 0)
+        return;
     if (coeffs.empty()) {
         for (std::size_t i = 0; i < bound; ++i) {
             ys[i] = 0u;
@@ -293,8 +295,7 @@ namespace horner_mod_detail {
 /// Apple Silicon, where lane swaps are slower than independent integer
 /// pipes.
 inline void horner_eval_pair_mod_neon(std::span<const std::uint32_t> coeffs,
-                                      const std::uint32_t* xs_ptr,
-                                      std::uint32_t* ys_ptr,
+                                      const std::uint32_t* xs_ptr, std::uint32_t* ys_ptr,
                                       std::uint32_t p) noexcept {
     const std::size_t d = coeffs.size() - 1;
     // Consolidated 8-byte load via NEON; extract to GPR scalars once.
@@ -317,7 +318,7 @@ inline void horner_eval_pair_mod_neon(std::span<const std::uint32_t> coeffs,
     };
     vst1_u32(ys_ptr, vld1_u32(y_buf));
 }
-#endif  // GNFS_HORNER_MOD_SIMD_NEON
+#endif // GNFS_HORNER_MOD_SIMD_NEON
 
 #if defined(GNFS_HORNER_MOD_SIMD_AVX2)
 /// AVX2 4-lane batched Horner-mod-p: process four evaluation points per
@@ -327,8 +328,7 @@ inline void horner_eval_pair_mod_neon(std::span<const std::uint32_t> coeffs,
 /// plus lane-parallel scalar scheduling. Uses `__m128i` 4xuint32 load
 /// to avoid pulling in AVX2 256-bit ops just for the boundary load.
 inline void horner_eval_quad_mod_avx2(std::span<const std::uint32_t> coeffs,
-                                      const std::uint32_t* xs_ptr,
-                                      std::uint32_t* ys_ptr,
+                                      const std::uint32_t* xs_ptr, std::uint32_t* ys_ptr,
                                       std::uint32_t p) noexcept {
     const std::size_t d = coeffs.size() - 1;
     // Load four consecutive evaluation points via 128-bit SSE load
@@ -362,9 +362,9 @@ inline void horner_eval_quad_mod_avx2(std::span<const std::uint32_t> coeffs,
     _mm_storeu_si128(reinterpret_cast<__m128i*>(ys_ptr),
                      _mm_load_si128(reinterpret_cast<const __m128i*>(y_buf)));
 }
-#endif  // GNFS_HORNER_MOD_SIMD_AVX2
+#endif // GNFS_HORNER_MOD_SIMD_AVX2
 
-}  // namespace horner_mod_detail
+} // namespace horner_mod_detail
 
 // ---------------------------------------------------------------------------
 // Primary entry point (dispatcher).
@@ -385,13 +385,14 @@ inline void horner_eval_quad_mod_avx2(std::span<const std::uint32_t> coeffs,
 /// window (`p <= 2^31`); otherwise falls back to the scalar reference.
 /// Bit-for-bit identical output across both paths.
 inline void batch_eval_poly_mod(std::span<const std::uint32_t> coeffs,
-                                std::span<const std::uint32_t> xs,
-                                std::uint32_t p,
+                                std::span<const std::uint32_t> xs, std::uint32_t p,
                                 std::span<std::uint32_t> ys) noexcept {
     const std::size_t n = xs.size();
-    if (n == 0) return;
+    if (n == 0)
+        return;
     const std::size_t bound = (ys.size() < n) ? ys.size() : n;
-    if (bound == 0) return;
+    if (bound == 0)
+        return;
     if (coeffs.empty()) {
         for (std::size_t i = 0; i < bound; ++i) {
             ys[i] = 0u;
@@ -401,11 +402,10 @@ inline void batch_eval_poly_mod(std::span<const std::uint32_t> coeffs,
 
     // Gate + SIMD window check. p > 2^31 falls back to scalar reference
     // (scalar path supports the full p < 2^32 range via uint64 widening).
-    const bool use_simd = poly_horner_mod_simd_enabled() &&
-                          horner_mod_detail::modulus_in_simd_window(p);
+    const bool use_simd =
+        poly_horner_mod_simd_enabled() && horner_mod_detail::modulus_in_simd_window(p);
     if (!use_simd) {
-        batch_eval_poly_mod_scalar(coeffs, xs.first(bound), p,
-                                   ys.first(bound));
+        batch_eval_poly_mod_scalar(coeffs, xs.first(bound), p, ys.first(bound));
         return;
     }
 
@@ -414,8 +414,7 @@ inline void batch_eval_poly_mod(std::span<const std::uint32_t> coeffs,
     std::uint32_t* yp = ys.data();
     std::size_t i = 0;
     for (; i + 2 <= bound; i += 2) {
-        horner_mod_detail::horner_eval_pair_mod_neon(coeffs, xp + i,
-                                                     yp + i, p);
+        horner_mod_detail::horner_eval_pair_mod_neon(coeffs, xp + i, yp + i, p);
     }
     // Tail.
     for (; i < bound; ++i) {
@@ -426,17 +425,15 @@ inline void batch_eval_poly_mod(std::span<const std::uint32_t> coeffs,
     std::uint32_t* yp = ys.data();
     std::size_t i = 0;
     for (; i + 4 <= bound; i += 4) {
-        horner_mod_detail::horner_eval_quad_mod_avx2(coeffs, xp + i,
-                                                     yp + i, p);
+        horner_mod_detail::horner_eval_quad_mod_avx2(coeffs, xp + i, yp + i, p);
     }
     // Tail.
     for (; i < bound; ++i) {
         yp[i] = horner_eval_one_mod_scalar(coeffs, xp[i], p);
     }
 #else
-    batch_eval_poly_mod_scalar(coeffs, xs.first(bound), p,
-                               ys.first(bound));
+    batch_eval_poly_mod_scalar(coeffs, xs.first(bound), p, ys.first(bound));
 #endif
 }
 
-}  // namespace gnfs::polynomial
+} // namespace gnfs::polynomial

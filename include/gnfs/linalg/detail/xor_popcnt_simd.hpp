@@ -64,6 +64,7 @@
 // `xor_popcnt_simd_supported()` returns false and the dispatcher
 // silently falls back to the scalar path.
 
+#include "../../util/bit_intrin.hpp"
 #include <atomic>
 #include <cassert>
 #include <cstddef>
@@ -72,20 +73,19 @@
 #include <cstring>
 #include <mutex>
 #include <span>
-#include "../../util/bit_intrin.hpp"
 
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
-  #if __has_include(<arm_neon.h>)
-    #include <arm_neon.h>
-    #define GNFS_XOR_POPCNT_SIMD_NEON 1
-  #endif
+#if __has_include(<arm_neon.h>)
+#include <arm_neon.h>
+#define GNFS_XOR_POPCNT_SIMD_NEON 1
+#endif
 #endif
 
 #if defined(__AVX2__)
-  #if __has_include(<immintrin.h>)
-    #include <immintrin.h>
-    #define GNFS_XOR_POPCNT_SIMD_AVX2 1
-  #endif
+#if __has_include(<immintrin.h>)
+#include <immintrin.h>
+#define GNFS_XOR_POPCNT_SIMD_AVX2 1
+#endif
 #endif
 
 namespace gnfs::linalg::detail {
@@ -119,11 +119,16 @@ inline std::once_flag& cached_flag() noexcept {
 
 inline XorPopcntSimdMode resolve_mode_from_env() noexcept {
     const char* v = std::getenv("GNFS_GF2_XOR_POPCNT_SIMD");
-    if (v == nullptr) return XorPopcntSimdMode::Auto;
-    if (std::strcmp(v, "0") == 0) return XorPopcntSimdMode::ForceOff;
-    if (std::strcmp(v, "off") == 0) return XorPopcntSimdMode::ForceOff;
-    if (std::strcmp(v, "1") == 0) return XorPopcntSimdMode::ForceOn;
-    if (std::strcmp(v, "on") == 0) return XorPopcntSimdMode::ForceOn;
+    if (v == nullptr)
+        return XorPopcntSimdMode::Auto;
+    if (std::strcmp(v, "0") == 0)
+        return XorPopcntSimdMode::ForceOff;
+    if (std::strcmp(v, "off") == 0)
+        return XorPopcntSimdMode::ForceOff;
+    if (std::strcmp(v, "1") == 0)
+        return XorPopcntSimdMode::ForceOn;
+    if (std::strcmp(v, "on") == 0)
+        return XorPopcntSimdMode::ForceOn;
     // "auto" or anything else
     return XorPopcntSimdMode::Auto;
 }
@@ -136,7 +141,7 @@ inline XorPopcntSimdMode load_mode() noexcept {
     return static_cast<XorPopcntSimdMode>(cached_state().load(std::memory_order_relaxed));
 }
 
-}  // namespace xor_popcnt_detail
+} // namespace xor_popcnt_detail
 
 /// Compile-time SIMD availability. Constant-folds on any given build.
 /// Used by the dispatcher to decide whether `Auto` / `ForceOn`
@@ -159,7 +164,8 @@ inline XorPopcntSimdMode load_mode() noexcept {
 /// ENV forces it off, or when ENV is `Auto` and SIMD is unavailable.
 [[nodiscard]] inline bool xor_popcnt_simd_enabled() noexcept {
     const XorPopcntSimdMode mode = xor_popcnt_simd_mode();
-    if (mode == XorPopcntSimdMode::ForceOff) return false;
+    if (mode == XorPopcntSimdMode::ForceOff)
+        return false;
     // ForceOn and Auto both require compile-time availability.
     return xor_popcnt_simd_supported();
 }
@@ -223,8 +229,7 @@ namespace xor_popcnt_detail {
 /// NEON inner kernel: XOR two pairs of 64-bit words, popcount each
 /// resulting byte via `vcntq_u8`, then horizontal-sum each word's
 /// 8-byte half with `vaddv_u8`. Two output words per call.
-inline void xor_popcount_pair_neon(const std::uint64_t* a_in,
-                                   const std::uint64_t* b_in,
+inline void xor_popcount_pair_neon(const std::uint64_t* a_in, const std::uint64_t* b_in,
                                    std::uint32_t* out) noexcept {
     // Load two contiguous 64-bit words per input as uint64x2_t.
     uint64x2_t va = vld1q_u64(a_in);
@@ -244,8 +249,9 @@ inline void xor_popcount_pair_neon(const std::uint64_t* a_in,
 /// NEON path for the total sum: accumulate 2-word XOR-popcounts in a
 /// uint64_t total. Single horizontal sum across 16 bytes per
 /// Q-register load.
-[[nodiscard]] inline std::uint64_t total_xor_popcount_neon(std::span<const std::uint64_t> a,
-                                                           std::span<const std::uint64_t> b) noexcept {
+[[nodiscard]] inline std::uint64_t
+total_xor_popcount_neon(std::span<const std::uint64_t> a,
+                        std::span<const std::uint64_t> b) noexcept {
     const std::size_t n = (a.size() < b.size()) ? a.size() : b.size();
     const std::uint64_t* pa = a.data();
     const std::uint64_t* pb = b.data();
@@ -265,14 +271,13 @@ inline void xor_popcount_pair_neon(const std::uint64_t* a_in,
     }
     return total;
 }
-#endif  // GNFS_XOR_POPCNT_SIMD_NEON
+#endif // GNFS_XOR_POPCNT_SIMD_NEON
 
 #if defined(GNFS_XOR_POPCNT_SIMD_AVX2)
 /// AVX2 inner kernel: XOR four 64-bit words, popcount each via either
 /// `_mm256_popcnt_epi64` (AVX-512 VPOPCNTDQ + VL) or a 4-wide
 /// `_mm_popcnt_u64` fallback. Four output words per call.
-inline void xor_popcount_quad_avx2(const std::uint64_t* a_in,
-                                   const std::uint64_t* b_in,
+inline void xor_popcount_quad_avx2(const std::uint64_t* a_in, const std::uint64_t* b_in,
                                    std::uint32_t* out) noexcept {
     __m256i va = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(a_in));
     __m256i vb = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b_in));
@@ -299,8 +304,9 @@ inline void xor_popcount_quad_avx2(const std::uint64_t* a_in,
 #endif
 }
 
-[[nodiscard]] inline std::uint64_t total_xor_popcount_avx2(std::span<const std::uint64_t> a,
-                                                           std::span<const std::uint64_t> b) noexcept {
+[[nodiscard]] inline std::uint64_t
+total_xor_popcount_avx2(std::span<const std::uint64_t> a,
+                        std::span<const std::uint64_t> b) noexcept {
     const std::size_t n = (a.size() < b.size()) ? a.size() : b.size();
     const std::uint64_t* pa = a.data();
     const std::uint64_t* pb = b.data();
@@ -331,9 +337,9 @@ inline void xor_popcount_quad_avx2(const std::uint64_t* a_in,
     }
     return total;
 }
-#endif  // GNFS_XOR_POPCNT_SIMD_AVX2
+#endif // GNFS_XOR_POPCNT_SIMD_AVX2
 
-}  // namespace xor_popcnt_detail
+} // namespace xor_popcnt_detail
 
 // ---------------------------------------------------------------------------
 // Primary entry points (dispatcher).
@@ -354,18 +360,18 @@ inline void batch_xor_popcount_words(std::span<const std::uint64_t> a,
                                      std::span<std::uint32_t> out) noexcept {
     assert(a.size() == b.size() && "a.size() must equal b.size()");
     const std::size_t n_ab = (a.size() < b.size()) ? a.size() : b.size();
-    if (n_ab == 0) return;
+    if (n_ab == 0)
+        return;
     // Defensive: the API contract requires `out.size() >= n_ab`,
     // but a length mismatch would otherwise UB-write past `out`.
     // Take the smaller span to keep correctness; callers should
     // still size them equal at the call site.
     const std::size_t bound = (out.size() < n_ab) ? out.size() : n_ab;
-    if (bound == 0) return;
+    if (bound == 0)
+        return;
 
     if (!xor_popcnt_simd_enabled()) {
-        batch_xor_popcount_words_scalar(a.first(bound),
-                                        b.first(bound),
-                                        out.first(bound));
+        batch_xor_popcount_words_scalar(a.first(bound), b.first(bound), out.first(bound));
         return;
     }
 
@@ -392,9 +398,7 @@ inline void batch_xor_popcount_words(std::span<const std::uint64_t> a,
         o[i] = static_cast<std::uint32_t>(gnfs::util::popcount64(pa[i] ^ pb[i]));
     }
 #else
-    batch_xor_popcount_words_scalar(a.first(bound),
-                                    b.first(bound),
-                                    out.first(bound));
+    batch_xor_popcount_words_scalar(a.first(bound), b.first(bound), out.first(bound));
 #endif
 }
 
@@ -410,7 +414,8 @@ inline void batch_xor_popcount_words(std::span<const std::uint64_t> a,
 total_xor_popcount_words(std::span<const std::uint64_t> a,
                          std::span<const std::uint64_t> b) noexcept {
     assert(a.size() == b.size() && "a.size() must equal b.size()");
-    if (a.empty() || b.empty()) return 0;
+    if (a.empty() || b.empty())
+        return 0;
     if (!xor_popcnt_simd_enabled()) {
         return total_xor_popcount_words_scalar(a, b);
     }
@@ -423,4 +428,4 @@ total_xor_popcount_words(std::span<const std::uint64_t> a,
 #endif
 }
 
-}  // namespace gnfs::linalg::detail
+} // namespace gnfs::linalg::detail

@@ -47,8 +47,7 @@ constexpr uint32_t DEFAULT_DEGREE = 12;
 ///
 /// For degree = 1, this is the identity (out = X mod n), which makes the
 /// Brent-Suyama path equivalent to classical BSGS (sanity / fallback).
-inline void evaluate_polynomial(Integer& out, const Integer& X,
-                                uint32_t degree, const Integer& n) {
+inline void evaluate_polynomial(Integer& out, const Integer& X, uint32_t degree, const Integer& n) {
     assert(is_supported_degree(degree) && "Brent-Suyama: degree must be 1, 2, 6, 12, or 30");
     assert(!n.is_zero() && "Brent-Suyama: modulus n must be non-zero");
 
@@ -67,8 +66,8 @@ inline void evaluate_polynomial(Integer& out, const Integer& X,
 /// we store (X_d^degree mod n, Z_d^degree mod n) so that the giant-baby
 /// cross product is computed against the polynomial-evaluated coordinates.
 struct PolynomialPoint {
-    Integer x_pow;  // X^degree mod n
-    Integer z_pow;  // Z^degree mod n
+    Integer x_pow; // X^degree mod n
+    Integer z_pow; // Z^degree mod n
 
     PolynomialPoint() = default;
     PolynomialPoint(const Integer& X, const Integer& Z, uint32_t degree, const Integer& n) {
@@ -95,12 +94,10 @@ struct PolynomialPoint {
 /// Returns:
 ///   true   if `c == 0` and the caller should run a GCD-on-Z check;
 ///   false  otherwise (accum was updated and the loop should continue).
-[[nodiscard]] inline bool accumulate_cross_product(
-        Integer& accum,
-        const PolynomialPoint& F_baby,
-        const Integer& F_giant_x, const Integer& F_giant_z,
-        const Integer& n,
-        Integer& tmp1, Integer& tmp2) {
+[[nodiscard]] inline bool accumulate_cross_product(Integer& accum, const PolynomialPoint& F_baby,
+                                                   const Integer& F_giant_x,
+                                                   const Integer& F_giant_z, const Integer& n,
+                                                   Integer& tmp1, Integer& tmp2) {
     // tmp1 = F_giant_x * F_baby.z_pow mod n
     mpz_mul(tmp1.get_mpz(), F_giant_x.get_mpz(), F_baby.z_pow.get_mpz());
     mpz_mod(tmp1.get_mpz(), tmp1.get_mpz(), n.get_mpz());
@@ -127,4 +124,4 @@ struct PolynomialPoint {
     return false;
 }
 
-}  // namespace gnfs::cofactor::brent_suyama
+} // namespace gnfs::cofactor::brent_suyama

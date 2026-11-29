@@ -103,7 +103,7 @@ inline int sge_batch_pivots_resolve_from_env() noexcept {
     return static_cast<int>(parsed);
 }
 
-}  // namespace detail
+} // namespace detail
 
 /// Returns the active SGE batch-pivot size. Caches the ENV lookup on the
 /// first call; subsequent calls cost a single relaxed atomic load. Hot
@@ -111,12 +111,10 @@ inline int sge_batch_pivots_resolve_from_env() noexcept {
 /// branch on the cached int instead of re-reading the atomic per pivot.
 [[nodiscard]] inline int sge_batch_pivots_size() noexcept {
     std::call_once(detail::sge_batch_pivots_once_flag(), []() noexcept {
-        detail::sge_batch_pivots_cached_value().store(
-            detail::sge_batch_pivots_resolve_from_env(),
-            std::memory_order_relaxed);
+        detail::sge_batch_pivots_cached_value().store(detail::sge_batch_pivots_resolve_from_env(),
+                                                      std::memory_order_relaxed);
     });
-    return detail::sge_batch_pivots_cached_value().load(
-        std::memory_order_relaxed);
+    return detail::sge_batch_pivots_cached_value().load(std::memory_order_relaxed);
 }
 
 /// Test-only hook to re-read the ENV after mutating it from a unit test.
@@ -124,13 +122,11 @@ inline int sge_batch_pivots_resolve_from_env() noexcept {
 /// not invoke this helper from the hot path. The implementation mirrors
 /// `reload_bucket_prefetch_gate()` for consistency.
 inline void sge_batch_pivots_reset_env_cache_for_testing() noexcept {
-    detail::sge_batch_pivots_cached_value().store(
-        detail::sge_batch_pivots_resolve_from_env(),
-        std::memory_order_relaxed);
+    detail::sge_batch_pivots_cached_value().store(detail::sge_batch_pivots_resolve_from_env(),
+                                                  std::memory_order_relaxed);
     // Mark the once_flag as completed so the lambda above never fires
     // later and clobbers the freshly read value.
-    std::call_once(detail::sge_batch_pivots_once_flag(),
-                   []() noexcept { /* state set above */ });
+    std::call_once(detail::sge_batch_pivots_once_flag(), []() noexcept { /* state set above */ });
 }
 
-}  // namespace gnfs::linalg
+} // namespace gnfs::linalg

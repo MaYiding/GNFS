@@ -6,17 +6,17 @@
 // 用法: ./bw_block_only_loop <m_base> <n> <seed> <loops>
 //   m_base 后会按 extra = (m_base + n) * 3 扩展, 与 bw_block_vs_scalar 一致
 
+#include <chrono>
+#include <cstdlib>
 #include <gnfs/linalg/block_wiedemann.hpp>
 #include <gnfs/linalg/sparse_matrix.hpp>
 #include <gnfs/util/thread_pool.hpp>
-#include <chrono>
-#include <cstdlib>
 #include <iostream>
 #include <random>
 #include <string>
 
-using gnfs::linalg::SparseMatrix;
 using gnfs::linalg::BlockWiedemann;
+using gnfs::linalg::SparseMatrix;
 
 static SparseMatrix build_test_matrix(size_t base, size_t cols, size_t extra, uint32_t seed) {
     SparseMatrix M(base + extra, cols);
@@ -43,17 +43,20 @@ int main(int argc, char* argv[]) {
     uint32_t seed = 0xCAFE;
     int loops = 5;
 
-    if (argc > 1) m_base = std::stoul(argv[1]);
-    if (argc > 2) n = std::stoul(argv[2]);
-    if (argc > 3) seed = static_cast<uint32_t>(std::stoul(argv[3]));
-    if (argc > 4) loops = std::atoi(argv[4]);
+    if (argc > 1)
+        m_base = std::stoul(argv[1]);
+    if (argc > 2)
+        n = std::stoul(argv[2]);
+    if (argc > 3)
+        seed = static_cast<uint32_t>(std::stoul(argv[3]));
+    if (argc > 4)
+        loops = std::atoi(argv[4]);
     size_t extra = (m_base + n) * 3;
 
     setenv("GNFS_BW_ALGORITHM", "block", 1);
 
-    std::cerr << "Building matrix: " << (m_base + extra) << "x" << n
-              << " (base=" << m_base << " extra=" << extra
-              << " loops=" << loops << ")\n";
+    std::cerr << "Building matrix: " << (m_base + extra) << "x" << n << " (base=" << m_base
+              << " extra=" << extra << " loops=" << loops << ")\n";
     SparseMatrix M = build_test_matrix(m_base, n, extra, seed);
     std::cerr << "Built. Starting " << loops << " BW block loops.\n";
 

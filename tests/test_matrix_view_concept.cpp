@@ -6,40 +6,41 @@
 // changes the return type) at compile time rather than at the Phase 5 SpMV
 // hot loop where the failure mode is silent inlining loss.
 
-#include <gnfs/linalg/matrix_view.hpp>
-#include <gnfs/linalg/sparse_matrix.hpp>
-#include <gnfs/linalg/mmap_csr_matrix.hpp>
-#include <gnfs/util/temp_path.hpp>
 #include <cstdio>
 #include <cstdlib>
+#include <gnfs/linalg/matrix_view.hpp>
+#include <gnfs/linalg/mmap_csr_matrix.hpp>
+#include <gnfs/linalg/sparse_matrix.hpp>
+#include <gnfs/util/temp_path.hpp>
 #include <random>
 #include <string>
 
 using gnfs::linalg::CSRMatrix;
-using gnfs::linalg::MmapCSRMatrix;
 using gnfs::linalg::MatrixView;
+using gnfs::linalg::MmapCSRMatrix;
 using gnfs::linalg::SparseMatrix;
 
 static int tests_passed = 0;
 static int tests_failed = 0;
 
-#define TEST_ASSERT(cond, msg) do { \
-    if (!(cond)) { \
-        std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, msg); \
-        tests_failed++; \
-        return; \
-    } \
-} while (0)
+#define TEST_ASSERT(cond, msg)                                                                     \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, msg);                             \
+            tests_failed++;                                                                        \
+            return;                                                                                \
+        }                                                                                          \
+    } while (0)
 
-#define TEST_PASS(name) do { \
-    std::printf("  PASS: %s\n", name); \
-    tests_passed++; \
-} while (0)
+#define TEST_PASS(name)                                                                            \
+    do {                                                                                           \
+        std::printf("  PASS: %s\n", name);                                                         \
+        tests_passed++;                                                                            \
+    } while (0)
 
 // Templated SpMV-style row scan that compiles only if the matrix
 // type satisfies MatrixView. Returns total nnz seen.
-template <MatrixView M>
-static std::size_t scan_all_rows(const M& matrix) {
+template <MatrixView M> static std::size_t scan_all_rows(const M& matrix) {
     std::size_t total = 0;
     for (std::size_t i = 0; i < matrix.num_rows(); ++i) {
         const std::uint32_t* p = matrix.row_begin(i);
@@ -56,7 +57,9 @@ static std::size_t scan_all_rows(const M& matrix) {
 struct TempFile {
     std::string path;
     explicit TempFile(std::string p) : path(std::move(p)) {}
-    ~TempFile() { std::remove(path.c_str()); }
+    ~TempFile() {
+        std::remove(path.c_str());
+    }
 };
 
 static SparseMatrix make_random_matrix(std::size_t rows, std::size_t cols, std::uint32_t seed) {

@@ -41,18 +41,20 @@
 static int tests_passed = 0;
 static int tests_failed = 0;
 
-#define TEST_ASSERT(cond, msg) do { \
-    if (!(cond)) { \
-        std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, msg); \
-        tests_failed++; \
-        return; \
-    } \
-} while (0)
+#define TEST_ASSERT(cond, msg)                                                                     \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, msg);                             \
+            tests_failed++;                                                                        \
+            return;                                                                                \
+        }                                                                                          \
+    } while (0)
 
-#define TEST_PASS(name) do { \
-    std::printf("  PASS: %s\n", name); \
-    tests_passed++; \
-} while (0)
+#define TEST_PASS(name)                                                                            \
+    do {                                                                                           \
+        std::printf("  PASS: %s\n", name);                                                         \
+        tests_passed++;                                                                            \
+    } while (0)
 
 namespace poly = gnfs::polynomial;
 
@@ -71,30 +73,28 @@ static void set_env_and_reload(const char* value) {
 
 static bool vectors_equal(const std::vector<std::uint32_t>& a,
                           const std::vector<std::uint32_t>& b) {
-    if (a.size() != b.size()) return false;
+    if (a.size() != b.size())
+        return false;
     for (std::size_t i = 0; i < a.size(); ++i) {
-        if (a[i] != b[i]) return false;
+        if (a[i] != b[i])
+            return false;
     }
     return true;
 }
 
-static void compare_add(const std::vector<std::uint32_t>& a,
-                        const std::vector<std::uint32_t>& b,
-                        std::uint32_t p,
-                        const char* label) {
+static void compare_add(const std::vector<std::uint32_t>& a, const std::vector<std::uint32_t>& b,
+                        std::uint32_t p, const char* label) {
     std::vector<std::uint32_t> scalar_out(a.size(), 0xDEADBEEFu);
     std::vector<std::uint32_t> dispatch_out(a.size(), 0xBEEFDEADu);
     poly::add_mod_p_batch_scalar(a, b, p, scalar_out);
     poly::add_mod_p_batch(a, b, p, dispatch_out);
     if (!vectors_equal(scalar_out, dispatch_out)) {
-        std::fprintf(stderr, "  add mismatch [%s] n=%zu p=%u\n",
-                     label, a.size(), p);
+        std::fprintf(stderr, "  add mismatch [%s] n=%zu p=%u\n", label, a.size(), p);
         std::size_t shown = 0;
         for (std::size_t i = 0; i < a.size() && shown < 4; ++i) {
             if (scalar_out[i] != dispatch_out[i]) {
-                std::fprintf(stderr,
-                    "    index %zu: a=%u b=%u scalar=%u dispatch=%u\n",
-                    i, a[i], b[i], scalar_out[i], dispatch_out[i]);
+                std::fprintf(stderr, "    index %zu: a=%u b=%u scalar=%u dispatch=%u\n", i, a[i],
+                             b[i], scalar_out[i], dispatch_out[i]);
                 ++shown;
             }
         }
@@ -103,23 +103,19 @@ static void compare_add(const std::vector<std::uint32_t>& a,
     }
 }
 
-static void compare_sub(const std::vector<std::uint32_t>& a,
-                        const std::vector<std::uint32_t>& b,
-                        std::uint32_t p,
-                        const char* label) {
+static void compare_sub(const std::vector<std::uint32_t>& a, const std::vector<std::uint32_t>& b,
+                        std::uint32_t p, const char* label) {
     std::vector<std::uint32_t> scalar_out(a.size(), 0xDEADBEEFu);
     std::vector<std::uint32_t> dispatch_out(a.size(), 0xBEEFDEADu);
     poly::sub_mod_p_batch_scalar(a, b, p, scalar_out);
     poly::sub_mod_p_batch(a, b, p, dispatch_out);
     if (!vectors_equal(scalar_out, dispatch_out)) {
-        std::fprintf(stderr, "  sub mismatch [%s] n=%zu p=%u\n",
-                     label, a.size(), p);
+        std::fprintf(stderr, "  sub mismatch [%s] n=%zu p=%u\n", label, a.size(), p);
         std::size_t shown = 0;
         for (std::size_t i = 0; i < a.size() && shown < 4; ++i) {
             if (scalar_out[i] != dispatch_out[i]) {
-                std::fprintf(stderr,
-                    "    index %zu: a=%u b=%u scalar=%u dispatch=%u\n",
-                    i, a[i], b[i], scalar_out[i], dispatch_out[i]);
+                std::fprintf(stderr, "    index %zu: a=%u b=%u scalar=%u dispatch=%u\n", i, a[i],
+                             b[i], scalar_out[i], dispatch_out[i]);
                 ++shown;
             }
         }
@@ -129,13 +125,13 @@ static void compare_sub(const std::vector<std::uint32_t>& a,
 }
 
 // Generate a random vector reduced mod p.
-static std::vector<std::uint32_t> make_random_vec(std::size_t n,
-                                                  std::uint32_t p,
+static std::vector<std::uint32_t> make_random_vec(std::size_t n, std::uint32_t p,
                                                   std::uint64_t seed) {
     std::vector<std::uint32_t> v(n);
     std::mt19937_64 rng(seed);
     if (p == 0) {
-        for (auto& x : v) x = 0;
+        for (auto& x : v)
+            x = 0;
         return v;
     }
     for (auto& x : v) {
@@ -150,22 +146,18 @@ static std::vector<std::uint32_t> make_random_vec(std::size_t n,
 
 static void test_env_unset_yields_auto() {
     set_env_and_reload(nullptr);
-    TEST_ASSERT(poly::poly_add_mod_simd_mode() ==
-                    poly::PolyAddModSimdMode::Auto,
+    TEST_ASSERT(poly::poly_add_mod_simd_mode() == poly::PolyAddModSimdMode::Auto,
                 "unset env should yield Auto mode");
     TEST_PASS("env_unset_yields_auto");
 }
 
 static void test_env_zero_yields_force_off() {
     set_env_and_reload("0");
-    TEST_ASSERT(poly::poly_add_mod_simd_mode() ==
-                    poly::PolyAddModSimdMode::ForceOff,
+    TEST_ASSERT(poly::poly_add_mod_simd_mode() == poly::PolyAddModSimdMode::ForceOff,
                 "env=0 should yield ForceOff");
-    TEST_ASSERT(!poly::poly_add_mod_simd_enabled(),
-                "env=0 should disable SIMD");
+    TEST_ASSERT(!poly::poly_add_mod_simd_enabled(), "env=0 should disable SIMD");
     set_env_and_reload("off");
-    TEST_ASSERT(poly::poly_add_mod_simd_mode() ==
-                    poly::PolyAddModSimdMode::ForceOff,
+    TEST_ASSERT(poly::poly_add_mod_simd_mode() == poly::PolyAddModSimdMode::ForceOff,
                 "env=off should yield ForceOff");
     set_env_and_reload(nullptr);
     TEST_PASS("env_zero_yields_force_off");
@@ -173,12 +165,10 @@ static void test_env_zero_yields_force_off() {
 
 static void test_env_one_yields_force_on() {
     set_env_and_reload("1");
-    TEST_ASSERT(poly::poly_add_mod_simd_mode() ==
-                    poly::PolyAddModSimdMode::ForceOn,
+    TEST_ASSERT(poly::poly_add_mod_simd_mode() == poly::PolyAddModSimdMode::ForceOn,
                 "env=1 should yield ForceOn");
     set_env_and_reload("on");
-    TEST_ASSERT(poly::poly_add_mod_simd_mode() ==
-                    poly::PolyAddModSimdMode::ForceOn,
+    TEST_ASSERT(poly::poly_add_mod_simd_mode() == poly::PolyAddModSimdMode::ForceOn,
                 "env=on should yield ForceOn");
     set_env_and_reload(nullptr);
     TEST_PASS("env_one_yields_force_on");
@@ -186,28 +176,22 @@ static void test_env_one_yields_force_on() {
 
 static void test_env_garbage_yields_auto() {
     set_env_and_reload("garbage");
-    TEST_ASSERT(poly::poly_add_mod_simd_mode() ==
-                    poly::PolyAddModSimdMode::Auto,
+    TEST_ASSERT(poly::poly_add_mod_simd_mode() == poly::PolyAddModSimdMode::Auto,
                 "garbage env should yield Auto");
     set_env_and_reload("auto");
-    TEST_ASSERT(poly::poly_add_mod_simd_mode() ==
-                    poly::PolyAddModSimdMode::Auto,
+    TEST_ASSERT(poly::poly_add_mod_simd_mode() == poly::PolyAddModSimdMode::Auto,
                 "'auto' string should yield Auto");
     set_env_and_reload("");
-    TEST_ASSERT(poly::poly_add_mod_simd_mode() ==
-                    poly::PolyAddModSimdMode::Auto,
+    TEST_ASSERT(poly::poly_add_mod_simd_mode() == poly::PolyAddModSimdMode::Auto,
                 "empty string should yield Auto");
     set_env_and_reload("2");
-    TEST_ASSERT(poly::poly_add_mod_simd_mode() ==
-                    poly::PolyAddModSimdMode::Auto,
+    TEST_ASSERT(poly::poly_add_mod_simd_mode() == poly::PolyAddModSimdMode::Auto,
                 "'2' should yield Auto (not Force*)");
     set_env_and_reload("true");
-    TEST_ASSERT(poly::poly_add_mod_simd_mode() ==
-                    poly::PolyAddModSimdMode::Auto,
+    TEST_ASSERT(poly::poly_add_mod_simd_mode() == poly::PolyAddModSimdMode::Auto,
                 "'true' should yield Auto (only '1'/'on' are ForceOn)");
     set_env_and_reload(" 1");
-    TEST_ASSERT(poly::poly_add_mod_simd_mode() ==
-                    poly::PolyAddModSimdMode::Auto,
+    TEST_ASSERT(poly::poly_add_mod_simd_mode() == poly::PolyAddModSimdMode::Auto,
                 "' 1' with leading space should yield Auto (strict token match)");
     set_env_and_reload(nullptr);
     TEST_PASS("env_garbage_yields_auto");
@@ -237,12 +221,10 @@ static void test_single_coefficient() {
     std::vector<std::uint32_t> out(1, 0xCAFEu);
     // 50 + 51 = 101 ≡ 0 (mod 101)
     poly::add_mod_p_batch(a, b, p, out);
-    TEST_ASSERT(out[0] == 0u,
-                "single coeff add (50+51 mod 101) = 0");
+    TEST_ASSERT(out[0] == 0u, "single coeff add (50+51 mod 101) = 0");
     // 50 - 51 = -1 ≡ 100 (mod 101)
     poly::sub_mod_p_batch(a, b, p, out);
-    TEST_ASSERT(out[0] == 100u,
-                "single coeff sub (50-51 mod 101) = 100");
+    TEST_ASSERT(out[0] == 100u, "single coeff sub (50-51 mod 101) = 100");
     compare_add(a, b, p, "single_coeff_add");
     compare_sub(a, b, p, "single_coeff_sub");
     TEST_PASS("single_coefficient");
@@ -250,7 +232,7 @@ static void test_single_coefficient() {
 
 static void test_aligned_32() {
     set_env_and_reload(nullptr);
-    const std::uint32_t p = 65537u;  // 2^16 + 1 (small Fermat prime)
+    const std::uint32_t p = 65537u; // 2^16 + 1 (small Fermat prime)
     std::vector<std::uint32_t> a = make_random_vec(32, p, 0xAA01ULL);
     std::vector<std::uint32_t> b = make_random_vec(32, p, 0xBB02ULL);
     compare_add(a, b, p, "aligned_32_add");
@@ -268,10 +250,9 @@ static void test_unaligned_33() {
     compare_add(a, b, p, "unaligned_33_add");
     compare_sub(a, b, p, "unaligned_33_sub");
     // Sweep small sizes near SIMD lane boundaries.
-    for (std::size_t n : {std::size_t{1}, std::size_t{2}, std::size_t{3},
-                           std::size_t{4}, std::size_t{5}, std::size_t{7},
-                           std::size_t{8}, std::size_t{9}, std::size_t{15},
-                           std::size_t{16}, std::size_t{17}}) {
+    for (std::size_t n : {std::size_t{1}, std::size_t{2}, std::size_t{3}, std::size_t{4},
+                          std::size_t{5}, std::size_t{7}, std::size_t{8}, std::size_t{9},
+                          std::size_t{15}, std::size_t{16}, std::size_t{17}}) {
         auto av = make_random_vec(n, p, 0xCC00ULL ^ n);
         auto bv = make_random_vec(n, p, 0xDD00ULL ^ n);
         compare_add(av, bv, p, "unaligned_sweep_add");
@@ -282,7 +263,7 @@ static void test_unaligned_33() {
 
 static void test_random_1000_small_prime() {
     set_env_and_reload(nullptr);
-    const std::uint32_t p = 101u;  // small prime
+    const std::uint32_t p = 101u; // small prime
     auto a = make_random_vec(1000, p, 0xAA05ULL);
     auto b = make_random_vec(1000, p, 0xBB06ULL);
     compare_add(a, b, p, "random_1000_p101_add");
@@ -292,7 +273,7 @@ static void test_random_1000_small_prime() {
 
 static void test_random_1000_medium_prime() {
     set_env_and_reload(nullptr);
-    const std::uint32_t p = 65537u;  // medium prime (2^16+1)
+    const std::uint32_t p = 65537u; // medium prime (2^16+1)
     auto a = make_random_vec(1000, p, 0xAA07ULL);
     auto b = make_random_vec(1000, p, 0xBB08ULL);
     compare_add(a, b, p, "random_1000_p65537_add");
@@ -331,13 +312,11 @@ static void test_p_above_2_to_31_fallback_path() {
     std::vector<std::uint32_t> out(50, 0);
     poly::add_mod_p_batch(a, b, p, out);
     for (std::size_t i = 0; i < out.size(); ++i) {
-        TEST_ASSERT(out[i] < p,
-                    "add output must satisfy out < p in fallback path");
+        TEST_ASSERT(out[i] < p, "add output must satisfy out < p in fallback path");
     }
     poly::sub_mod_p_batch(a, b, p, out);
     for (std::size_t i = 0; i < out.size(); ++i) {
-        TEST_ASSERT(out[i] < p,
-                    "sub output must satisfy out < p in fallback path");
+        TEST_ASSERT(out[i] < p, "sub output must satisfy out < p in fallback path");
     }
     TEST_PASS("p_above_2_to_31_fallback_path");
 }
@@ -356,8 +335,7 @@ static void test_sub_sweep_mixed_signs() {
     // 25-75=-50≡51, 99-0=99, 0-99=-99≡2, 50-50=0.
     std::vector<std::uint32_t> expected = {50, 51, 99, 2, 50, 51, 99, 2, 0};
     for (std::size_t i = 0; i < expected.size(); ++i) {
-        TEST_ASSERT(out[i] == expected[i],
-                    "sub_sweep_mixed_signs explicit expected mismatch");
+        TEST_ASSERT(out[i] == expected[i], "sub_sweep_mixed_signs explicit expected mismatch");
     }
     // And parity vs scalar across both paths.
     compare_sub(a, b, p, "sub_sweep_mixed_signs_parity");
@@ -374,16 +352,14 @@ static void test_algebraic_identities() {
     std::vector<std::uint32_t> out_add(64, 0xDEAD);
     poly::add_mod_p_batch(a, zero, p, out_add);
     for (std::size_t i = 0; i < a.size(); ++i) {
-        TEST_ASSERT(out_add[i] == a[i],
-                    "a + 0 != a (identity violated)");
+        TEST_ASSERT(out_add[i] == a[i], "a + 0 != a (identity violated)");
     }
 
     // Identity: a - a = 0 (mod p)
     std::vector<std::uint32_t> out_sub(64, 0xBEEF);
     poly::sub_mod_p_batch(a, a, p, out_sub);
     for (std::size_t i = 0; i < a.size(); ++i) {
-        TEST_ASSERT(out_sub[i] == 0u,
-                    "a - a != 0 (identity violated)");
+        TEST_ASSERT(out_sub[i] == 0u, "a - a != 0 (identity violated)");
     }
 
     // Identity: (a + b) - b = a (mod p)
@@ -393,8 +369,7 @@ static void test_algebraic_identities() {
     poly::add_mod_p_batch(a, b, p, tmp);
     poly::sub_mod_p_batch(tmp, b, p, roundtrip);
     for (std::size_t i = 0; i < a.size(); ++i) {
-        TEST_ASSERT(roundtrip[i] == a[i],
-                    "(a + b) - b != a (identity violated)");
+        TEST_ASSERT(roundtrip[i] == a[i], "(a + b) - b != a (identity violated)");
     }
 
     TEST_PASS("algebraic_identities");
@@ -404,22 +379,20 @@ static void test_boundary_p_minus_1() {
     set_env_and_reload(nullptr);
     const std::uint32_t p = 65537u;
     const std::uint32_t pm1 = p - 1u;
-    std::vector<std::uint32_t> a(16, pm1);  // all p-1
-    std::vector<std::uint32_t> b(16, pm1);  // all p-1
+    std::vector<std::uint32_t> a(16, pm1); // all p-1
+    std::vector<std::uint32_t> b(16, pm1); // all p-1
     std::vector<std::uint32_t> out(16, 0);
 
     // add: (p-1) + (p-1) = 2p - 2 ≡ p - 2 (mod p)
     poly::add_mod_p_batch(a, b, p, out);
     for (std::size_t i = 0; i < 16; ++i) {
-        TEST_ASSERT(out[i] == p - 2u,
-                    "(p-1) + (p-1) mod p != p-2 (boundary)");
+        TEST_ASSERT(out[i] == p - 2u, "(p-1) + (p-1) mod p != p-2 (boundary)");
     }
 
     // sub: (p-1) - (p-1) = 0
     poly::sub_mod_p_batch(a, b, p, out);
     for (std::size_t i = 0; i < 16; ++i) {
-        TEST_ASSERT(out[i] == 0u,
-                    "(p-1) - (p-1) mod p != 0 (boundary)");
+        TEST_ASSERT(out[i] == 0u, "(p-1) - (p-1) mod p != 0 (boundary)");
     }
 
     // Same test at the SIMD-window upper boundary p = 2^31 - 1.
@@ -428,8 +401,7 @@ static void test_boundary_p_minus_1() {
     std::vector<std::uint32_t> b2(16, pm - 1u);
     poly::add_mod_p_batch(a2, b2, pm, out);
     for (std::size_t i = 0; i < 16; ++i) {
-        TEST_ASSERT(out[i] == pm - 2u,
-                    "(p-1) + (p-1) mod (2^31-1) != p-2 (boundary, large)");
+        TEST_ASSERT(out[i] == pm - 2u, "(p-1) + (p-1) mod (2^31-1) != p-2 (boundary, large)");
     }
 
     TEST_PASS("boundary_p_minus_1");
@@ -446,8 +418,7 @@ static void test_force_off_vs_auto_parity() {
     std::vector<std::uint32_t> off_sub(256, 0);
     poly::add_mod_p_batch(a, b, p, off_add);
     poly::sub_mod_p_batch(a, b, p, off_sub);
-    TEST_ASSERT(!poly::poly_add_mod_simd_enabled(),
-                "ForceOff should disable SIMD");
+    TEST_ASSERT(!poly::poly_add_mod_simd_enabled(), "ForceOff should disable SIMD");
 
     // Auto path.
     set_env_and_reload(nullptr);
@@ -456,10 +427,8 @@ static void test_force_off_vs_auto_parity() {
     poly::add_mod_p_batch(a, b, p, auto_add);
     poly::sub_mod_p_batch(a, b, p, auto_sub);
 
-    TEST_ASSERT(vectors_equal(off_add, auto_add),
-                "ForceOff and Auto add must agree bit-for-bit");
-    TEST_ASSERT(vectors_equal(off_sub, auto_sub),
-                "ForceOff and Auto sub must agree bit-for-bit");
+    TEST_ASSERT(vectors_equal(off_add, auto_add), "ForceOff and Auto add must agree bit-for-bit");
+    TEST_ASSERT(vectors_equal(off_sub, auto_sub), "ForceOff and Auto sub must agree bit-for-bit");
 
     set_env_and_reload(nullptr);
     TEST_PASS("force_off_vs_auto_parity");
@@ -472,7 +441,7 @@ static void test_clamp_to_min_size() {
     set_env_and_reload(nullptr);
     const std::uint32_t p = 101u;
     std::vector<std::uint32_t> a = {10, 20, 30, 40, 50};
-    std::vector<std::uint32_t> b = {1, 2, 3};  // shorter
+    std::vector<std::uint32_t> b = {1, 2, 3}; // shorter
     std::vector<std::uint32_t> out(5, 0xCAFEu);
     poly::add_mod_p_batch(a, b, p, out);
     // First 3 entries computed; last 2 preserved.
@@ -507,7 +476,7 @@ static void test_clamp_to_min_size() {
 // ---------------------------------------------------------------------------
 
 static void test_perf_info_1M() {
-    const std::uint32_t p = 2147483647u;  // Mersenne, in SIMD window
+    const std::uint32_t p = 2147483647u; // Mersenne, in SIMD window
     const std::size_t N = 1'000'000;
     auto a = make_random_vec(N, p, 0xAA11ULL);
     auto b = make_random_vec(N, p, 0xBB12ULL);
@@ -526,15 +495,16 @@ static void test_perf_info_1M() {
     poly::add_mod_p_batch(a, b, p, ys_dispatch);
     auto t3 = std::chrono::steady_clock::now();
 
-    const double scalar_add_ms = static_cast<double>(
-        std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count()) /
+    const double scalar_add_ms =
+        static_cast<double>(
+            std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count()) /
         1000.0;
-    const double dispatch_add_ms = static_cast<double>(
-        std::chrono::duration_cast<std::chrono::microseconds>(t3 - t2).count()) /
+    const double dispatch_add_ms =
+        static_cast<double>(
+            std::chrono::duration_cast<std::chrono::microseconds>(t3 - t2).count()) /
         1000.0;
-    std::printf("  perf_info_1M_add: scalar=%.2fms dispatch=%.2fms speedup=%.2fx\n",
-                scalar_add_ms, dispatch_add_ms,
-                dispatch_add_ms > 0 ? scalar_add_ms / dispatch_add_ms : 0.0);
+    std::printf("  perf_info_1M_add: scalar=%.2fms dispatch=%.2fms speedup=%.2fx\n", scalar_add_ms,
+                dispatch_add_ms, dispatch_add_ms > 0 ? scalar_add_ms / dispatch_add_ms : 0.0);
     TEST_ASSERT(vectors_equal(ys_scalar, ys_dispatch),
                 "perf_info_add: scalar and dispatch must agree");
 
@@ -550,15 +520,16 @@ static void test_perf_info_1M() {
     poly::sub_mod_p_batch(a, b, p, ys_dispatch);
     auto u3 = std::chrono::steady_clock::now();
 
-    const double scalar_sub_ms = static_cast<double>(
-        std::chrono::duration_cast<std::chrono::microseconds>(u1 - u0).count()) /
+    const double scalar_sub_ms =
+        static_cast<double>(
+            std::chrono::duration_cast<std::chrono::microseconds>(u1 - u0).count()) /
         1000.0;
-    const double dispatch_sub_ms = static_cast<double>(
-        std::chrono::duration_cast<std::chrono::microseconds>(u3 - u2).count()) /
+    const double dispatch_sub_ms =
+        static_cast<double>(
+            std::chrono::duration_cast<std::chrono::microseconds>(u3 - u2).count()) /
         1000.0;
-    std::printf("  perf_info_1M_sub: scalar=%.2fms dispatch=%.2fms speedup=%.2fx\n",
-                scalar_sub_ms, dispatch_sub_ms,
-                dispatch_sub_ms > 0 ? scalar_sub_ms / dispatch_sub_ms : 0.0);
+    std::printf("  perf_info_1M_sub: scalar=%.2fms dispatch=%.2fms speedup=%.2fx\n", scalar_sub_ms,
+                dispatch_sub_ms, dispatch_sub_ms > 0 ? scalar_sub_ms / dispatch_sub_ms : 0.0);
     TEST_ASSERT(vectors_equal(ys_scalar, ys_dispatch),
                 "perf_info_sub: scalar and dispatch must agree");
 
@@ -569,18 +540,15 @@ static void test_reset_env_cache_hook() {
     // Ensure the reset hook re-resolves the ENV state on next access.
     ::unsetenv("GNFS_POLY_ADD_MOD_SIMD");
     poly::poly_add_mod_simd_reset_env_cache_for_testing();
-    TEST_ASSERT(poly::poly_add_mod_simd_mode() ==
-                    poly::PolyAddModSimdMode::Auto,
+    TEST_ASSERT(poly::poly_add_mod_simd_mode() == poly::PolyAddModSimdMode::Auto,
                 "after reset+unset, mode should be Auto");
     ::setenv("GNFS_POLY_ADD_MOD_SIMD", "0", 1);
     poly::poly_add_mod_simd_reset_env_cache_for_testing();
-    TEST_ASSERT(poly::poly_add_mod_simd_mode() ==
-                    poly::PolyAddModSimdMode::ForceOff,
+    TEST_ASSERT(poly::poly_add_mod_simd_mode() == poly::PolyAddModSimdMode::ForceOff,
                 "after reset+set=0, mode should be ForceOff");
     ::setenv("GNFS_POLY_ADD_MOD_SIMD", "1", 1);
     poly::poly_add_mod_simd_reset_env_cache_for_testing();
-    TEST_ASSERT(poly::poly_add_mod_simd_mode() ==
-                    poly::PolyAddModSimdMode::ForceOn,
+    TEST_ASSERT(poly::poly_add_mod_simd_mode() == poly::PolyAddModSimdMode::ForceOn,
                 "after reset+set=1, mode should be ForceOn");
     ::unsetenv("GNFS_POLY_ADD_MOD_SIMD");
     poly::poly_add_mod_simd_reset_env_cache_for_testing();
@@ -631,7 +599,6 @@ int main() {
     // Test infrastructure
     test_reset_env_cache_hook();
 
-    std::printf("\nResults: %d passed, %d failed\n",
-                tests_passed, tests_failed);
+    std::printf("\nResults: %d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed == 0 ? 0 : 1;
 }

@@ -46,15 +46,15 @@ namespace detail {
 /// Indexing: table_integer[k] = ρ(2 + k), k ∈ {0, ..., 8}.
 inline const double* dickman_table_integer() {
     static const double table[9] = {
-        3.068528194401e-01,  // ρ(2)
-        4.860838829061e-02,  // ρ(3)
-        4.910925648681e-03,  // ρ(4)
-        3.547247885221e-04,  // ρ(5)
-        1.964939005051e-05,  // ρ(6)
-        8.745961700586e-07,  // ρ(7)
-        3.232169325490e-08,  // ρ(8)
-        1.016247775265e-09,  // ρ(9)
-        2.770171395103e-11,  // ρ(10)
+        3.068528194401e-01, // ρ(2)
+        4.860838829061e-02, // ρ(3)
+        4.910925648681e-03, // ρ(4)
+        3.547247885221e-04, // ρ(5)
+        1.964939005051e-05, // ρ(6)
+        8.745961700586e-07, // ρ(7)
+        3.232169325490e-08, // ρ(8)
+        1.016247775265e-09, // ρ(9)
+        2.770171395103e-11, // ρ(10)
     };
     return table;
 }
@@ -65,15 +65,15 @@ inline const double* dickman_table_integer() {
 inline const double* dickman_log_table() {
     // Pre-computed log of each table_integer entry to avoid per-call log().
     static const double log_table[9] = {
-        -1.181584081421e+00,  // log ρ(2)
-        -3.024309366533e+00,  // log ρ(3)
-        -5.315111346263e+00,  // log ρ(4)
-        -7.945202132122e+00,  // log ρ(5)
-        -1.084319015935e+01,  // log ρ(6)
-        -1.395039300921e+01,  // log ρ(7)
-        -1.724518108538e+01,  // log ρ(8)
-        -2.070434311466e+01,  // log ρ(9)
-        -2.430583961547e+01,  // log ρ(10)
+        -1.181584081421e+00, // log ρ(2)
+        -3.024309366533e+00, // log ρ(3)
+        -5.315111346263e+00, // log ρ(4)
+        -7.945202132122e+00, // log ρ(5)
+        -1.084319015935e+01, // log ρ(6)
+        -1.395039300921e+01, // log ρ(7)
+        -1.724518108538e+01, // log ρ(8)
+        -2.070434311466e+01, // log ρ(9)
+        -2.430583961547e+01, // log ρ(10)
     };
     return log_table;
 }
@@ -99,8 +99,10 @@ inline const double* dickman_log_table() {
 ///     density, harmless: makes survival predictor more permissive)
 ///   * NaN / negative u: clamped to 1.0 (defensive default = no reject)
 [[nodiscard]] inline double dickman_rho(double u) {
-    if (!(u > 0.0)) return 1.0;     // catches NaN, negative, zero
-    if (u <= 1.0) return 1.0;
+    if (!(u > 0.0))
+        return 1.0; // catches NaN, negative, zero
+    if (u <= 1.0)
+        return 1.0;
     if (u <= 2.0) {
         // Exact closed form on [1, 2]: ρ(u) = 1 - ln(u).
         return 1.0 - std::log(u);
@@ -110,13 +112,14 @@ inline const double* dickman_log_table() {
         // u^{-u} = exp(-u * ln(u)). Guard against -inf.
         const double log_u = std::log(u);
         const double exponent = -u * log_u;
-        if (exponent < -700.0) return 0.0;  // underflow region
+        if (exponent < -700.0)
+            return 0.0; // underflow region
         return std::exp(exponent);
     }
     // u ∈ (2, 10): log-linear interpolation between adjacent integer
     // anchors. Indexing: idx = floor(u) - 2, frac = u - floor(u).
     // log ρ(u) ≈ (1 - frac) * log ρ(idx + 2) + frac * log ρ(idx + 3).
-    const int idx = static_cast<int>(u) - 2;  // 0 .. 7
+    const int idx = static_cast<int>(u) - 2; // 0 .. 7
     const double frac = u - static_cast<double>(static_cast<int>(u));
     const double* log_table = detail::dickman_log_table();
     const double log_v = (1.0 - frac) * log_table[idx] + frac * log_table[idx + 1];
@@ -143,22 +146,22 @@ inline const double* dickman_log_table() {
 ///   * cofactor_bits == 0: returns 1.0 (cofactor is 1, trivially smooth)
 ///   * cofactor_bits <= smoothness_bound_bits: returns 1.0 (trivially
 ///     within B, no rejection ever)
-[[nodiscard]] inline double estimate_survival(
-        uint64_t cofactor_bits,
-        uint64_t smoothness_bound_bits,
-        uint64_t lp_bound_bits) {
-    if (smoothness_bound_bits == 0) return 1.0;
-    if (cofactor_bits == 0) return 1.0;
-    if (cofactor_bits <= smoothness_bound_bits) return 1.0;
+[[nodiscard]] inline double
+estimate_survival(uint64_t cofactor_bits, uint64_t smoothness_bound_bits, uint64_t lp_bound_bits) {
+    if (smoothness_bound_bits == 0)
+        return 1.0;
+    if (cofactor_bits == 0)
+        return 1.0;
+    if (cofactor_bits <= smoothness_bound_bits)
+        return 1.0;
 
-    const double u_smooth = static_cast<double>(cofactor_bits) /
-                            static_cast<double>(smoothness_bound_bits);
+    const double u_smooth =
+        static_cast<double>(cofactor_bits) / static_cast<double>(smoothness_bound_bits);
     const double p_smooth = dickman_rho(u_smooth);
 
     double p_lp = 0.0;
     if (lp_bound_bits > 0 && cofactor_bits > lp_bound_bits) {
-        const double u_lp = static_cast<double>(cofactor_bits) /
-                            static_cast<double>(lp_bound_bits);
+        const double u_lp = static_cast<double>(cofactor_bits) / static_cast<double>(lp_bound_bits);
         p_lp = dickman_rho(u_lp);
     } else if (lp_bound_bits > 0) {
         // cofactor_bits <= lp_bound_bits → entirely within LP space
@@ -193,11 +196,14 @@ inline const double* dickman_log_table() {
 [[nodiscard]] inline double survival_threshold() {
     static const double threshold = []() {
         const char* env = std::getenv("GNFS_SURVIVAL_THRESHOLD");
-        if (env == nullptr || env[0] == '\0') return 0.0;
+        if (env == nullptr || env[0] == '\0')
+            return 0.0;
         char* end = nullptr;
         const double v = std::strtod(env, &end);
-        if (end == env) return 0.0;          // parse failure
-        if (!(v >= 0.0 && v <= 1.0)) return 0.0;  // out of range, NaN
+        if (end == env)
+            return 0.0; // parse failure
+        if (!(v >= 0.0 && v <= 1.0))
+            return 0.0; // out of range, NaN
         return v;
     }();
     return threshold;
@@ -213,13 +219,14 @@ inline const double* dickman_log_table() {
 /// All three conditions must hold; the threshold == 0 path always
 /// returns false, equivalent to filter being disabled. This is the
 /// guaranteed-correct path for "filter enabled but no rejection".
-[[nodiscard]] inline bool should_reject_cofactor(
-        uint64_t cofactor_bits,
-        uint64_t smoothness_bound_bits,
-        uint64_t lp_bound_bits) {
-    if (!survival_filter_enabled()) return false;
+[[nodiscard]] inline bool should_reject_cofactor(uint64_t cofactor_bits,
+                                                 uint64_t smoothness_bound_bits,
+                                                 uint64_t lp_bound_bits) {
+    if (!survival_filter_enabled())
+        return false;
     const double th = survival_threshold();
-    if (!(th > 0.0)) return false;     // threshold == 0 ⇒ never reject
+    if (!(th > 0.0))
+        return false; // threshold == 0 ⇒ never reject
     const double p = estimate_survival(cofactor_bits, smoothness_bound_bits, lp_bound_bits);
     return p < th;
 }

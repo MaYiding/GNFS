@@ -76,7 +76,8 @@ int main(int argc, char** argv) {
     // dependency on the access mode. Length = iters × pages so each iteration
     // visits every page exactly once (in seq order or shuffled).
     std::vector<uint32_t> order(pages);
-    for (std::size_t i = 0; i < pages; ++i) order[i] = static_cast<uint32_t>(i);
+    for (std::size_t i = 0; i < pages; ++i)
+        order[i] = static_cast<uint32_t>(i);
     if (mode == 1) {
         std::mt19937_64 rng(0xC0FFEEull ^ bytes);
         std::shuffle(order.begin(), order.end(), rng);
@@ -97,12 +98,11 @@ int main(int argc, char** argv) {
 
     const double wall_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
     const std::size_t total_touches = static_cast<std::size_t>(iters) * pages;
-    std::printf(
-        "tlb_calibration mode=%s bytes=%zu pages=%zu iters=%d touches=%zu "
-        "wall_ms=%.3f ns_per_touch=%.2f sink=%llu\n",
-        (mode == 0 ? "seq" : "rand"), bytes, pages, iters, total_touches,
-        wall_ms, wall_ms * 1e6 / static_cast<double>(total_touches),
-        static_cast<unsigned long long>(sink));
+    std::printf("tlb_calibration mode=%s bytes=%zu pages=%zu iters=%d touches=%zu "
+                "wall_ms=%.3f ns_per_touch=%.2f sink=%llu\n",
+                (mode == 0 ? "seq" : "rand"), bytes, pages, iters, total_touches, wall_ms,
+                wall_ms * 1e6 / static_cast<double>(total_touches),
+                static_cast<unsigned long long>(sink));
 
     std::free(raw);
     return 0;

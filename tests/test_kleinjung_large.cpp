@@ -1,9 +1,9 @@
 /// test_kleinjung_large.cpp - Kleinjung 多项式选择器大数测试
 
-#include "gnfs/polynomial/kleinjung_selector.hpp"
-#include "gnfs/polynomial/base_m.hpp"
-#include "gnfs/polynomial/murphy_evaluator.hpp"
 #include "gnfs/core/integer.hpp"
+#include "gnfs/polynomial/base_m.hpp"
+#include "gnfs/polynomial/kleinjung_selector.hpp"
+#include "gnfs/polynomial/murphy_evaluator.hpp"
 
 #include <chrono>
 #include <iomanip>
@@ -18,7 +18,8 @@ void print_polynomial(const IntPolynomial& f, const char* name) {
     bool first = true;
     for (int i = static_cast<int>(f.degree()); i >= 0; --i) {
         const size_t idx = static_cast<size_t>(i);
-        if (f[idx].is_zero() && i > 0) continue;
+        if (f[idx].is_zero() && i > 0)
+            continue;
 
         if (!first) {
             if (f[idx].is_negative()) {
@@ -82,7 +83,7 @@ void test_with_number(const char* name, const Integer& n, uint32_t degree) {
     if (basem_result.success) {
         print_polynomial(basem_result.f, "f");
         std::cout << "  m = " << basem_result.m.to_string() << std::endl;
-        std::cout << "  Skewness: " << 1.0 << std::endl;  // Base-m uses skewness = 1.0
+        std::cout << "  Skewness: " << 1.0 << std::endl; // Base-m uses skewness = 1.0
         std::cout << "  Time: " << basem_time << " seconds" << std::endl;
 
         // 验证
@@ -103,7 +104,8 @@ void test_with_number(const char* name, const Integer& n, uint32_t degree) {
         g_coeffs.push_back(Integer(1));
         IntPolynomial g(std::move(g_coeffs));
 
-        MurphyScore basem_score = evaluator.compute(basem_result.f, g, n, 1.0);  // Base-m uses skewness = 1.0
+        MurphyScore basem_score =
+            evaluator.compute(basem_result.f, g, n, 1.0); // Base-m uses skewness = 1.0
         std::cout << "  Murphy E-score: " << basem_score.e_score << std::endl;
         std::cout << "  Murphy log(E): " << basem_score.log_e_score << std::endl;
         std::cout << "  Alpha_f: " << basem_score.alpha_f << std::endl;
@@ -116,10 +118,10 @@ void test_with_number(const char* name, const Integer& n, uint32_t degree) {
 
     KleinjungParams params;
     params.degree = degree;
-    params.leading_coeff_bound = 5000;      // 领导系数上界
-    params.num_candidates = 500;            // 候选数量
-    params.search_radius = 200;             // 搜索半径
-    params.root_opt_iterations = 100;       // 牛顿法迭代
+    params.leading_coeff_bound = 5000; // 领导系数上界
+    params.num_candidates = 500;       // 候选数量
+    params.search_radius = 200;        // 搜索半径
+    params.root_opt_iterations = 100;  // 牛顿法迭代
     params.parallel = true;
     params.murphy_params.sample_points = 500;
     params.murphy_params.alpha_bound = 500;
@@ -128,18 +130,19 @@ void test_with_number(const char* name, const Integer& n, uint32_t degree) {
 
     // 设置进度回调
     size_t last_reported = 0;
-    selector.set_progress_callback([&](size_t current, size_t total, double best_score, const char* stage) {
-        // 每 10% 或完成时报告
-        if (total > 0) {
-            size_t percent = (current * 100) / total;
-            if (percent >= last_reported + 10 || current == total) {
-                std::cout << "  " << stage << ": " << current << "/" << total
-                          << " (" << percent << "%) best E = " << std::fixed << std::setprecision(6)
-                          << best_score << std::endl;
-                last_reported = percent;
+    selector.set_progress_callback(
+        [&](size_t current, size_t total, double best_score, const char* stage) {
+            // 每 10% 或完成时报告
+            if (total > 0) {
+                size_t percent = (current * 100) / total;
+                if (percent >= last_reported + 10 || current == total) {
+                    std::cout << "  " << stage << ": " << current << "/" << total << " (" << percent
+                              << "%) best E = " << std::fixed << std::setprecision(6) << best_score
+                              << std::endl;
+                    last_reported = percent;
+                }
             }
-        }
-    });
+        });
 
     auto kleinjung_start = std::chrono::high_resolution_clock::now();
     auto kleinjung_result = selector.select(n);
@@ -174,24 +177,24 @@ int main() {
 
     // 测试 1: 40 位数 (两个 20 位素数的乘积)
     {
-        Integer p1("12345678901234567891");   // 20 位素数
-        Integer p2("98765432109876543219");   // 20 位素数
+        Integer p1("12345678901234567891"); // 20 位素数
+        Integer p2("98765432109876543219"); // 20 位素数
         Integer n = p1 * p2;
         test_with_number("40-digit semiprime", n, 4);
     }
 
     // 测试 2: 50 位数
     {
-        Integer p1("123456789012345678901234567891");  // ~30 位
-        Integer p2("987654321098765432101");           // ~21 位
+        Integer p1("123456789012345678901234567891"); // ~30 位
+        Integer p2("987654321098765432101");          // ~21 位
         Integer n = p1 * p2;
         test_with_number("50-digit semiprime", n, 4);
     }
 
     // 测试 3: 60 位数
     {
-        Integer p1("1234567890123456789012345678901234567891");  // ~40 位
-        Integer p2("98765432109876543219");                      // ~20 位
+        Integer p1("1234567890123456789012345678901234567891"); // ~40 位
+        Integer p2("98765432109876543219");                     // ~20 位
         Integer n = p1 * p2;
         test_with_number("60-digit semiprime", n, 5);
     }
@@ -205,8 +208,8 @@ int main() {
 
     // 测试 5: 80 位数
     {
-        Integer p1("12345678901234567890123456789012345678901234567891");  // ~50 位
-        Integer p2("9876543210987654321098765432101");                     // ~31 位
+        Integer p1("12345678901234567890123456789012345678901234567891"); // ~50 位
+        Integer p2("9876543210987654321098765432101");                    // ~31 位
         Integer n = p1 * p2;
         test_with_number("80-digit semiprime", n, 5);
     }

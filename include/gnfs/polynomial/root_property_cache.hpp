@@ -76,8 +76,7 @@ struct RootCacheKeyHash {
 class RootPropertyCache {
 public:
     /// Construct a cache with capacity `cap`. cap=0 means disabled (no-op).
-    explicit RootPropertyCache(size_t cap)
-        : capacity_(cap) {
+    explicit RootPropertyCache(size_t cap) : capacity_(cap) {
         if (capacity_ > 0) {
             // Reserve about 25% over capacity to keep load factor low and
             // limit rehashing churn during the steady-state.
@@ -103,7 +102,8 @@ public:
 
     /// Current number of cached entries.
     [[nodiscard]] size_t size() const noexcept {
-        if (!enabled()) return 0;
+        if (!enabled())
+            return 0;
         std::lock_guard<std::mutex> lock(mutex_);
         return map_.size();
     }
@@ -123,7 +123,8 @@ public:
         size_t h = hit_count();
         size_t m = miss_count();
         size_t total = h + m;
-        if (total == 0) return 0.0;
+        if (total == 0)
+            return 0.0;
         return static_cast<double>(h) / static_cast<double>(total);
     }
 
@@ -197,9 +198,7 @@ public:
     ///
     /// Cached once per process via std::call_once.
     [[nodiscard]] static size_t env_capacity() noexcept {
-        std::call_once(env_init_flag_, [] {
-            env_capacity_ = parse_env_capacity();
-        });
+        std::call_once(env_init_flag_, [] { env_capacity_ = parse_env_capacity(); });
         return env_capacity_;
     }
 
@@ -209,7 +208,7 @@ public:
     [[nodiscard]] static uint64_t hash_coeffs_mod_p(const IntPolynomial& f, uint32_t p) noexcept {
         // FNV-1a 64-bit constants.
         constexpr uint64_t FNV_OFFSET = 14695981039346656037ULL;
-        constexpr uint64_t FNV_PRIME  = 1099511628211ULL;
+        constexpr uint64_t FNV_PRIME = 1099511628211ULL;
 
         uint64_t h = FNV_OFFSET;
         const uint32_t d = f.degree();
@@ -218,8 +217,8 @@ public:
         for (size_t i = 0; i <= d; ++i) {
             // Reuse mpz_fdiv_ui semantics for sign-aware mod.
             uint64_t c = (i < coeffs.size())
-                ? static_cast<uint64_t>(mpz_fdiv_ui(coeffs[i].get_mpz(), p))
-                : 0ULL;
+                             ? static_cast<uint64_t>(mpz_fdiv_ui(coeffs[i].get_mpz(), p))
+                             : 0ULL;
             // Mix in 8 bytes of the residue.
             for (int byte_idx = 0; byte_idx < 8; ++byte_idx) {
                 uint8_t b = static_cast<uint8_t>((c >> (byte_idx * 8)) & 0xFFULL);
@@ -249,7 +248,8 @@ private:
         // 1 << 26 = 67M entries = ~4 GiB; that is more than any realistic
         // Kleinjung sweep would ever benefit from).
         constexpr long long MAX_CAP = (1LL << 26);
-        if (v > MAX_CAP) v = MAX_CAP;
+        if (v > MAX_CAP)
+            v = MAX_CAP;
         return static_cast<size_t>(v);
     }
 

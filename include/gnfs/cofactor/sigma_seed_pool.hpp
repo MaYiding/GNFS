@@ -99,7 +99,7 @@ namespace detail {
 /// Cache for GNFS_ECM_SIGMA_POOL_SIZE parse result.
 struct SigmaSeedPoolEnvCache {
     std::once_flag once;
-    int value = 0;  // 0 = disabled (default)
+    int value = 0; // 0 = disabled (default)
 };
 
 inline SigmaSeedPoolEnvCache& sigma_seed_pool_env_cache() noexcept {
@@ -118,19 +118,20 @@ inline SigmaSeedPoolEnvCache& sigma_seed_pool_env_cache() noexcept {
 inline int parse_sigma_seed_pool_size_env() noexcept {
     const char* env = std::getenv("GNFS_ECM_SIGMA_POOL_SIZE");
     if (env == nullptr || env[0] == '\0') {
-        return 0;  // unset / empty → disabled
+        return 0; // unset / empty → disabled
     }
     int parsed = 0;
     try {
         parsed = std::stoi(env);
     } catch (...) {
-        return 0;  // out of int range or no leading digits → disabled
+        return 0; // out of int range or no leading digits → disabled
     }
     if (parsed <= 0) {
-        return 0;  // 0 / negative → disabled
+        return 0; // 0 / negative → disabled
     }
     constexpr int kMaxPoolSize = 1024;
-    if (parsed > kMaxPoolSize) parsed = kMaxPoolSize;
+    if (parsed > kMaxPoolSize)
+        parsed = kMaxPoolSize;
     return parsed;
 }
 
@@ -142,7 +143,7 @@ inline int parse_sigma_seed_pool_size_env() noexcept {
 /// is trivial.
 inline thread_local std::vector<uint64_t> tls_sigma_pool;
 
-}  // namespace detail
+} // namespace detail
 
 /// Read GNFS_ECM_SIGMA_POOL_SIZE and return the cached pool size.
 ///
@@ -155,9 +156,8 @@ inline thread_local std::vector<uint64_t> tls_sigma_pool;
 ///   * 1..1024 → pool capacity per thread
 [[nodiscard]] inline int sigma_seed_pool_size() noexcept {
     auto& cache = detail::sigma_seed_pool_env_cache();
-    std::call_once(cache.once, [&cache]() {
-        cache.value = detail::parse_sigma_seed_pool_size_env();
-    });
+    std::call_once(cache.once,
+                   [&cache]() { cache.value = detail::parse_sigma_seed_pool_size_env(); });
     // After call_once completes, cache.value is stable. The lambda is
     // synchronized via the once_flag, so subsequent reads are safe.
     return cache.value;
@@ -175,8 +175,7 @@ inline thread_local std::vector<uint64_t> tls_sigma_pool;
 /// value, so a subsequent call to `sigma_seed_pool_size()` returns the
 /// freshly parsed value without re-invoking the once_flag initializer.
 inline void sigma_seed_pool_reset_env_cache_for_testing() noexcept {
-    detail::sigma_seed_pool_env_cache().value =
-        detail::parse_sigma_seed_pool_size_env();
+    detail::sigma_seed_pool_env_cache().value = detail::parse_sigma_seed_pool_size_env();
 }
 
 /// Returns the current number of seeds held in the calling thread's pool.
@@ -210,11 +209,13 @@ inline void sigma_seed_pool_clear() noexcept {
 /// to call concurrently from multiple threads.
 inline void refill_sigma_seed_pool(const std::function<uint64_t()>& generator) {
     const int capacity = sigma_seed_pool_size();
-    if (capacity <= 0) return;  // pool disabled
+    if (capacity <= 0)
+        return; // pool disabled
 
     auto& pool = detail::tls_sigma_pool;
     const std::size_t cap_sz = static_cast<std::size_t>(capacity);
-    if (pool.size() >= cap_sz) return;  // already full
+    if (pool.size() >= cap_sz)
+        return; // already full
 
     pool.reserve(cap_sz);
     while (pool.size() < cap_sz) {
@@ -254,4 +255,4 @@ inline void refill_sigma_seed_pool(const std::function<uint64_t()>& generator) {
     return s;
 }
 
-}  // namespace gnfs::cofactor
+} // namespace gnfs::cofactor

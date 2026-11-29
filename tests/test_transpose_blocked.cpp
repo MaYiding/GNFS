@@ -36,18 +36,20 @@ namespace td = gnfs::linalg::detail;
 static int tests_passed = 0;
 static int tests_failed = 0;
 
-#define TEST_ASSERT(cond, msg) do { \
-    if (!(cond)) { \
-        std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, msg); \
-        tests_failed++; \
-        return; \
-    } \
-} while (0)
+#define TEST_ASSERT(cond, msg)                                                                     \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, msg);                             \
+            tests_failed++;                                                                        \
+            return;                                                                                \
+        }                                                                                          \
+    } while (0)
 
-#define TEST_PASS(name) do { \
-    std::printf("  PASS: %s\n", name); \
-    tests_passed++; \
-} while (0)
+#define TEST_PASS(name)                                                                            \
+    do {                                                                                           \
+        std::printf("  PASS: %s\n", name);                                                         \
+        tests_passed++;                                                                            \
+    } while (0)
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -56,12 +58,12 @@ static int tests_failed = 0;
 // Allocate a `rows x cols` bit-packed matrix and fill it from `rng`. The
 // padding bits past the last column in the last word per row are zeroed
 // so the naive and blocked paths see the same input contract.
-static std::vector<std::uint64_t> make_random_matrix(std::size_t rows,
-                                                    std::size_t cols,
-                                                    std::uint64_t seed) {
+static std::vector<std::uint64_t> make_random_matrix(std::size_t rows, std::size_t cols,
+                                                     std::uint64_t seed) {
     const std::size_t wpr = (cols + 63) / 64;
     std::vector<std::uint64_t> m(rows * wpr, 0);
-    if (rows == 0 || cols == 0) return m;
+    if (rows == 0 || cols == 0)
+        return m;
     std::mt19937_64 rng(seed);
     for (std::size_t i = 0; i < rows; ++i) {
         for (std::size_t w = 0; w < wpr; ++w) {
@@ -81,24 +83,24 @@ static std::vector<std::uint64_t> make_random_matrix(std::size_t rows,
 // word index, or SIZE_MAX if equal. Both vectors must have the same length.
 static std::size_t first_mismatch(const std::vector<std::uint64_t>& a,
                                   const std::vector<std::uint64_t>& b) {
-    if (a.size() != b.size()) return 0;
+    if (a.size() != b.size())
+        return 0;
     for (std::size_t i = 0; i < a.size(); ++i) {
-        if (a[i] != b[i]) return i;
+        if (a[i] != b[i])
+            return i;
     }
     return SIZE_MAX;
 }
 
 // Asserts that the blocked impl matches the naive impl bit-for-bit for the
 // given input matrix `src` of shape (rows, cols).
-static bool blocked_matches_naive(const std::vector<std::uint64_t>& src,
-                                  std::size_t rows, std::size_t cols,
-                                  const char* label) {
+static bool blocked_matches_naive(const std::vector<std::uint64_t>& src, std::size_t rows,
+                                  std::size_t cols, const char* label) {
     const std::size_t dst_wpr = (rows + 63) / 64;
     std::vector<std::uint64_t> dst_naive(cols * dst_wpr, 0);
     std::vector<std::uint64_t> dst_blocked(cols * dst_wpr, 0);
     td::transpose_naive_gf2(src.data(), dst_naive.data(), rows, cols);
-    td::transpose_detail::transpose_blocked_gf2_impl(
-        src.data(), dst_blocked.data(), rows, cols);
+    td::transpose_detail::transpose_blocked_gf2_impl(src.data(), dst_blocked.data(), rows, cols);
     const std::size_t mismatch = first_mismatch(dst_naive, dst_blocked);
     if (mismatch != SIZE_MAX) {
         std::fprintf(stderr,
@@ -125,8 +127,7 @@ static void test_empty_dimensions() {
         std::vector<std::uint64_t> src;
         std::vector<std::uint64_t> dst;
         td::transpose_naive_gf2(src.data(), dst.data(), 0, 0);
-        td::transpose_detail::transpose_blocked_gf2_impl(
-            src.data(), dst.data(), 0, 0);
+        td::transpose_detail::transpose_blocked_gf2_impl(src.data(), dst.data(), 0, 0);
         td::transpose_blocked_gf2(src.data(), dst.data(), 0, 0);
     }
     // 0xN: src is empty, dst would be N rows of 0 words (zero-sized)
@@ -134,8 +135,7 @@ static void test_empty_dimensions() {
         std::vector<std::uint64_t> src;
         std::vector<std::uint64_t> dst;
         td::transpose_naive_gf2(src.data(), dst.data(), 0, 32);
-        td::transpose_detail::transpose_blocked_gf2_impl(
-            src.data(), dst.data(), 0, 32);
+        td::transpose_detail::transpose_blocked_gf2_impl(src.data(), dst.data(), 0, 32);
         td::transpose_blocked_gf2(src.data(), dst.data(), 0, 32);
     }
     // Nx0: src is N rows of 0 words; dst is empty
@@ -143,8 +143,7 @@ static void test_empty_dimensions() {
         std::vector<std::uint64_t> src;
         std::vector<std::uint64_t> dst;
         td::transpose_naive_gf2(src.data(), dst.data(), 32, 0);
-        td::transpose_detail::transpose_blocked_gf2_impl(
-            src.data(), dst.data(), 32, 0);
+        td::transpose_detail::transpose_blocked_gf2_impl(src.data(), dst.data(), 32, 0);
         td::transpose_blocked_gf2(src.data(), dst.data(), 32, 0);
     }
     TEST_PASS("empty matrix shapes (no crash, no writes)");
@@ -160,8 +159,7 @@ static void test_one_by_one() {
         std::vector<std::uint64_t> dst_n(1, 0);
         std::vector<std::uint64_t> dst_b(1, 0);
         td::transpose_naive_gf2(src.data(), dst_n.data(), 1, 1);
-        td::transpose_detail::transpose_blocked_gf2_impl(
-            src.data(), dst_b.data(), 1, 1);
+        td::transpose_detail::transpose_blocked_gf2_impl(src.data(), dst_b.data(), 1, 1);
         TEST_ASSERT(dst_n[0] == 1ULL, "naive 1x1 bit set");
         TEST_ASSERT(dst_b[0] == 1ULL, "blocked 1x1 bit set");
         TEST_ASSERT(dst_n == dst_b, "1x1 parity");
@@ -172,8 +170,7 @@ static void test_one_by_one() {
         std::vector<std::uint64_t> dst_n(1, 0);
         std::vector<std::uint64_t> dst_b(1, 0);
         td::transpose_naive_gf2(src.data(), dst_n.data(), 1, 1);
-        td::transpose_detail::transpose_blocked_gf2_impl(
-            src.data(), dst_b.data(), 1, 1);
+        td::transpose_detail::transpose_blocked_gf2_impl(src.data(), dst_b.data(), 1, 1);
         TEST_ASSERT(dst_n[0] == 0ULL, "naive 1x1 bit clear");
         TEST_ASSERT(dst_b[0] == 0ULL, "blocked 1x1 bit clear");
     }
@@ -189,15 +186,15 @@ static void test_7x3_edge_tile() {
     for (std::size_t i = 0; i < 7; ++i) {
         std::uint64_t row = 0;
         for (std::size_t j = 0; j < 3; ++j) {
-            if (((i * 3 + j) % 2) == 0) row |= (1ULL << j);
+            if (((i * 3 + j) % 2) == 0)
+                row |= (1ULL << j);
         }
         src[i] = row;
     }
     std::vector<std::uint64_t> dst_n(3, 0);
     std::vector<std::uint64_t> dst_b(3, 0);
     td::transpose_naive_gf2(src.data(), dst_n.data(), 7, 3);
-    td::transpose_detail::transpose_blocked_gf2_impl(
-        src.data(), dst_b.data(), 7, 3);
+    td::transpose_detail::transpose_blocked_gf2_impl(src.data(), dst_b.data(), 7, 3);
     TEST_ASSERT(dst_n == dst_b, "7x3 parity");
     // Spot-check the values: transpose should put M[i][j] at dst[j][i].
     for (std::size_t i = 0; i < 7; ++i) {
@@ -216,8 +213,7 @@ static void test_7x3_edge_tile() {
 static void test_63x127_edge_blocks() {
     std::printf("[4] 63x127 edge blocks\n");
     auto src = make_random_matrix(63, 127, 0xa1b2c3d4ULL);
-    TEST_ASSERT(blocked_matches_naive(src, 63, 127, "63x127"),
-                "63x127 mismatch");
+    TEST_ASSERT(blocked_matches_naive(src, 63, 127, "63x127"), "63x127 mismatch");
     TEST_PASS("63x127 edge blocks");
 }
 
@@ -226,8 +222,7 @@ static void test_63x127_edge_blocks() {
 static void test_64x64_exact_tile() {
     std::printf("[5] 64x64 single tile\n");
     auto src = make_random_matrix(64, 64, 0xdeadbeefULL);
-    TEST_ASSERT(blocked_matches_naive(src, 64, 64, "64x64"),
-                "64x64 mismatch");
+    TEST_ASSERT(blocked_matches_naive(src, 64, 64, "64x64"), "64x64 mismatch");
     TEST_PASS("64x64 single tile");
 }
 
@@ -237,8 +232,7 @@ static void test_64x64_exact_tile() {
 static void test_128x64_two_row_tiles() {
     std::printf("[6] 128x64 two row tiles\n");
     auto src = make_random_matrix(128, 64, 0xfacefeedULL);
-    TEST_ASSERT(blocked_matches_naive(src, 128, 64, "128x64"),
-                "128x64 mismatch");
+    TEST_ASSERT(blocked_matches_naive(src, 128, 64, "128x64"), "128x64 mismatch");
     TEST_PASS("128x64 two row tiles");
 }
 
@@ -247,8 +241,7 @@ static void test_128x64_two_row_tiles() {
 static void test_1000x1000_random() {
     std::printf("[7] 1000x1000 random matrix\n");
     auto src = make_random_matrix(1000, 1000, 0x12345678ULL);
-    TEST_ASSERT(blocked_matches_naive(src, 1000, 1000, "1000x1000"),
-                "1000x1000 mismatch");
+    TEST_ASSERT(blocked_matches_naive(src, 1000, 1000, "1000x1000"), "1000x1000 mismatch");
     TEST_PASS("1000x1000 random matrix");
 }
 
@@ -257,8 +250,7 @@ static void test_1000x1000_random() {
 static void test_500x800_random() {
     std::printf("[8] 500x800 random matrix\n");
     auto src = make_random_matrix(500, 800, 0x9e3779b9ULL);
-    TEST_ASSERT(blocked_matches_naive(src, 500, 800, "500x800"),
-                "500x800 mismatch");
+    TEST_ASSERT(blocked_matches_naive(src, 500, 800, "500x800"), "500x800 mismatch");
     TEST_PASS("500x800 random matrix");
 }
 
@@ -273,16 +265,13 @@ static void test_double_transpose_roundtrip() {
 
     const std::size_t mid_wpr = (rows + 63) / 64;
     std::vector<std::uint64_t> mid(cols * mid_wpr, 0);
-    td::transpose_detail::transpose_blocked_gf2_impl(
-        src.data(), mid.data(), rows, cols);
+    td::transpose_detail::transpose_blocked_gf2_impl(src.data(), mid.data(), rows, cols);
 
     const std::size_t round_wpr = (cols + 63) / 64;
     std::vector<std::uint64_t> round(rows * round_wpr, 0);
-    td::transpose_detail::transpose_blocked_gf2_impl(
-        mid.data(), round.data(), cols, rows);
+    td::transpose_detail::transpose_blocked_gf2_impl(mid.data(), round.data(), cols, rows);
 
-    TEST_ASSERT(round == src,
-                "double-transpose differs from original");
+    TEST_ASSERT(round == src, "double-transpose differs from original");
     TEST_PASS("double-transpose round-trip");
 }
 
@@ -303,24 +292,26 @@ static void test_env_parsing() {
         td::reload_matrix_transpose_blocked_for_testing();
         const GateMode got = td::matrix_transpose_blocked_mode();
         if (got != expected) {
-            std::fprintf(stderr,
-                         "  env=%s expected=%d got=%d at %s\n",
-                         val ? val : "(unset)",
-                         static_cast<int>(expected),
-                         static_cast<int>(got),
-                         label);
+            std::fprintf(stderr, "  env=%s expected=%d got=%d at %s\n", val ? val : "(unset)",
+                         static_cast<int>(expected), static_cast<int>(got), label);
             tests_failed++;
             return false;
         }
         return true;
     };
 
-    if (!set_and_check(nullptr, GateMode::Auto, "unset")) return;
-    if (!set_and_check("auto", GateMode::Auto, "auto")) return;
-    if (!set_and_check("0", GateMode::ForceOff, "0")) return;
-    if (!set_and_check("1", GateMode::ForceOn, "1")) return;
-    if (!set_and_check("garbage", GateMode::Auto, "garbage")) return;
-    if (!set_and_check("", GateMode::Auto, "empty string")) return;
+    if (!set_and_check(nullptr, GateMode::Auto, "unset"))
+        return;
+    if (!set_and_check("auto", GateMode::Auto, "auto"))
+        return;
+    if (!set_and_check("0", GateMode::ForceOff, "0"))
+        return;
+    if (!set_and_check("1", GateMode::ForceOn, "1"))
+        return;
+    if (!set_and_check("garbage", GateMode::Auto, "garbage"))
+        return;
+    if (!set_and_check("", GateMode::Auto, "empty string"))
+        return;
 
     // Leave the env unset for any subsequent tests.
     ::unsetenv("GNFS_MATRIX_TRANSPOSE_BLOCKED");
@@ -365,8 +356,7 @@ static void test_threshold_routing() {
     // Force-on overrides the threshold.
     ::setenv("GNFS_MATRIX_TRANSPOSE_BLOCKED", "1", /*overwrite=*/1);
     td::reload_matrix_transpose_blocked_for_testing();
-    TEST_ASSERT(td::matrix_transpose_blocked_enabled(8, 8),
-                "force-on must enable even at 8x8");
+    TEST_ASSERT(td::matrix_transpose_blocked_enabled(8, 8), "force-on must enable even at 8x8");
 
     // Force-off overrides the threshold.
     ::setenv("GNFS_MATRIX_TRANSPOSE_BLOCKED", "0", /*overwrite=*/1);
@@ -392,14 +382,13 @@ static void test_dispatcher_parity() {
     ::setenv("GNFS_MATRIX_TRANSPOSE_BLOCKED", "1", /*overwrite=*/1);
     td::reload_matrix_transpose_blocked_for_testing();
 
-    struct Case { std::size_t r, c; std::uint64_t seed; };
+    struct Case {
+        std::size_t r, c;
+        std::uint64_t seed;
+    };
     const Case cases[] = {
-        {1, 1, 0x100},
-        {7, 3, 0x101},
-        {63, 127, 0x102},
-        {64, 64, 0x103},
-        {128, 64, 0x104},
-        {200, 300, 0x105},
+        {1, 1, 0x100},   {7, 3, 0x101},    {63, 127, 0x102},
+        {64, 64, 0x103}, {128, 64, 0x104}, {200, 300, 0x105},
     };
     for (const auto& tc : cases) {
         auto src = make_random_matrix(tc.r, tc.c, tc.seed);
@@ -409,8 +398,7 @@ static void test_dispatcher_parity() {
         td::transpose_blocked_gf2(src.data(), dst_dispatch.data(), tc.r, tc.c);
         td::transpose_naive_gf2(src.data(), dst_naive.data(), tc.r, tc.c);
         if (dst_dispatch != dst_naive) {
-            std::fprintf(stderr,
-                         "  dispatcher mismatch at %zux%zu\n", tc.r, tc.c);
+            std::fprintf(stderr, "  dispatcher mismatch at %zux%zu\n", tc.r, tc.c);
             tests_failed++;
             ::unsetenv("GNFS_MATRIX_TRANSPOSE_BLOCKED");
             td::reload_matrix_transpose_blocked_for_testing();
@@ -433,9 +421,7 @@ static void test_sparse_pattern() {
     const std::size_t wpr = (cols + 63) / 64;
     std::vector<std::uint64_t> src(rows * wpr, 0);
     // Sprinkle a handful of bits across non-trivial tile boundaries.
-    auto set = [&](std::size_t i, std::size_t j) {
-        src[i * wpr + (j >> 6)] |= (1ULL << (j & 63));
-    };
+    auto set = [&](std::size_t i, std::size_t j) { src[i * wpr + (j >> 6)] |= (1ULL << (j & 63)); };
     set(0, 0);
     set(63, 63);
     set(64, 64);

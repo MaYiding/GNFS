@@ -6,7 +6,8 @@
 #include <process.h>
 
 inline int setenv(const char* name, const char* value, int overwrite) {
-    if (name == nullptr || name[0] == '\0') return -1;
+    if (name == nullptr || name[0] == '\0')
+        return -1;
     if (!overwrite) {
         char* existing = nullptr;
         size_t len = 0;
@@ -19,7 +20,8 @@ inline int setenv(const char* name, const char* value, int overwrite) {
 }
 
 inline int unsetenv(const char* name) {
-    if (name == nullptr || name[0] == '\0') return -1;
+    if (name == nullptr || name[0] == '\0')
+        return -1;
     return _putenv_s(name, "");
 }
 

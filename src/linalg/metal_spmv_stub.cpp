@@ -7,26 +7,23 @@
 
 namespace gnfs::linalg::metal {
 
-bool is_available() noexcept { return false; }
-
-bool env_opt_in() noexcept { return false; }
-
-bool spmv_forward(std::size_t /*num_rows*/,
-                  std::size_t /*num_cols*/,
-                  const std::uint32_t* /*row_offsets*/,
-                  const std::uint32_t* /*col_indices*/,
-                  std::size_t /*nnz*/,
-                  const std::uint64_t* /*x*/,
-                  std::uint64_t* /*y*/) noexcept {
+bool is_available() noexcept {
     return false;
 }
 
-bool spmv_transpose(std::size_t /*num_rows*/,
-                    std::size_t /*num_cols*/,
-                    const std::uint32_t* /*row_offsets*/,
-                    const std::uint32_t* /*col_indices*/,
-                    std::size_t /*nnz*/,
-                    const std::uint64_t* /*x*/,
+bool env_opt_in() noexcept {
+    return false;
+}
+
+bool spmv_forward(std::size_t /*num_rows*/, std::size_t /*num_cols*/,
+                  const std::uint32_t* /*row_offsets*/, const std::uint32_t* /*col_indices*/,
+                  std::size_t /*nnz*/, const std::uint64_t* /*x*/, std::uint64_t* /*y*/) noexcept {
+    return false;
+}
+
+bool spmv_transpose(std::size_t /*num_rows*/, std::size_t /*num_cols*/,
+                    const std::uint32_t* /*row_offsets*/, const std::uint32_t* /*col_indices*/,
+                    std::size_t /*nnz*/, const std::uint64_t* /*x*/,
                     std::uint64_t* /*y*/) noexcept {
     return false;
 }

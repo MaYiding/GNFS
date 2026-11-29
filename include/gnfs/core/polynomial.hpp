@@ -3,8 +3,8 @@
 #include "gnfs/core/integer.hpp"
 #include "gnfs/core/polynomial_context.hpp"
 #include "gnfs/polynomial/int_polynomial.hpp"
-#include <vector>
 #include <cstddef>
+#include <vector>
 
 namespace gnfs::core {
 

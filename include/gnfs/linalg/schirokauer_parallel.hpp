@@ -23,8 +23,8 @@
 // and parallel paths.  The output container (vector<vector<uint32_t>>) is
 // always indexed by input position, so per-row order matches input order.
 
-#include "schirokauer.hpp"
 #include "../util/thread_pool.hpp"
+#include "schirokauer.hpp"
 
 #include <atomic>
 #include <cstddef>
@@ -58,21 +58,23 @@ inline SchirokauerThreadsCache& schirokauer_threads_cache() noexcept {
 inline std::size_t parse_schirokauer_threads_env() noexcept {
     const char* env = std::getenv("GNFS_SCHIROKAUER_THREADS");
     if (env == nullptr || env[0] == '\0') {
-        return 1;  // default sequential
+        return 1; // default sequential
     }
     int parsed = std::atoi(env);
     if (parsed <= 0) {
-        return 1;  // invalid / non-positive / non-numeric → sequential
+        return 1; // invalid / non-positive / non-numeric → sequential
     }
     unsigned int hw = std::thread::hardware_concurrency();
-    if (hw == 0) hw = 4;
+    if (hw == 0)
+        hw = 4;
     std::size_t cap = static_cast<std::size_t>(hw) * 2;
     std::size_t v = static_cast<std::size_t>(parsed);
-    if (v > cap) v = cap;
+    if (v > cap)
+        v = cap;
     return v;
 }
 
-}  // namespace detail
+} // namespace detail
 
 /// Read the GNFS_SCHIROKAUER_THREADS env into a cached thread count.
 ///
@@ -82,9 +84,8 @@ inline std::size_t parse_schirokauer_threads_env() noexcept {
 /// high values clamp to the upper cap.
 [[nodiscard]] inline std::size_t schirokauer_threads() noexcept {
     auto& cache = detail::schirokauer_threads_cache();
-    std::call_once(cache.once, [&cache]() {
-        cache.value = detail::parse_schirokauer_threads_env();
-    });
+    std::call_once(cache.once,
+                   [&cache]() { cache.value = detail::parse_schirokauer_threads_env(); });
     return cache.value;
 }
 
@@ -124,23 +125,21 @@ inline void schirokauer_threads_reset_env_cache_for_testing() noexcept {
 /// own index, so per-position results match the sequential path exactly.
 template <typename ABPair>
 [[nodiscard]] inline std::vector<std::vector<uint32_t>>
-compute_schirokauer_flat_batch(
-        const SchirokaurMap& map,
-        const std::vector<ABPair>& ab_pairs) {
+compute_schirokauer_flat_batch(const SchirokaurMap& map, const std::vector<ABPair>& ab_pairs) {
 
     std::vector<std::vector<uint32_t>> out;
     const std::size_t n = ab_pairs.size();
     out.resize(n);
-    if (n == 0) return out;
+    if (n == 0)
+        return out;
 
     const std::size_t threads = schirokauer_threads();
 
     // Sequential path: zero overhead, preserves original behavior bit-for-bit.
     if (threads <= 1 || n == 1) {
         for (std::size_t i = 0; i < n; ++i) {
-            out[i] = map.compute_flat(
-                static_cast<int64_t>(ab_pairs[i].first),
-                static_cast<uint64_t>(ab_pairs[i].second));
+            out[i] = map.compute_flat(static_cast<int64_t>(ab_pairs[i].first),
+                                      static_cast<uint64_t>(ab_pairs[i].second));
         }
         return out;
     }
@@ -155,12 +154,11 @@ compute_schirokauer_flat_batch(
     // const and prime_info_ is immutable post-ctor, no synchronization is
     // required for the reads.  out[i] writes are disjoint per index.
     pool.parallel_for_index(0, n, [&](std::size_t i) {
-        out[i] = map.compute_flat(
-            static_cast<int64_t>(ab_pairs[i].first),
-            static_cast<uint64_t>(ab_pairs[i].second));
+        out[i] = map.compute_flat(static_cast<int64_t>(ab_pairs[i].first),
+                                  static_cast<uint64_t>(ab_pairs[i].second));
     });
 
     return out;
 }
 
-}  // namespace gnfs::linalg
+} // namespace gnfs::linalg

@@ -36,18 +36,20 @@
 static int tests_passed = 0;
 static int tests_failed = 0;
 
-#define TEST_ASSERT(cond, msg) do { \
-    if (!(cond)) { \
-        std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, msg); \
-        tests_failed++; \
-        return; \
-    } \
-} while (0)
+#define TEST_ASSERT(cond, msg)                                                                     \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, msg);                             \
+            tests_failed++;                                                                        \
+            return;                                                                                \
+        }                                                                                          \
+    } while (0)
 
-#define TEST_PASS(name) do { \
-    std::printf("  PASS: %s\n", name); \
-    tests_passed++; \
-} while (0)
+#define TEST_PASS(name)                                                                            \
+    do {                                                                                           \
+        std::printf("  PASS: %s\n", name);                                                         \
+        tests_passed++;                                                                            \
+    } while (0)
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -65,11 +67,12 @@ static void set_env_and_reload(const char* value) {
     detail::and_words_simd_reset_env_cache_for_testing();
 }
 
-static bool words_equal(const std::vector<std::uint64_t>& a,
-                        const std::vector<std::uint64_t>& b) {
-    if (a.size() != b.size()) return false;
+static bool words_equal(const std::vector<std::uint64_t>& a, const std::vector<std::uint64_t>& b) {
+    if (a.size() != b.size())
+        return false;
     for (std::size_t i = 0; i < a.size(); ++i) {
-        if (a[i] != b[i]) return false;
+        if (a[i] != b[i])
+            return false;
     }
     return true;
 }
@@ -78,8 +81,7 @@ static bool words_equal(const std::vector<std::uint64_t>& a,
 // (a, b) input. Uses fresh output buffers per path; the buffers are
 // pre-filled with a sentinel value so we can detect any unwanted tail
 // write past the clamp window.
-static void compare_and(const std::vector<std::uint64_t>& a,
-                        const std::vector<std::uint64_t>& b,
+static void compare_and(const std::vector<std::uint64_t>& a, const std::vector<std::uint64_t>& b,
                         const char* label) {
     const std::size_t n = (a.size() < b.size()) ? a.size() : b.size();
     std::vector<std::uint64_t> scalar_out(n, 0xCCCCCCCC'CCCCCCCCULL);
@@ -90,11 +92,9 @@ static void compare_and(const std::vector<std::uint64_t>& a,
         std::fprintf(stderr, "  and mismatch [%s] n=%zu\n", label, n);
         for (std::size_t i = 0; i < n; ++i) {
             if (scalar_out[i] != dispatch_out[i]) {
-                std::fprintf(stderr,
-                    "    index %zu: a=%016llx b=%016llx scalar=%016llx dispatch=%016llx\n",
-                    i,
-                    static_cast<unsigned long long>(a[i]),
-                    static_cast<unsigned long long>(b[i]),
+                std::fprintf(
+                    stderr, "    index %zu: a=%016llx b=%016llx scalar=%016llx dispatch=%016llx\n",
+                    i, static_cast<unsigned long long>(a[i]), static_cast<unsigned long long>(b[i]),
                     static_cast<unsigned long long>(scalar_out[i]),
                     static_cast<unsigned long long>(dispatch_out[i]));
                 break;
@@ -115,14 +115,11 @@ static void test_env_unset_auto() {
     std::printf("[1] env unset -> Auto + supported -> enabled\n");
     set_env_and_reload(nullptr);
     detail::AndWordsSimdMode mode = detail::and_words_simd_mode();
-    TEST_ASSERT(mode == detail::AndWordsSimdMode::Auto,
-                "unset env should resolve to Auto");
+    TEST_ASSERT(mode == detail::AndWordsSimdMode::Auto, "unset env should resolve to Auto");
     const bool enabled = detail::and_words_simd_enabled();
     const bool supported = detail::and_words_simd_supported();
-    std::printf("    supported=%d enabled=%d\n",
-                supported ? 1 : 0, enabled ? 1 : 0);
-    TEST_ASSERT(enabled == supported,
-                "Auto mode must enable iff compile-time SIMD supported");
+    std::printf("    supported=%d enabled=%d\n", supported ? 1 : 0, enabled ? 1 : 0);
+    TEST_ASSERT(enabled == supported, "Auto mode must enable iff compile-time SIMD supported");
     TEST_PASS("env unset -> Auto + supported -> enabled");
 }
 
@@ -131,10 +128,8 @@ static void test_env_force_off() {
     std::printf("[2] env=0 -> ForceOff\n");
     set_env_and_reload("0");
     detail::AndWordsSimdMode mode = detail::and_words_simd_mode();
-    TEST_ASSERT(mode == detail::AndWordsSimdMode::ForceOff,
-                "env '0' should resolve to ForceOff");
-    TEST_ASSERT(!detail::and_words_simd_enabled(),
-                "ForceOff must disable the SIMD path");
+    TEST_ASSERT(mode == detail::AndWordsSimdMode::ForceOff, "env '0' should resolve to ForceOff");
+    TEST_ASSERT(!detail::and_words_simd_enabled(), "ForceOff must disable the SIMD path");
     TEST_PASS("env=0 -> ForceOff");
 }
 
@@ -144,8 +139,7 @@ static void test_env_force_on() {
     std::printf("[3] env=1 -> ForceOn\n");
     set_env_and_reload("1");
     detail::AndWordsSimdMode mode = detail::and_words_simd_mode();
-    TEST_ASSERT(mode == detail::AndWordsSimdMode::ForceOn,
-                "env '1' should resolve to ForceOn");
+    TEST_ASSERT(mode == detail::AndWordsSimdMode::ForceOn, "env '1' should resolve to ForceOn");
     const bool enabled = detail::and_words_simd_enabled();
     const bool supported = detail::and_words_simd_supported();
     TEST_ASSERT(enabled == supported,
@@ -160,9 +154,8 @@ static void test_env_garbage_fallback() {
         set_env_and_reload(value);
         detail::AndWordsSimdMode mode = detail::and_words_simd_mode();
         if (mode != detail::AndWordsSimdMode::Auto) {
-            std::fprintf(stderr,
-                "  unexpected mode for env='%s': mode=%d\n",
-                value, static_cast<int>(mode));
+            std::fprintf(stderr, "  unexpected mode for env='%s': mode=%d\n", value,
+                         static_cast<int>(mode));
             tests_failed++;
             return;
         }
@@ -180,8 +173,7 @@ static void test_empty_input() {
     std::vector<std::uint64_t> out;
     // All empty -> no-op, no crash.
     detail::batch_and_words(a, b, out);
-    TEST_ASSERT(out.empty(),
-                "batch_and_words on empty inputs must leave out empty");
+    TEST_ASSERT(out.empty(), "batch_and_words on empty inputs must leave out empty");
     // a empty, b non-empty, out preallocated -> out preserved.
     std::vector<std::uint64_t> b_only = {0xABCDULL, 0x1234ULL};
     std::vector<std::uint64_t> out_pre = {0xDEADULL, 0xBEEFULL};
@@ -195,8 +187,7 @@ static void test_empty_input() {
                 "batch_and_words with empty b must preserve out unchanged");
     // Also exercise scalar reference on empty input.
     detail::batch_and_words_scalar(a, b, out);
-    TEST_ASSERT(out.empty(),
-                "scalar reference on empty inputs must leave out empty");
+    TEST_ASSERT(out.empty(), "scalar reference on empty inputs must leave out empty");
     TEST_PASS("empty input");
 }
 
@@ -207,7 +198,7 @@ static void test_single_word_patterns() {
     struct Case {
         std::uint64_t a;
         std::uint64_t b;
-        std::uint64_t expected;  // a & b
+        std::uint64_t expected; // a & b
     };
     Case cases[] = {
         // 0 AND 0 = 0
@@ -233,12 +224,10 @@ static void test_single_word_patterns() {
         std::vector<std::uint64_t> out(1, 0xCCCC'CCCC'CCCC'CCCCULL);
         detail::batch_and_words(a, b, out);
         if (out[0] != c.expected) {
-            std::fprintf(stderr,
-                "  a=%016llx b=%016llx expected=%016llx got=%016llx\n",
-                static_cast<unsigned long long>(c.a),
-                static_cast<unsigned long long>(c.b),
-                static_cast<unsigned long long>(c.expected),
-                static_cast<unsigned long long>(out[0]));
+            std::fprintf(stderr, "  a=%016llx b=%016llx expected=%016llx got=%016llx\n",
+                         static_cast<unsigned long long>(c.a), static_cast<unsigned long long>(c.b),
+                         static_cast<unsigned long long>(c.expected),
+                         static_cast<unsigned long long>(out[0]));
             tests_failed++;
             return;
         }
@@ -253,8 +242,10 @@ static void test_aligned_batch_32() {
     std::vector<std::uint64_t> a(32);
     std::vector<std::uint64_t> b(32);
     std::mt19937_64 rng(0x1234ULL);
-    for (auto& w : a) w = rng();
-    for (auto& w : b) w = rng();
+    for (auto& w : a)
+        w = rng();
+    for (auto& w : b)
+        w = rng();
     compare_and(a, b, "aligned batch 32 (random)");
 }
 
@@ -266,8 +257,10 @@ static void test_unaligned_batch_33() {
     std::vector<std::uint64_t> a(33);
     std::vector<std::uint64_t> b(33);
     std::mt19937_64 rng(0xabcdULL);
-    for (auto& w : a) w = rng();
-    for (auto& w : b) w = rng();
+    for (auto& w : a)
+        w = rng();
+    for (auto& w : b)
+        w = rng();
     compare_and(a, b, "unaligned batch 33 (random)");
 }
 
@@ -279,8 +272,10 @@ static void test_large_random_1000() {
     std::vector<std::uint64_t> a(1000);
     std::vector<std::uint64_t> b(1000);
     std::mt19937_64 rng(0xcafeULL);
-    for (auto& w : a) w = rng();
-    for (auto& w : b) w = rng();
+    for (auto& w : a)
+        w = rng();
+    for (auto& w : b)
+        w = rng();
     compare_and(a, b, "large random batch 1000");
 }
 
@@ -290,8 +285,10 @@ static void test_force_off_vs_auto_parity() {
     std::vector<std::uint64_t> a(1000);
     std::vector<std::uint64_t> b(1000);
     std::mt19937_64 rng(0xbeefULL);
-    for (auto& w : a) w = rng();
-    for (auto& w : b) w = rng();
+    for (auto& w : a)
+        w = rng();
+    for (auto& w : b)
+        w = rng();
 
     // Auto path.
     set_env_and_reload(nullptr);
@@ -320,18 +317,17 @@ static void test_and_with_self_yields_input() {
     set_env_and_reload(nullptr);
     std::vector<std::uint64_t> a(128);
     std::mt19937_64 rng(0x3141ULL);
-    for (auto& w : a) w = rng();
-    std::vector<std::uint64_t> b = a;  // same content
+    for (auto& w : a)
+        w = rng();
+    std::vector<std::uint64_t> b = a; // same content
     std::vector<std::uint64_t> expected = a;
     std::vector<std::uint64_t> out(128, 0xCCCC'CCCC'CCCC'CCCCULL);
     detail::batch_and_words(a, b, out);
     for (std::size_t i = 0; i < out.size(); ++i) {
         if (out[i] != expected[i]) {
-            std::fprintf(stderr,
-                "  index %zu: expected %016llx, got %016llx\n",
-                i,
-                static_cast<unsigned long long>(expected[i]),
-                static_cast<unsigned long long>(out[i]));
+            std::fprintf(stderr, "  index %zu: expected %016llx, got %016llx\n", i,
+                         static_cast<unsigned long long>(expected[i]),
+                         static_cast<unsigned long long>(out[i]));
             tests_failed++;
             return;
         }
@@ -346,16 +342,15 @@ static void test_and_with_self_yields_input() {
 static void test_undersized_out_clamping() {
     std::printf("[12] undersized out span clamping\n");
     set_env_and_reload(nullptr);
-    std::vector<std::uint64_t> a = {0xFFULL, 0xAAULL, 0x55ULL, 0x11ULL};  // size 4
-    std::vector<std::uint64_t> b = {0x0FULL, 0x05ULL, 0x33ULL, 0x44ULL};  // size 4
+    std::vector<std::uint64_t> a = {0xFFULL, 0xAAULL, 0x55ULL, 0x11ULL}; // size 4
+    std::vector<std::uint64_t> b = {0x0FULL, 0x05ULL, 0x33ULL, 0x44ULL}; // size 4
     // out is shorter (size 2) and starts with a sentinel we expect to
     // see preserved past the clamp window after we re-extend it.
     std::vector<std::uint64_t> out = {0xDEADULL, 0xBEEFULL};
     detail::batch_and_words(a, b, out);
     // out[0] = 0xFF & 0x0F = 0x0F
     // out[1] = 0xAA & 0x05 = 0x00
-    TEST_ASSERT(out.size() == 2,
-                "out size must not change");
+    TEST_ASSERT(out.size() == 2, "out size must not change");
     TEST_ASSERT(out[0] == 0x0FULL && out[1] == 0x00ULL,
                 "out shorter than inputs must clamp to first out.size() words");
     TEST_PASS("undersized out span clamping");
@@ -367,25 +362,21 @@ static void test_undersized_out_clamping() {
 static void test_a_shorter_than_b_tail_preserved() {
     std::printf("[13] a shorter than b: tail of out preserved\n");
     set_env_and_reload(nullptr);
-    std::vector<std::uint64_t> a = {0xFFULL, 0xAAULL};                      // size 2
-    std::vector<std::uint64_t> b = {0x0FULL, 0x05ULL, 0x33ULL, 0x44ULL};    // size 4
+    std::vector<std::uint64_t> a = {0xFFULL, 0xAAULL};                   // size 2
+    std::vector<std::uint64_t> b = {0x0FULL, 0x05ULL, 0x33ULL, 0x44ULL}; // size 4
     // out preallocated to size 4 with sentinel to detect any unwanted
     // writes past the clamp window.
-    std::vector<std::uint64_t> out = {0xCCCC'CCCC'CCCC'CCCCULL,
-                                      0xCCCC'CCCC'CCCC'CCCCULL,
-                                      0xDEAD'DEAD'DEAD'DEADULL,
-                                      0xBEEF'BEEF'BEEF'BEEFULL};
+    std::vector<std::uint64_t> out = {0xCCCC'CCCC'CCCC'CCCCULL, 0xCCCC'CCCC'CCCC'CCCCULL,
+                                      0xDEAD'DEAD'DEAD'DEADULL, 0xBEEF'BEEF'BEEF'BEEFULL};
     detail::batch_and_words(a, b, out);
     // out[0] = 0xFF & 0x0F = 0x0F
     // out[1] = 0xAA & 0x05 = 0x00
     // out[2] preserved = 0xDEAD'DEAD'DEAD'DEAD
     // out[3] preserved = 0xBEEF'BEEF'BEEF'BEEF
-    TEST_ASSERT(out.size() == 4,
-                "out size must not change");
+    TEST_ASSERT(out.size() == 4, "out size must not change");
     TEST_ASSERT(out[0] == 0x0FULL && out[1] == 0x00ULL,
                 "first min(a,b) words of out must be a & b");
-    TEST_ASSERT(out[2] == 0xDEAD'DEAD'DEAD'DEADULL &&
-                out[3] == 0xBEEF'BEEF'BEEF'BEEFULL,
+    TEST_ASSERT(out[2] == 0xDEAD'DEAD'DEAD'DEADULL && out[3] == 0xBEEF'BEEF'BEEF'BEEFULL,
                 "tail of out beyond min(a.size(), b.size()) must be preserved unchanged");
     TEST_PASS("a shorter than b: tail of out preserved");
 }
@@ -398,8 +389,10 @@ static void test_perf_info_1m() {
     std::vector<std::uint64_t> a(kN);
     std::vector<std::uint64_t> b(kN);
     std::mt19937_64 rng(0xdeadULL);
-    for (auto& w : a) w = rng();
-    for (auto& w : b) w = rng();
+    for (auto& w : a)
+        w = rng();
+    for (auto& w : b)
+        w = rng();
 
     // Time the scalar reference path.
     set_env_and_reload("0");
@@ -407,8 +400,7 @@ static void test_perf_info_1m() {
     auto start_scalar = std::chrono::steady_clock::now();
     detail::batch_and_words(a, b, scalar_out);
     auto end_scalar = std::chrono::steady_clock::now();
-    double scalar_us = std::chrono::duration<double, std::micro>(
-        end_scalar - start_scalar).count();
+    double scalar_us = std::chrono::duration<double, std::micro>(end_scalar - start_scalar).count();
 
     // Time the SIMD (or scalar fallback if no SIMD) path.
     set_env_and_reload(nullptr);
@@ -416,8 +408,7 @@ static void test_perf_info_1m() {
     auto start_simd = std::chrono::steady_clock::now();
     detail::batch_and_words(a, b, simd_out);
     auto end_simd = std::chrono::steady_clock::now();
-    double simd_us = std::chrono::duration<double, std::micro>(
-        end_simd - start_simd).count();
+    double simd_us = std::chrono::duration<double, std::micro>(end_simd - start_simd).count();
 
     std::printf("    scalar=%.1f us simd=%.1f us\n", scalar_us, simd_us);
     TEST_ASSERT(words_equal(scalar_out, simd_out),

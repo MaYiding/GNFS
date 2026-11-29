@@ -1,7 +1,7 @@
 #pragma once
 
-#include "gnfs/linalg/sparse_matrix.hpp"
 #include "gnfs/linalg/mmap_csr_matrix.hpp"
+#include "gnfs/linalg/sparse_matrix.hpp"
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -33,20 +33,18 @@ namespace gnfs::linalg {
 ///   `row_end(i)  -> const uint32_t*`
 ///   `row_nnz(i)  -> size_t`
 template <typename M>
-concept MatrixView = requires (const M& m, std::size_t i) {
-    { m.num_rows() }    -> std::convertible_to<std::size_t>;
-    { m.num_cols() }    -> std::convertible_to<std::size_t>;
-    { m.nnz() }         -> std::convertible_to<std::size_t>;
-    { m.row_begin(i) }  -> std::convertible_to<const std::uint32_t*>;
-    { m.row_end(i) }    -> std::convertible_to<const std::uint32_t*>;
-    { m.row_nnz(i) }    -> std::convertible_to<std::size_t>;
+concept MatrixView = requires(const M& m, std::size_t i) {
+    { m.num_rows() } -> std::convertible_to<std::size_t>;
+    { m.num_cols() } -> std::convertible_to<std::size_t>;
+    { m.nnz() } -> std::convertible_to<std::size_t>;
+    { m.row_begin(i) } -> std::convertible_to<const std::uint32_t*>;
+    { m.row_end(i) } -> std::convertible_to<const std::uint32_t*>;
+    { m.row_nnz(i) } -> std::convertible_to<std::size_t>;
 };
 
 // Compile-time check that both existing matrix types satisfy the contract.
 // Any divergence between the two will surface at build time, not runtime.
-static_assert(MatrixView<CSRMatrix>,
-              "CSRMatrix must satisfy MatrixView concept");
-static_assert(MatrixView<MmapCSRMatrix>,
-              "MmapCSRMatrix must satisfy MatrixView concept");
+static_assert(MatrixView<CSRMatrix>, "CSRMatrix must satisfy MatrixView concept");
+static_assert(MatrixView<MmapCSRMatrix>, "MmapCSRMatrix must satisfy MatrixView concept");
 
 } // namespace gnfs::linalg

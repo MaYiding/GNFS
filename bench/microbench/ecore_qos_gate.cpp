@@ -24,10 +24,10 @@
 #include <string>
 #include <vector>
 
-using gnfs::linalg::SparseMatrix;
 using gnfs::linalg::CSRMatrix;
-using gnfs::util::ThreadPool;
+using gnfs::linalg::SparseMatrix;
 using gnfs::util::QoSClass;
+using gnfs::util::ThreadPool;
 
 namespace {
 
@@ -37,7 +37,7 @@ void spmv_forward_64(const CSRMatrix& M, const uint64_t* x_data, uint64_t* y_dat
                      ThreadPool& pool) {
     pool.parallel_for_index(0, M.num_rows(), [&](size_t i) {
         uint64_t acc = 0;
-        const uint32_t* p_end  = M.row_end(i);
+        const uint32_t* p_end = M.row_end(i);
         const uint32_t* p_pref = (p_end - M.row_begin(i) > SPMV_PREFETCH_AHEAD)
                                      ? p_end - SPMV_PREFETCH_AHEAD
                                      : M.row_begin(i);
@@ -70,21 +70,26 @@ SparseMatrix build_test_matrix(size_t base, size_t cols, size_t extra, uint32_t 
 
 const char* qos_name(QoSClass q) {
     switch (q) {
-        case QoSClass::UserInitiated: return "USER";
-        case QoSClass::Utility:       return "UTIL";
-        case QoSClass::Background:    return "BG  ";
-        case QoSClass::Unspecified:   return "DEF ";
+    case QoSClass::UserInitiated:
+        return "USER";
+    case QoSClass::Utility:
+        return "UTIL";
+    case QoSClass::Background:
+        return "BG  ";
+    case QoSClass::Unspecified:
+        return "DEF ";
     }
     return "?";
 }
 
-double run_trial(const char* label, const CSRMatrix& M, size_t n,
-                 int reps, uint32_t threads, QoSClass qos) {
+double run_trial(const char* label, const CSRMatrix& M, size_t n, int reps, uint32_t threads,
+                 QoSClass qos) {
     ThreadPool pool(threads, qos);
 
     std::vector<uint64_t> x(n, 0), y(M.num_rows(), 0);
     std::mt19937_64 rng(0xC0DE);
-    for (auto& v : x) v = rng();
+    for (auto& v : x)
+        v = rng();
 
     // Warmup (3 reps) — let scheduler settle worker placement.
     for (int r = 0; r < 3; ++r)
@@ -104,10 +109,9 @@ double run_trial(const char* label, const CSRMatrix& M, size_t n,
     std::sort(times.begin(), times.end());
     double med = times[1];
 
-    std::cout << "  [" << label << "] threads=" << threads
-              << " qos=" << qos_name(qos)
-              << " forward=" << med << " ms/rep"
-              << " (min=" << times[0] << ", max=" << times[2] << ")\n";
+    std::cout << "  [" << label << "] threads=" << threads << " qos=" << qos_name(qos)
+              << " forward=" << med << " ms/rep" << " (min=" << times[0] << ", max=" << times[2]
+              << ")\n";
     return med;
 }
 
@@ -122,20 +126,22 @@ int main(int argc, char** argv) {
     int reps = 30;
     uint32_t seed = 0xCAFE;
 
-    if (argc > 1) m_base = std::stoul(argv[1]);
-    if (argc > 2) n = std::stoul(argv[2]);
-    if (argc > 3) reps = std::atoi(argv[3]);
-    if (argc > 4) seed = static_cast<uint32_t>(std::stoul(argv[4]));
+    if (argc > 1)
+        m_base = std::stoul(argv[1]);
+    if (argc > 2)
+        n = std::stoul(argv[2]);
+    if (argc > 3)
+        reps = std::atoi(argv[3]);
+    if (argc > 4)
+        seed = static_cast<uint32_t>(std::stoul(argv[4]));
     size_t extra = (m_base + n) * 3;
 
     std::cout << "P3-1 E-core QoS gate microbench\n";
-    std::cout << "Matrix: " << (m_base + extra) << " × " << n
-              << " (base=" << m_base << " extra=" << extra
-              << " reps=" << reps << ")\n";
+    std::cout << "Matrix: " << (m_base + extra) << " × " << n << " (base=" << m_base
+              << " extra=" << extra << " reps=" << reps << ")\n";
     SparseMatrix Msp = build_test_matrix(m_base, n, extra, seed);
     CSRMatrix M(Msp);
-    std::cout << "  nnz=" << M.nnz() << "  nnz/row="
-              << (double)M.nnz() / M.num_rows() << "\n\n";
+    std::cout << "  nnz=" << M.nnz() << "  nnz/row=" << (double)M.nnz() / M.num_rows() << "\n\n";
 
     std::cout << "Trial 1/4: 4 worker  + UserInitiated (4 P-core 强制 baseline)\n";
     double t1 = run_trial("4-USER ", M, n, reps, 4, QoSClass::UserInitiated);

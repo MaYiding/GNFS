@@ -33,10 +33,12 @@ namespace gnfs::cofactor::wheel {
 /// Strip all factors of 2 from v; record exponent (capped at 255).
 [[nodiscard]] inline uint64_t strip_2(uint64_t v, uint8_t& exp) noexcept {
     exp = 0;
-    if (v == 0) return v;
+    if (v == 0)
+        return v;
     // ctz returns the count of trailing zero bits — exactly the 2-adic valuation.
     unsigned cnt = static_cast<unsigned>(gnfs::util::ctz64(v));
-    if (cnt > 255u) cnt = 255u;
+    if (cnt > 255u)
+        cnt = 255u;
     v >>= cnt;
     exp = static_cast<uint8_t>(cnt);
     // If we had to clamp at 255, the original loop also stops at 255 with the
@@ -70,7 +72,8 @@ namespace gnfs::cofactor::wheel {
 /// Strip all factors of 2 from a 128-bit value.
 [[nodiscard]] inline __uint128_t strip_2(__uint128_t v, uint8_t& exp) noexcept {
     exp = 0;
-    if (v == 0) return v;
+    if (v == 0)
+        return v;
     // Process low limb first; if it is all zero, dive into the high limb.
     uint64_t lo = static_cast<uint64_t>(v);
     unsigned cnt = 0;
@@ -81,7 +84,8 @@ namespace gnfs::cofactor::wheel {
         // hi cannot be zero because v != 0 and lo == 0
         cnt = 64u + static_cast<unsigned>(gnfs::util::ctz64(hi));
     }
-    if (cnt > 255u) cnt = 255u;
+    if (cnt > 255u)
+        cnt = 255u;
     v >>= cnt;
     exp = static_cast<uint8_t>(cnt);
     return v;

@@ -42,18 +42,20 @@
 static int tests_passed = 0;
 static int tests_failed = 0;
 
-#define TEST_ASSERT(cond, msg) do { \
-    if (!(cond)) { \
-        std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, msg); \
-        tests_failed++; \
-        return; \
-    } \
-} while (0)
+#define TEST_ASSERT(cond, msg)                                                                     \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, msg);                             \
+            tests_failed++;                                                                        \
+            return;                                                                                \
+        }                                                                                          \
+    } while (0)
 
-#define TEST_PASS(name) do { \
-    std::printf("  PASS: %s\n", name); \
-    tests_passed++; \
-} while (0)
+#define TEST_PASS(name)                                                                            \
+    do {                                                                                           \
+        std::printf("  PASS: %s\n", name);                                                         \
+        tests_passed++;                                                                            \
+    } while (0)
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -73,34 +75,31 @@ static void set_env_and_reload(const char* value) {
 
 static bool row_weights_equal(const std::vector<std::uint64_t>& a,
                               const std::vector<std::uint64_t>& b) {
-    if (a.size() != b.size()) return false;
+    if (a.size() != b.size())
+        return false;
     for (std::size_t i = 0; i < a.size(); ++i) {
-        if (a[i] != b[i]) return false;
+        if (a[i] != b[i])
+            return false;
     }
     return true;
 }
 
 // Compare scalar reference against the dispatched helper on the same
 // matrix.
-static void compare_matrix(const std::vector<std::uint64_t>& matrix,
-                           std::size_t row_words,
-                           std::size_t row_count,
-                           const char* label) {
+static void compare_matrix(const std::vector<std::uint64_t>& matrix, std::size_t row_words,
+                           std::size_t row_count, const char* label) {
     std::vector<std::uint64_t> scalar_out(row_count, 0xDEADBEEF);
     std::vector<std::uint64_t> dispatch_out(row_count, 0xDEADBEEF);
     detail::per_row_popcount_words_scalar(matrix, row_words, scalar_out);
     detail::per_row_popcount_words(matrix, row_words, dispatch_out);
     if (!row_weights_equal(scalar_out, dispatch_out)) {
-        std::fprintf(stderr,
-            "  per-row mismatch [%s] row_count=%zu row_words=%zu\n",
-            label, row_count, row_words);
+        std::fprintf(stderr, "  per-row mismatch [%s] row_count=%zu row_words=%zu\n", label,
+                     row_count, row_words);
         for (std::size_t r = 0; r < row_count; ++r) {
             if (scalar_out[r] != dispatch_out[r]) {
-                std::fprintf(stderr,
-                    "    row %zu: scalar=%llu dispatch=%llu\n",
-                    r,
-                    static_cast<unsigned long long>(scalar_out[r]),
-                    static_cast<unsigned long long>(dispatch_out[r]));
+                std::fprintf(stderr, "    row %zu: scalar=%llu dispatch=%llu\n", r,
+                             static_cast<unsigned long long>(scalar_out[r]),
+                             static_cast<unsigned long long>(dispatch_out[r]));
                 break;
             }
         }
@@ -119,14 +118,11 @@ static void test_env_unset_auto() {
     std::printf("[1] env unset -> Auto + supported -> enabled\n");
     set_env_and_reload(nullptr);
     detail::RowPopcountSimdMode mode = detail::row_popcount_simd_mode();
-    TEST_ASSERT(mode == detail::RowPopcountSimdMode::Auto,
-                "unset env should resolve to Auto");
+    TEST_ASSERT(mode == detail::RowPopcountSimdMode::Auto, "unset env should resolve to Auto");
     const bool enabled = detail::row_popcount_simd_enabled();
     const bool supported = detail::row_popcount_simd_supported();
-    std::printf("    supported=%d enabled=%d\n",
-                supported ? 1 : 0, enabled ? 1 : 0);
-    TEST_ASSERT(enabled == supported,
-                "Auto mode must enable iff compile-time SIMD supported");
+    std::printf("    supported=%d enabled=%d\n", supported ? 1 : 0, enabled ? 1 : 0);
+    TEST_ASSERT(enabled == supported, "Auto mode must enable iff compile-time SIMD supported");
     TEST_PASS("env unset -> Auto + supported -> enabled");
 }
 
@@ -149,16 +145,13 @@ static void test_env_force_off() {
         set_env_and_reload(value);
         detail::RowPopcountSimdMode mode = detail::row_popcount_simd_mode();
         if (mode != detail::RowPopcountSimdMode::ForceOff) {
-            std::fprintf(stderr,
-                "  unexpected mode for env='%s': mode=%d\n",
-                value, static_cast<int>(mode));
+            std::fprintf(stderr, "  unexpected mode for env='%s': mode=%d\n", value,
+                         static_cast<int>(mode));
             tests_failed++;
             return;
         }
         if (detail::row_popcount_simd_enabled()) {
-            std::fprintf(stderr,
-                "  ForceOff must disable the SIMD path (value='%s')\n",
-                value);
+            std::fprintf(stderr, "  ForceOff must disable the SIMD path (value='%s')\n", value);
             tests_failed++;
             return;
         }
@@ -179,18 +172,16 @@ static void test_env_force_on_and_garbage() {
         set_env_and_reload(value);
         detail::RowPopcountSimdMode mode = detail::row_popcount_simd_mode();
         if (mode != detail::RowPopcountSimdMode::ForceOn) {
-            std::fprintf(stderr,
-                "  unexpected mode for env='%s': mode=%d\n",
-                value, static_cast<int>(mode));
+            std::fprintf(stderr, "  unexpected mode for env='%s': mode=%d\n", value,
+                         static_cast<int>(mode));
             tests_failed++;
             return;
         }
         const bool enabled = detail::row_popcount_simd_enabled();
         const bool supported = detail::row_popcount_simd_supported();
         if (enabled != supported) {
-            std::fprintf(stderr,
-                "  ForceOn (value='%s') gate must equal compile-time supported\n",
-                value);
+            std::fprintf(stderr, "  ForceOn (value='%s') gate must equal compile-time supported\n",
+                         value);
             tests_failed++;
             return;
         }
@@ -200,9 +191,8 @@ static void test_env_force_on_and_garbage() {
         set_env_and_reload(value);
         detail::RowPopcountSimdMode mode = detail::row_popcount_simd_mode();
         if (mode != detail::RowPopcountSimdMode::Auto) {
-            std::fprintf(stderr,
-                "  unexpected mode for env='%s': mode=%d (expected Auto)\n",
-                value, static_cast<int>(mode));
+            std::fprintf(stderr, "  unexpected mode for env='%s': mode=%d (expected Auto)\n", value,
+                         static_cast<int>(mode));
             tests_failed++;
             return;
         }
@@ -219,16 +209,14 @@ static void test_empty_matrix() {
     std::vector<std::uint64_t> out_row_weights;
     // Empty matrix + non-zero row_words: zero rows.
     detail::per_row_popcount_words(matrix, 4, out_row_weights);
-    TEST_ASSERT(out_row_weights.empty(),
-                "empty matrix with row_words=4 must leave out empty");
+    TEST_ASSERT(out_row_weights.empty(), "empty matrix with row_words=4 must leave out empty");
     // Non-empty matrix + zero row_words: silent no-op.
     matrix.assign(8, 0xFFULL);
     out_row_weights.assign(3, 0xBADBADBADULL);
     detail::per_row_popcount_words(matrix, 0, out_row_weights);
     // out_row_weights unchanged (sentinel survives).
     for (std::size_t i = 0; i < out_row_weights.size(); ++i) {
-        TEST_ASSERT(out_row_weights[i] == 0xBADBADBADULL,
-                    "row_words=0 must not touch outputs");
+        TEST_ASSERT(out_row_weights[i] == 0xBADBADBADULL, "row_words=0 must not touch outputs");
     }
     // Scalar reference: same contract.
     detail::per_row_popcount_words_scalar(matrix, 0, out_row_weights);
@@ -249,13 +237,11 @@ static void test_row_words_zero() {
     std::vector<std::uint64_t> out(10, 0xCAFEULL);
     detail::per_row_popcount_words(matrix, 0, out);
     for (std::size_t i = 0; i < out.size(); ++i) {
-        TEST_ASSERT(out[i] == 0xCAFEULL,
-                    "row_words=0 dispatcher must not touch outputs");
+        TEST_ASSERT(out[i] == 0xCAFEULL, "row_words=0 dispatcher must not touch outputs");
     }
     detail::per_row_popcount_words_scalar(matrix, 0, out);
     for (std::size_t i = 0; i < out.size(); ++i) {
-        TEST_ASSERT(out[i] == 0xCAFEULL,
-                    "row_words=0 scalar must not touch outputs");
+        TEST_ASSERT(out[i] == 0xCAFEULL, "row_words=0 scalar must not touch outputs");
     }
     TEST_PASS("row_words=0");
 }
@@ -266,28 +252,23 @@ static void test_single_row_single_word() {
     set_env_and_reload(nullptr);
     struct Case {
         std::uint64_t value;
-        std::uint64_t expected;  // popcount(value)
+        std::uint64_t expected; // popcount(value)
     };
     Case cases[] = {
-        {0x0000'0000'0000'0000ULL, 0},
-        {0xFFFF'FFFF'FFFF'FFFFULL, 64},
-        {0x5555'5555'5555'5555ULL, 32},
-        {0xAAAA'AAAA'AAAA'AAAAULL, 32},
-        {0x0F0F'0F0F'0F0F'0F0FULL, 32},
-        {0x0000'0000'0000'0001ULL, 1},
-        {0x8000'0000'0000'0000ULL, 1},
-        {0x8000'0000'0000'0001ULL, 2},
+        {0x0000'0000'0000'0000ULL, 0},  {0xFFFF'FFFF'FFFF'FFFFULL, 64},
+        {0x5555'5555'5555'5555ULL, 32}, {0xAAAA'AAAA'AAAA'AAAAULL, 32},
+        {0x0F0F'0F0F'0F0F'0F0FULL, 32}, {0x0000'0000'0000'0001ULL, 1},
+        {0x8000'0000'0000'0000ULL, 1},  {0x8000'0000'0000'0001ULL, 2},
     };
     for (const auto& c : cases) {
         std::vector<std::uint64_t> matrix{c.value};
         std::vector<std::uint64_t> out(1, 0xDEADBEEF);
         detail::per_row_popcount_words(matrix, 1, out);
         if (out[0] != c.expected) {
-            std::fprintf(stderr,
-                "  value=%016llx expected=%llu got=%llu\n",
-                static_cast<unsigned long long>(c.value),
-                static_cast<unsigned long long>(c.expected),
-                static_cast<unsigned long long>(out[0]));
+            std::fprintf(stderr, "  value=%016llx expected=%llu got=%llu\n",
+                         static_cast<unsigned long long>(c.value),
+                         static_cast<unsigned long long>(c.expected),
+                         static_cast<unsigned long long>(out[0]));
             tests_failed++;
             return;
         }
@@ -302,7 +283,8 @@ static void test_single_row_aligned_32() {
     set_env_and_reload(nullptr);
     std::vector<std::uint64_t> matrix(32);
     std::mt19937_64 rng(0x1234ULL);
-    for (auto& w : matrix) w = rng();
+    for (auto& w : matrix)
+        w = rng();
     compare_matrix(matrix, 32, 1, "single row aligned 32");
 }
 
@@ -316,7 +298,8 @@ static void test_multi_row_unaligned_33() {
     constexpr std::size_t kRowCount = 10;
     std::vector<std::uint64_t> matrix(kRowWords * kRowCount);
     std::mt19937_64 rng(0xabcdULL);
-    for (auto& w : matrix) w = rng();
+    for (auto& w : matrix)
+        w = rng();
     compare_matrix(matrix, kRowWords, kRowCount, "multi-row unaligned 33");
 }
 
@@ -328,7 +311,8 @@ static void test_100x100_random() {
     constexpr std::size_t kRowCount = 100;
     std::vector<std::uint64_t> matrix(kRowWords * kRowCount);
     std::mt19937_64 rng(0xcafeULL);
-    for (auto& w : matrix) w = rng();
+    for (auto& w : matrix)
+        w = rng();
     compare_matrix(matrix, kRowWords, kRowCount, "100 row x 100 word random");
 }
 
@@ -339,7 +323,8 @@ static void test_force_off_vs_auto_parity() {
     constexpr std::size_t kRowCount = 100;
     std::vector<std::uint64_t> matrix(kRowWords * kRowCount);
     std::mt19937_64 rng(0xbeefULL);
-    for (auto& w : matrix) w = rng();
+    for (auto& w : matrix)
+        w = rng();
 
     // Auto path.
     set_env_and_reload(nullptr);
@@ -366,18 +351,19 @@ static void test_undersized_out_row_weights() {
     set_env_and_reload(nullptr);
     constexpr std::size_t kRowWords = 4;
     constexpr std::size_t kFullRowCount = 8;
-    constexpr std::size_t kSmallRowCount = 3;  // caller only supplies 3 slots
+    constexpr std::size_t kSmallRowCount = 3; // caller only supplies 3 slots
     std::vector<std::uint64_t> matrix(kRowWords * kFullRowCount);
     std::mt19937_64 rng(0x9999ULL);
-    for (auto& w : matrix) w = rng();
+    for (auto& w : matrix)
+        w = rng();
 
     // Expected weights for rows 0..2 (computed manually via the scalar
     // builtin so the assertion is independent of the helper).
     std::vector<std::uint64_t> expected(kSmallRowCount, 0);
     for (std::size_t r = 0; r < kSmallRowCount; ++r) {
         for (std::size_t k = 0; k < kRowWords; ++k) {
-            expected[r] += static_cast<std::uint64_t>(
-                gnfs::util::popcount64(matrix[r * kRowWords + k]));
+            expected[r] +=
+                static_cast<std::uint64_t>(gnfs::util::popcount64(matrix[r * kRowWords + k]));
         }
     }
     // Sentinel slot beyond the small span; sentinel must survive both
@@ -386,11 +372,9 @@ static void test_undersized_out_row_weights() {
     detail::per_row_popcount_words(matrix, kRowWords, small_out);
     for (std::size_t r = 0; r < kSmallRowCount; ++r) {
         if (small_out[r] != expected[r]) {
-            std::fprintf(stderr,
-                "  undersized out row %zu: expected=%llu got=%llu\n",
-                r,
-                static_cast<unsigned long long>(expected[r]),
-                static_cast<unsigned long long>(small_out[r]));
+            std::fprintf(stderr, "  undersized out row %zu: expected=%llu got=%llu\n", r,
+                         static_cast<unsigned long long>(expected[r]),
+                         static_cast<unsigned long long>(small_out[r]));
             tests_failed++;
             return;
         }
@@ -424,7 +408,8 @@ static void test_perf_info_1m_rows() {
     constexpr std::size_t kRowCount = 1'000'000;
     std::vector<std::uint64_t> matrix(kRowWords * kRowCount);
     std::mt19937_64 rng(0xdeadULL);
-    for (auto& w : matrix) w = rng();
+    for (auto& w : matrix)
+        w = rng();
 
     // Time the scalar reference path.
     set_env_and_reload("0");
@@ -432,8 +417,7 @@ static void test_perf_info_1m_rows() {
     auto start_scalar = std::chrono::steady_clock::now();
     detail::per_row_popcount_words(matrix, kRowWords, scalar_out);
     auto end_scalar = std::chrono::steady_clock::now();
-    double scalar_us = std::chrono::duration<double, std::micro>(
-        end_scalar - start_scalar).count();
+    double scalar_us = std::chrono::duration<double, std::micro>(end_scalar - start_scalar).count();
 
     // Time the SIMD (or scalar fallback if no SIMD) path.
     set_env_and_reload(nullptr);
@@ -441,14 +425,13 @@ static void test_perf_info_1m_rows() {
     auto start_simd = std::chrono::steady_clock::now();
     detail::per_row_popcount_words(matrix, kRowWords, simd_out);
     auto end_simd = std::chrono::steady_clock::now();
-    double simd_us = std::chrono::duration<double, std::micro>(
-        end_simd - start_simd).count();
+    double simd_us = std::chrono::duration<double, std::micro>(end_simd - start_simd).count();
 
     const double scalar_ns_per_row = (scalar_us * 1000.0) / static_cast<double>(kRowCount);
     const double simd_ns_per_row = (simd_us * 1000.0) / static_cast<double>(kRowCount);
 
-    std::printf("    scalar=%.1f us (%.2f ns/row) simd=%.1f us (%.2f ns/row)\n",
-                scalar_us, scalar_ns_per_row, simd_us, simd_ns_per_row);
+    std::printf("    scalar=%.1f us (%.2f ns/row) simd=%.1f us (%.2f ns/row)\n", scalar_us,
+                scalar_ns_per_row, simd_us, simd_ns_per_row);
     TEST_ASSERT(row_weights_equal(scalar_out, simd_out),
                 "SIMD and scalar per-row outputs must match on 1M rows");
     set_env_and_reload(nullptr);

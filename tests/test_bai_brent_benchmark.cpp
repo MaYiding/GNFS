@@ -6,10 +6,10 @@
 /// Prints log_E side-by-side for several N sizes. Used to validate the
 /// claimed +5-15% Murphy E improvement from non-monic search.
 
-#include "gnfs/polynomial/bai_brent_selector.hpp"
-#include "gnfs/polynomial/kleinjung_selector.hpp"
 #include "gnfs/core/integer.hpp"
 #include "gnfs/core/params.hpp"
+#include "gnfs/polynomial/bai_brent_selector.hpp"
+#include "gnfs/polynomial/kleinjung_selector.hpp"
 
 #include <iomanip>
 #include <iostream>
@@ -31,23 +31,16 @@ int main() {
     // Tiny benchmark cases -- diagnostic only, not a perf benchmark. Use
     // small ad_max/num_candidates so runtime stays under a few seconds total.
     std::vector<BenchCase> cases = {
-        {"40-bit d=4",
-            Integer("1099511628211") * Integer("1099511627791"),
-            4, 16, 8},
-        {"50-bit d=4",
-            Integer("1099511628211") * Integer("1099511627791") * Integer("1009"),
-            4, 16, 8},
+        {"40-bit d=4", Integer("1099511628211") * Integer("1099511627791"), 4, 16, 8},
+        {"50-bit d=4", Integer("1099511628211") * Integer("1099511627791") * Integer("1009"), 4, 16,
+         8},
         {"60-bit d=4",
-            Integer("1099511628211") * Integer("1099511627791") *
-                Integer("65537") * Integer("131101"),
-            4, 16, 8},
+         Integer("1099511628211") * Integer("1099511627791") * Integer("65537") * Integer("131101"),
+         4, 16, 8},
     };
 
-    std::cout << std::left << std::setw(20) << "Case"
-              << std::setw(18) << "Kleinjung log_E"
-              << std::setw(18) << "BaiBrent log_E"
-              << std::setw(10) << "Delta"
-              << std::endl;
+    std::cout << std::left << std::setw(20) << "Case" << std::setw(18) << "Kleinjung log_E"
+              << std::setw(18) << "BaiBrent log_E" << std::setw(10) << "Delta" << std::endl;
     std::cout << std::string(70, '-') << std::endl;
 
     for (const auto& c : cases) {
@@ -84,13 +77,10 @@ int main() {
 
         double k_e = k_res.success ? k_res.score.log_e_score : 0.0;
         double b_e = b_res.success ? b_res.score.log_e_score : 0.0;
-        double delta = b_e - k_e;  // positive = BaiBrent better
+        double delta = b_e - k_e; // positive = BaiBrent better
 
-        std::cout << std::left << std::setw(20) << c.label
-                  << std::setw(18) << k_e
-                  << std::setw(18) << b_e
-                  << std::setw(10) << delta
-                  << std::endl;
+        std::cout << std::left << std::setw(20) << c.label << std::setw(18) << k_e << std::setw(18)
+                  << b_e << std::setw(10) << delta << std::endl;
     }
 
     std::cout << std::string(70, '-') << std::endl;

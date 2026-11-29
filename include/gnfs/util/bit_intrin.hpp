@@ -63,4 +63,4 @@ namespace gnfs::util {
     return std::popcount(x);
 }
 
-}  // namespace gnfs::util
+} // namespace gnfs::util

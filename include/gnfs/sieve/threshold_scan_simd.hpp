@@ -69,6 +69,7 @@
 // nor AVX2 is available `threshold_scan_simd_supported()` returns false
 // and the dispatcher silently falls back to the scalar reference.
 
+#include "../util/bit_intrin.hpp"
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -76,20 +77,19 @@
 #include <cstring>
 #include <mutex>
 #include <span>
-#include "../util/bit_intrin.hpp"
 
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
-  #if __has_include(<arm_neon.h>)
-    #include <arm_neon.h>
-    #define GNFS_THRESHOLD_SCAN_SIMD_NEON 1
-  #endif
+#if __has_include(<arm_neon.h>)
+#include <arm_neon.h>
+#define GNFS_THRESHOLD_SCAN_SIMD_NEON 1
+#endif
 #endif
 
 #if defined(__AVX2__)
-  #if __has_include(<immintrin.h>)
-    #include <immintrin.h>
-    #define GNFS_THRESHOLD_SCAN_SIMD_AVX2 1
-  #endif
+#if __has_include(<immintrin.h>)
+#include <immintrin.h>
+#define GNFS_THRESHOLD_SCAN_SIMD_AVX2 1
+#endif
 #endif
 
 namespace gnfs::sieve {
@@ -110,8 +110,7 @@ enum class ThresholdScanSimdMode : std::uint8_t {
 namespace threshold_scan_detail {
 
 inline std::atomic<std::uint8_t>& cached_state() noexcept {
-    static std::atomic<std::uint8_t> state{
-        static_cast<std::uint8_t>(ThresholdScanSimdMode::Auto)};
+    static std::atomic<std::uint8_t> state{static_cast<std::uint8_t>(ThresholdScanSimdMode::Auto)};
     return state;
 }
 
@@ -122,11 +121,16 @@ inline std::once_flag& cached_flag() noexcept {
 
 inline ThresholdScanSimdMode resolve_mode_from_env() noexcept {
     const char* v = std::getenv("GNFS_SIEVE_COUNT_ABOVE_THRESHOLD_SIMD");
-    if (v == nullptr) return ThresholdScanSimdMode::Auto;
-    if (std::strcmp(v, "0") == 0) return ThresholdScanSimdMode::ForceOff;
-    if (std::strcmp(v, "off") == 0) return ThresholdScanSimdMode::ForceOff;
-    if (std::strcmp(v, "1") == 0) return ThresholdScanSimdMode::ForceOn;
-    if (std::strcmp(v, "on") == 0) return ThresholdScanSimdMode::ForceOn;
+    if (v == nullptr)
+        return ThresholdScanSimdMode::Auto;
+    if (std::strcmp(v, "0") == 0)
+        return ThresholdScanSimdMode::ForceOff;
+    if (std::strcmp(v, "off") == 0)
+        return ThresholdScanSimdMode::ForceOff;
+    if (std::strcmp(v, "1") == 0)
+        return ThresholdScanSimdMode::ForceOn;
+    if (std::strcmp(v, "on") == 0)
+        return ThresholdScanSimdMode::ForceOn;
     // "auto" / "" / anything else → Auto
     return ThresholdScanSimdMode::Auto;
 }
@@ -136,11 +140,10 @@ inline ThresholdScanSimdMode load_mode() noexcept {
         cached_state().store(static_cast<std::uint8_t>(resolve_mode_from_env()),
                              std::memory_order_relaxed);
     });
-    return static_cast<ThresholdScanSimdMode>(
-        cached_state().load(std::memory_order_relaxed));
+    return static_cast<ThresholdScanSimdMode>(cached_state().load(std::memory_order_relaxed));
 }
 
-}  // namespace threshold_scan_detail
+} // namespace threshold_scan_detail
 
 /// Compile-time SIMD availability. Constant-folds on any given build.
 /// Used by the dispatcher to decide whether `Auto` / `ForceOn` actually
@@ -163,7 +166,8 @@ inline ThresholdScanSimdMode load_mode() noexcept {
 /// it off, or when ENV is `ForceOn` but no SIMD is available.
 [[nodiscard]] inline bool threshold_scan_simd_enabled() noexcept {
     const ThresholdScanSimdMode mode = threshold_scan_simd_mode();
-    if (mode == ThresholdScanSimdMode::ForceOff) return false;
+    if (mode == ThresholdScanSimdMode::ForceOff)
+        return false;
     // ForceOn and Auto both require compile-time availability.
     return threshold_scan_simd_supported();
 }
@@ -173,8 +177,7 @@ inline ThresholdScanSimdMode load_mode() noexcept {
 /// env between scenarios. Not called from production hot paths.
 inline void threshold_scan_simd_reset_env_cache_for_testing() noexcept {
     threshold_scan_detail::cached_state().store(
-        static_cast<std::uint8_t>(
-            threshold_scan_detail::resolve_mode_from_env()),
+        static_cast<std::uint8_t>(threshold_scan_detail::resolve_mode_from_env()),
         std::memory_order_relaxed);
     // Ensure call_once records completion even if it has never run, so
     // a later production call does not overwrite our state.
@@ -192,12 +195,13 @@ inline void threshold_scan_simd_reset_env_cache_for_testing() noexcept {
 /// Empty input returns 0 without touching the span. Threshold 0 returns
 /// `values.size()`. Threshold 255 returns the count of bytes equal to
 /// 0xFF.
-[[nodiscard]] inline std::size_t count_above_threshold_u8_scalar(
-    std::span<const std::uint8_t> values,
-    std::uint8_t threshold) noexcept {
+[[nodiscard]] inline std::size_t
+count_above_threshold_u8_scalar(std::span<const std::uint8_t> values,
+                                std::uint8_t threshold) noexcept {
     std::size_t count = 0;
     for (std::size_t i = 0; i < values.size(); ++i) {
-        if (values[i] >= threshold) ++count;
+        if (values[i] >= threshold)
+            ++count;
     }
     return count;
 }
@@ -228,7 +232,7 @@ namespace threshold_scan_detail {
     const std::uint16_t chunk_sum = vaddvq_u16(paired);
     return static_cast<std::size_t>(chunk_sum);
 }
-#endif  // GNFS_THRESHOLD_SCAN_SIMD_NEON
+#endif // GNFS_THRESHOLD_SCAN_SIMD_NEON
 
 #if defined(GNFS_THRESHOLD_SCAN_SIMD_AVX2)
 /// AVX2 32-lane chunk count: process 32 bytes per iteration. AVX2's
@@ -246,23 +250,21 @@ namespace threshold_scan_detail {
                                                   std::uint8_t threshold) noexcept {
     // Threshold 0 is handled by the dispatcher fast path; if the caller
     // reaches this helper with threshold == 0, every byte passes.
-    if (threshold == 0) return 32;
+    if (threshold == 0)
+        return 32;
     const std::uint8_t adjusted = static_cast<std::uint8_t>(threshold - 1);
     const __m256i sign_bias = _mm256_set1_epi8(static_cast<char>(0x80));
-    const __m256i loaded = _mm256_loadu_si256(
-        reinterpret_cast<const __m256i*>(ptr));
+    const __m256i loaded = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(ptr));
     const __m256i v_signed = _mm256_xor_si256(loaded, sign_bias);
-    const __m256i t_signed = _mm256_xor_si256(
-        _mm256_set1_epi8(static_cast<char>(adjusted)),
-        sign_bias);
+    const __m256i t_signed =
+        _mm256_xor_si256(_mm256_set1_epi8(static_cast<char>(adjusted)), sign_bias);
     const __m256i pass_mask = _mm256_cmpgt_epi8(v_signed, t_signed);
     const int mask = _mm256_movemask_epi8(pass_mask);
-    return static_cast<std::size_t>(gnfs::util::popcount32(
-        static_cast<std::uint32_t>(mask)));
+    return static_cast<std::size_t>(gnfs::util::popcount32(static_cast<std::uint32_t>(mask)));
 }
-#endif  // GNFS_THRESHOLD_SCAN_SIMD_AVX2
+#endif // GNFS_THRESHOLD_SCAN_SIMD_AVX2
 
-}  // namespace threshold_scan_detail
+} // namespace threshold_scan_detail
 
 // ---------------------------------------------------------------------------
 // Primary entry point (dispatcher).
@@ -275,10 +277,10 @@ namespace threshold_scan_detail {
 /// taken when `threshold_scan_simd_enabled()` is true; otherwise falls
 /// back to the scalar reference. Bit-for-bit identical output across
 /// both paths for every input span and every threshold.
-[[nodiscard]] inline std::size_t count_above_threshold_u8(
-    std::span<const std::uint8_t> values,
-    std::uint8_t threshold) noexcept {
-    if (values.empty()) return 0;
+[[nodiscard]] inline std::size_t count_above_threshold_u8(std::span<const std::uint8_t> values,
+                                                          std::uint8_t threshold) noexcept {
+    if (values.empty())
+        return 0;
 
     if (!threshold_scan_simd_enabled()) {
         return count_above_threshold_u8_scalar(values, threshold);
@@ -293,7 +295,8 @@ namespace threshold_scan_detail {
         count += threshold_scan_detail::count_chunk_neon(ptr + i, threshold);
     }
     for (; i < n; ++i) {
-        if (ptr[i] >= threshold) ++count;
+        if (ptr[i] >= threshold)
+            ++count;
     }
     return count;
 #elif defined(GNFS_THRESHOLD_SCAN_SIMD_AVX2)
@@ -305,7 +308,8 @@ namespace threshold_scan_detail {
         count += threshold_scan_detail::count_chunk_avx2(ptr + i, threshold);
     }
     for (; i < n; ++i) {
-        if (ptr[i] >= threshold) ++count;
+        if (ptr[i] >= threshold)
+            ++count;
     }
     return count;
 #else
@@ -313,4 +317,4 @@ namespace threshold_scan_detail {
 #endif
 }
 
-}  // namespace gnfs::sieve
+} // namespace gnfs::sieve

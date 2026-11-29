@@ -23,13 +23,13 @@
 #include <cstdlib>
 #include <string_view>
 
-#include "ooc_policy.hpp"  // For estimate_lp_bits
+#include "ooc_policy.hpp" // For estimate_lp_bits
 
 namespace gnfs::relation {
 
 struct V0BfsPolicy {
-    bool enabled;            // V0_BFS active (CliqueRelationMerger as main V0 path)
-    bool env_force_failed;   // ENV=1 but lp_bits<22 → fallback warn emitted
+    bool enabled;          // V0_BFS active (CliqueRelationMerger as main V0 path)
+    bool env_force_failed; // ENV=1 but lp_bits<22 → fallback warn emitted
     std::string_view reason;
 };
 
@@ -44,10 +44,11 @@ struct V0BfsPolicy {
 //   ENV "1" → ON if lp_bits≥22, else env_force_failed=true (fallback to V0 standard)
 //   ENV unset → size-aware default:
 //     lp_bits ≥ 22: ON (50d+ 49% w3+ chain merge territory, BACKLOG #1 step 11)
-//     lp_bits <  22: OFF (25d/40-bit/81-bit unchanged, gate test_regression_gate Level 4 PASS guaranteed)
+//     lp_bits <  22: OFF (25d/40-bit/81-bit unchanged, gate test_regression_gate Level 4 PASS
+//     guaranteed)
 //   ENV "" or non-numeric: std::atoi returns 0 → treated as explicit OFF
 inline V0BfsPolicy decide_v0_bfs_policy(const char* v0_bfs_env,
-                                         uint64_t large_prime_bound) noexcept {
+                                        uint64_t large_prime_bound) noexcept {
     const size_t lp_bits = estimate_lp_bits(large_prime_bound);
     const bool env_set = (v0_bfs_env != nullptr);
     const int env_int = env_set ? std::atoi(v0_bfs_env) : 0;
@@ -78,4 +79,4 @@ inline V0BfsPolicy decide_v0_bfs_policy(const char* v0_bfs_env,
     return {enabled, env_force_failed, reason};
 }
 
-}  // namespace gnfs::relation
+} // namespace gnfs::relation

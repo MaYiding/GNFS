@@ -35,6 +35,7 @@
 // When neither NEON nor AVX2 is available `popcount_simd_supported()`
 // returns false and the dispatcher silently falls back to the scalar path.
 
+#include "../../util/bit_intrin.hpp"
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -42,20 +43,19 @@
 #include <cstring>
 #include <mutex>
 #include <span>
-#include "../../util/bit_intrin.hpp"
 
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
-  #if __has_include(<arm_neon.h>)
-    #include <arm_neon.h>
-    #define GNFS_POPCNT_SIMD_NEON 1
-  #endif
+#if __has_include(<arm_neon.h>)
+#include <arm_neon.h>
+#define GNFS_POPCNT_SIMD_NEON 1
+#endif
 #endif
 
 #if defined(__AVX2__)
-  #if __has_include(<immintrin.h>)
-    #include <immintrin.h>
-    #define GNFS_POPCNT_SIMD_AVX2 1
-  #endif
+#if __has_include(<immintrin.h>)
+#include <immintrin.h>
+#define GNFS_POPCNT_SIMD_AVX2 1
+#endif
 #endif
 
 namespace gnfs::linalg::detail {
@@ -86,9 +86,12 @@ inline std::once_flag& cached_flag() noexcept {
 
 inline PopcountSimdMode resolve_mode_from_env() noexcept {
     const char* v = std::getenv("GNFS_GF2_POPCNT_SIMD");
-    if (v == nullptr) return PopcountSimdMode::Auto;
-    if (std::strcmp(v, "0") == 0) return PopcountSimdMode::ForceOff;
-    if (std::strcmp(v, "1") == 0) return PopcountSimdMode::ForceOn;
+    if (v == nullptr)
+        return PopcountSimdMode::Auto;
+    if (std::strcmp(v, "0") == 0)
+        return PopcountSimdMode::ForceOff;
+    if (std::strcmp(v, "1") == 0)
+        return PopcountSimdMode::ForceOn;
     // "auto" or anything else
     return PopcountSimdMode::Auto;
 }
@@ -101,7 +104,7 @@ inline PopcountSimdMode load_mode() noexcept {
     return static_cast<PopcountSimdMode>(cached_state().load(std::memory_order_relaxed));
 }
 
-}  // namespace popcnt_detail
+} // namespace popcnt_detail
 
 /// Compile-time SIMD availability. Constant-folds on any given build.
 /// Used by the dispatcher to decide whether `Auto` / `ForceOn` actually
@@ -124,7 +127,8 @@ inline PopcountSimdMode load_mode() noexcept {
 /// forces it off, or when ENV is `Auto` and SIMD is unavailable.
 [[nodiscard]] inline bool popcount_simd_enabled() noexcept {
     const PopcountSimdMode mode = popcount_simd_mode();
-    if (mode == PopcountSimdMode::ForceOff) return false;
+    if (mode == PopcountSimdMode::ForceOff)
+        return false;
     // ForceOn and Auto both require compile-time availability.
     return popcount_simd_supported();
 }
@@ -180,8 +184,7 @@ namespace popcnt_detail {
 /// 2-iter unroll, but writing it explicitly guarantees the layout and
 /// lets us share the load between two adjacent words to amortise the
 /// load latency.
-inline void popcount_pair_neon(const std::uint64_t* in,
-                               std::uint32_t* out) noexcept {
+inline void popcount_pair_neon(const std::uint64_t* in, std::uint32_t* out) noexcept {
     // Load two contiguous 64-bit words as a uint64x2_t (16 B = one Q reg).
     uint64x2_t v = vld1q_u64(in);
     // Reinterpret as 16 bytes; vcntq_u8 emits CNT per byte (0..8 bits).
@@ -197,7 +200,8 @@ inline void popcount_pair_neon(const std::uint64_t* in,
 
 /// NEON path for the total sum: accumulate 2-word popcounts in a
 /// uint64_t total. Reduces twice per Q-register load.
-[[nodiscard]] inline std::uint64_t total_popcount_neon(std::span<const std::uint64_t> words) noexcept {
+[[nodiscard]] inline std::uint64_t
+total_popcount_neon(std::span<const std::uint64_t> words) noexcept {
     std::uint64_t total = 0;
     const std::size_t n = words.size();
     const std::uint64_t* p = words.data();
@@ -214,7 +218,7 @@ inline void popcount_pair_neon(const std::uint64_t* in,
     }
     return total;
 }
-#endif  // GNFS_POPCNT_SIMD_NEON
+#endif // GNFS_POPCNT_SIMD_NEON
 
 #if defined(GNFS_POPCNT_SIMD_AVX2)
 /// AVX2 inner kernel: when AVX-512 popcount extension is available we use
@@ -222,8 +226,7 @@ inline void popcount_pair_neon(const std::uint64_t* in,
 /// LUT-based "Mula" shuffle method, which is what the BWMI tables and
 /// libpopcnt-style libraries use. Either way we emit one 4-lane store
 /// per call.
-inline void popcount_quad_avx2(const std::uint64_t* in,
-                               std::uint32_t* out) noexcept {
+inline void popcount_quad_avx2(const std::uint64_t* in, std::uint32_t* out) noexcept {
 #if defined(__AVX512VPOPCNTDQ__) && defined(__AVX512VL__)
     // AVX-512 VPOPCNTDQ + VL: native 256-bit popcount in one instruction.
     __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(in));
@@ -245,7 +248,8 @@ inline void popcount_quad_avx2(const std::uint64_t* in,
 #endif
 }
 
-[[nodiscard]] inline std::uint64_t total_popcount_avx2(std::span<const std::uint64_t> words) noexcept {
+[[nodiscard]] inline std::uint64_t
+total_popcount_avx2(std::span<const std::uint64_t> words) noexcept {
     std::uint64_t total = 0;
     const std::size_t n = words.size();
     const std::uint64_t* p = words.data();
@@ -271,9 +275,9 @@ inline void popcount_quad_avx2(const std::uint64_t* in,
     }
     return total;
 }
-#endif  // GNFS_POPCNT_SIMD_AVX2
+#endif // GNFS_POPCNT_SIMD_AVX2
 
-}  // namespace popcnt_detail
+} // namespace popcnt_detail
 
 // ---------------------------------------------------------------------------
 // Primary entry points (dispatcher).
@@ -287,17 +291,18 @@ inline void popcount_quad_avx2(const std::uint64_t* in,
 inline void batch_popcount_words(std::span<const std::uint64_t> words,
                                  std::span<std::uint32_t> out) noexcept {
     const std::size_t n = words.size();
-    if (n == 0) return;
+    if (n == 0)
+        return;
     // Defensive: the API contract requires `out.size() == words.size()`,
     // but a length mismatch would otherwise UB-write past `out`. Take
     // the smaller span to keep correctness; callers should still size
     // them equal at the call site.
     const std::size_t bound = (out.size() < n) ? out.size() : n;
-    if (bound == 0) return;
+    if (bound == 0)
+        return;
 
     if (!popcount_simd_enabled()) {
-        batch_popcount_words_scalar(words.first(bound),
-                                    out.first(bound));
+        batch_popcount_words_scalar(words.first(bound), out.first(bound));
         return;
     }
 
@@ -322,8 +327,7 @@ inline void batch_popcount_words(std::span<const std::uint64_t> words,
         o[i] = static_cast<std::uint32_t>(gnfs::util::popcount64(p[i]));
     }
 #else
-    batch_popcount_words_scalar(words.first(bound),
-                                out.first(bound));
+    batch_popcount_words_scalar(words.first(bound), out.first(bound));
 #endif
 }
 
@@ -333,7 +337,8 @@ inline void batch_popcount_words(std::span<const std::uint64_t> words,
 /// reference. Bit-for-bit identical total across both paths.
 [[nodiscard]] inline std::uint64_t
 total_popcount_words(std::span<const std::uint64_t> words) noexcept {
-    if (words.empty()) return 0;
+    if (words.empty())
+        return 0;
     if (!popcount_simd_enabled()) {
         return total_popcount_words_scalar(words);
     }
@@ -346,4 +351,4 @@ total_popcount_words(std::span<const std::uint64_t> words) noexcept {
 #endif
 }
 
-}  // namespace gnfs::linalg::detail
+} // namespace gnfs::linalg::detail

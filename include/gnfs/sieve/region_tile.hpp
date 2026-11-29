@@ -102,11 +102,14 @@ inline std::once_flag& cached_flag() noexcept {
 /// (returns 0).
 inline int resolve_bits_from_env() noexcept {
     const char* v = std::getenv("GNFS_SIEVE_REGION_TILE_BITS");
-    if (v == nullptr || v[0] == '\0') return 0;
+    if (v == nullptr || v[0] == '\0')
+        return 0;
     char* end = nullptr;
     const long parsed = std::strtol(v, &end, 10);
-    if (end == nullptr || end == v || *end != '\0') return 0;
-    if (parsed <= 0) return 0;
+    if (end == nullptr || end == v || *end != '\0')
+        return 0;
+    if (parsed <= 0)
+        return 0;
     if (parsed >= static_cast<long>(kRegionTileMaxBits)) {
         return kRegionTileMaxBits;
     }
@@ -115,13 +118,12 @@ inline int resolve_bits_from_env() noexcept {
 
 inline int load_bits() noexcept {
     std::call_once(cached_flag(), []() noexcept {
-        cached_bits().store(resolve_bits_from_env(),
-                            std::memory_order_relaxed);
+        cached_bits().store(resolve_bits_from_env(), std::memory_order_relaxed);
     });
     return cached_bits().load(std::memory_order_relaxed);
 }
 
-}  // namespace region_tile_detail
+} // namespace region_tile_detail
 
 /// Returns the configured number of bits N from GNFS_SIEVE_REGION_TILE_BITS.
 /// Values are clamped to [0, kRegionTileMaxBits]. Returns 0 when the
@@ -146,7 +148,8 @@ inline int load_bits() noexcept {
 /// The maximum returned value is `1 << kRegionTileMaxBits` (256 rows).
 [[nodiscard]] inline std::size_t region_tile_size_rows() noexcept {
     const int bits = region_tile_detail::load_bits();
-    if (bits <= 0) return 0;
+    if (bits <= 0)
+        return 0;
     return static_cast<std::size_t>(1) << static_cast<unsigned>(bits);
 }
 
@@ -155,12 +158,11 @@ inline int load_bits() noexcept {
 /// scenarios. Not called from production hot paths — production resolves
 /// the gate exactly once via `std::call_once`.
 inline void region_tile_reset_env_cache_for_testing() noexcept {
-    region_tile_detail::cached_bits().store(
-        region_tile_detail::resolve_bits_from_env(),
-        std::memory_order_relaxed);
+    region_tile_detail::cached_bits().store(region_tile_detail::resolve_bits_from_env(),
+                                            std::memory_order_relaxed);
     // Ensure `call_once` records completion even if it has never run
     // before, so a later production call does not overwrite our state.
     std::call_once(region_tile_detail::cached_flag(), []() noexcept {});
 }
 
-}  // namespace gnfs::sieve
+} // namespace gnfs::sieve
