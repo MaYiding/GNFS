@@ -23,16 +23,24 @@ unset GNFS_SQRT_HENSEL_THREADS           # same as N=1
 
 **并行模型**:
 - Outer = `parallel_hensel_lift(slots, lift_one)` over K=3 inert-prime slots
-- Inner = `hensel_lift_single_prime` 自身的 ThreadPool (poly_mul_mod /
+- Inner = `hensel_lift_single_prime` 自身的 worker group (poly_mul_mod /
   compute_product_mod_parallel), 受 `inner_threads = hw / min(outer, K)` 限制
-  保持 `outer * inner <= hw` 不超订
+  保持 `outer * inner <= hw` 不超订. 关系乘积 `compute_product_mod_parallel`
+  是自底向上的平衡乘积树 (2026-11-29 起; 此前按线程数切块、块内逐因子顺序
+  累乘): 每层从当前层读相邻两个节点, 用 `poly_mul_mod` 乘起来写进新的一层,
+  旧层随即释放, 节点数逐层减半; 每层的两两乘法用 `run_joined_worker_group`
+  并行, worker 只读当前层、各写新层的一个槽位, 线程数上限仍是
+  `inner_threads`; 因子数小于 `threads * 50` 时单线程. verbose 下每个素数
+  多打印一行 `[Hensel] Product tree: ... levels, ... ms`.
 - Slot state pure-function: 每个 slot 独占 LiftResult buffer; lift_one 仅读
   shared ab_pairs / NumberField. CRT 在 outer 之后单线程 reduce.
 
 **Bit-for-bit guarantee**: K 个 LiftResult 仅依赖 per-slot index + read-only
 inputs, sequential 与 parallel 路径产物完全相同, downstream CRT/sign-search
 输出 sqrt(N) 严格一致. 由 `tests/test_hensel_parallel.cpp` 强制覆盖 (N=1
-vs N=2 / N=4 bit-for-bit assert).
+vs N=2 / N=4 bit-for-bit assert). 环 $Z[x]/(f, p^{2^k})$ 的乘法可交换、可
+结合, 所以乘积树与被替换的顺序累乘逐位相同; `tests/test_hensel_product_tree.cpp`
+在若干素数、模数、次数与因子数下把它钉在测试里保留的顺序参照上.
 
 **ROI 与定位**:
 - 主要 ROI: 大 K 大 ab_pairs 时 Phase 7 wall-time 由 3 倍 single-prime

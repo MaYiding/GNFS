@@ -272,6 +272,17 @@ checks a same-instance retry against a known square modulo 65. Its checks stay
 active in Release. A single-worker host verifies the healthy arithmetic result
 but cannot exercise the worker failure. The `JoiningThread` contract separately
 covers indexed launch failures in the reused joined-worker primitive.
+
+The `HenselProductTree` instant contract pins the balanced product tree of the
+Hensel lift to the sequential accumulation it replaced. It compares the tree, on
+one thread and on up to 12 workers, with a sequential reference that calls the
+same `poly_mul_mod` and with an independent schoolbook oracle, for several
+primes, prime-power moduli, degrees, and factor counts from zero to 300. Its
+checks stay active in Release. A single-worker host skips only the worker-path
+comparison. The binary also runs in the narrow ThreadSanitizer lane, which
+reports a race between the workers of one level no matter how the threads are
+scheduled; the value comparison alone only exposes such a race when the
+scheduling happens to show it.
 The `SieveIntegration` fast contract keeps polynomial selection and context
 verification, non-empty special-Q and candidate flow, candidate lattice and
 coprimality invariants, relation classification, and degenerate-region
@@ -613,8 +624,8 @@ build.
 
 ## ThreadSanitizer Lane
 
-Run the supported utility, candidate, structured-relation, and SIQS shadow race
-detector with:
+Run the supported utility, candidate, structured-relation, SIQS shadow, and
+Hensel product-tree targets under the race detector with:
 
 ```bash
 ./scripts/test.sh tsan-relation
@@ -638,6 +649,7 @@ The runner uses a dedicated `build-tsan-relation` Debug directory, disables nati
 - `test_siqs_shadow_linear_algebra`
 - `test_siqs_shadow_proof_runner`
 - `test_siqs_shadow_proof_observe`
+- `test_hensel_product_tree`
 
 The binaries run serially with a default 120-second timeout per binary. An explicit `--timeout` overrides that default. The Linux CI job has a separate 20-minute outer timeout, so configuration or compilation cannot leave the lane unbounded.
 
