@@ -332,6 +332,14 @@ The PR CI intentionally has three layers:
      `BWKrylovMmapIntegration` contract. This required end-to-end witness
      exercises the real Win32 raw-mapping and compressed positioned-I/O paths
      through Block Wiedemann.
+   - Windows Release builds with the Ninja generator inside the environment
+     that `vcvarsall.bat` sets up, and every matrix row compiles through
+     ccache. The Windows row installs ccache with Chocolatey and passes it as
+     `CMAKE_CXX_COMPILER_LAUNCHER`. The Visual Studio generators do not read
+     that variable, so ccache can wrap `cl.exe` only from a Makefile or Ninja
+     build. CI therefore no longer exercises the Visual Studio generator. The
+     release workflow builds the Windows package with its own MinGW Ninja
+     build.
    - Linux arm64 runs `instant` as an experimental public-runner signal.
    - Required glibc Linux rows set `GNFS_TEST_REQUIRE_AUTHENTICATED_LINUX=1`, so the sealed-image, same-object, descriptor-closure, and parent-death tests cannot silently skip a disabled authenticated transport.
 2. Linux Release deep gate:
