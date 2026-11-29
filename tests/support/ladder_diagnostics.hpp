@@ -4,11 +4,11 @@
 // writes into its record: the classification of the selected polynomial over
 // F2, the classification of the square-root failure logs, the tracking of the
 // attempts that fail without a log, the step timings of every square-root
-// attempt, the timings of the sieve stage and of the linear algebra phase, the
-// comparison of two polynomial selections, the UTF-8 cut of a message sample,
-// and the heartbeat line that the ladder prints on stderr. The ladder binary
-// runs only nightly and asserts nothing about them, so
-// tests/test_ladder_diagnostics.cpp checks them on every pull request.
+// attempt, the timings of the sieve stage, of its cofactorization, and of the
+// linear algebra phase, the comparison of two polynomial selections, the UTF-8
+// cut of a message sample, and the heartbeat line that the ladder prints on
+// stderr. The ladder binary runs only nightly and asserts nothing about them,
+// so tests/test_ladder_diagnostics.cpp checks them on every pull request.
 
 #include <gnfs/api/progress.hpp>
 
@@ -837,6 +837,127 @@ parse_linalg_timings_log(const gnfs::api::LogEntry& entry) {
         !take_field(kExpandField, timings.expand_ms) || !take_prefix(message, kRowsField) ||
         !take_decimal_count(message, timings.sge_rows) || !take_prefix(message, kColsField) ||
         !take_decimal_count(message, timings.sge_cols)) {
+        return std::nullopt;
+    }
+    // Nothing may follow the last field.
+    if (!message.empty()) {
+        return std::nullopt;
+    }
+    return timings;
+}
+
+// The local sieve route ends with a third Info log, after the two above. It
+// carries the steps of Cofactorizer::verify() added over every candidate
+// worker of every batch, in whole milliseconds, the candidates that each step
+// rejected, and the factor base and the large-prime bound that the workers
+// verified against:
+//
+//   Cofactor timings for <total> candidates: rational_norm=<ms>ms
+//   rational_division=<ms>ms rational_classify=<ms>ms algebraic_norm=<ms>ms
+//   algebraic_division=<ms>ms algebraic_classify=<ms>ms build=<ms>ms
+//   rejects=gcd:<n>,special_q:<n>,rational_fast:<n>,rational_classify:<n>,algebraic:<n>
+//   accepted=<n> fb_rational=<n> fb_algebraic=<n> lp_bound=<n>
+constexpr std::string_view kCofactorTimingsPrefix = "Cofactor timings for ";
+constexpr std::string_view kCandidatesField = " candidates: rational_norm=";
+constexpr std::string_view kRationalDivisionField = " rational_division=";
+constexpr std::string_view kRationalClassifyField = " rational_classify=";
+constexpr std::string_view kAlgebraicNormField = " algebraic_norm=";
+constexpr std::string_view kAlgebraicDivisionField = " algebraic_division=";
+constexpr std::string_view kAlgebraicClassifyField = " algebraic_classify=";
+constexpr std::string_view kBuildField = " build=";
+constexpr std::string_view kRejectsField = " rejects=gcd:";
+constexpr std::string_view kSpecialQRejectField = ",special_q:";
+constexpr std::string_view kRationalFastRejectField = ",rational_fast:";
+constexpr std::string_view kRationalClassifyRejectField = ",rational_classify:";
+constexpr std::string_view kAlgebraicRejectField = ",algebraic:";
+constexpr std::string_view kAcceptedField = " accepted=";
+constexpr std::string_view kFbRationalField = " fb_rational=";
+constexpr std::string_view kFbAlgebraicField = " fb_algebraic=";
+constexpr std::string_view kLpBoundField = " lp_bound=";
+
+// The cofactorization of every batch of the local sieve route: the steps of
+// Cofactorizer::verify() added over every candidate worker, in whole
+// milliseconds, the candidates that each step rejected, and the factor base
+// and the large-prime bound that the workers verified against. A stage that
+// cofactorized nothing reports zeros.
+struct CofactorTimings final {
+    // The rational norm, with the gcd of it and N.
+    uint64_t rational_norm_ms = 0;
+    // The rational trial division.
+    uint64_t rational_division_ms = 0;
+    // The size-based fast rejection of the rational cofactor and its
+    // classification, added together.
+    uint64_t rational_classify_ms = 0;
+    // The algebraic norm, with the pre-division by the special-q prime.
+    uint64_t algebraic_norm_ms = 0;
+    // The algebraic trial division.
+    uint64_t algebraic_division_ms = 0;
+    // The size-based fast rejection of the algebraic cofactor and its
+    // classification, added together.
+    uint64_t algebraic_classify_ms = 0;
+    // The construction of the relations.
+    uint64_t build_ms = 0;
+    // Every candidate that the stage verified, rejected or not.
+    uint64_t total = 0;
+    // The candidates whose rational norm shares a factor with N, whose
+    // algebraic norm the special-q prime does not divide, that the size-based
+    // fast rejection or the classification of the rational cofactor turned
+    // down, and that were turned down on the algebraic side after the
+    // special-q division.
+    uint64_t gcd_rejects = 0;
+    uint64_t special_q_rejects = 0;
+    uint64_t rational_fast_rejects = 0;
+    uint64_t rational_classify_rejects = 0;
+    uint64_t algebraic_rejects = 0;
+    // The candidates that returned a relation.
+    uint64_t accepted = 0;
+    // The rational and the algebraic factor base that the workers verified
+    // against, and their large-prime bound.
+    uint64_t fb_rational = 0;
+    uint64_t fb_algebraic = 0;
+    uint64_t lp_bound = 0;
+
+    [[nodiscard]] bool operator==(const CofactorTimings&) const = default;
+};
+
+// Parses the cofactorization summary log of the sieve stage. Only an Info
+// entry whose message has the shape above counts, whatever its phase. A
+// message that lacks a field, holds a value that is not a nonnegative count,
+// or carries text after the last field yields no timings rather than a
+// partial record.
+[[nodiscard]] inline std::optional<CofactorTimings>
+parse_cofactor_timings_log(const gnfs::api::LogEntry& entry) {
+    if (entry.level != gnfs::api::LogLevel::Info) {
+        return std::nullopt;
+    }
+    std::string_view message = entry.message;
+    if (!take_prefix(message, kCofactorTimingsPrefix)) {
+        return std::nullopt;
+    }
+    CofactorTimings timings;
+    const auto take_field = [&](std::string_view name, uint64_t& milliseconds) {
+        return take_prefix(message, name) && take_milliseconds(message, milliseconds);
+    };
+    const auto take_count = [&](std::string_view name, uint64_t& count) {
+        return take_prefix(message, name) && take_decimal_count(message, count);
+    };
+    if (!take_decimal_count(message, timings.total) || !take_prefix(message, kCandidatesField) ||
+        !take_milliseconds(message, timings.rational_norm_ms) ||
+        !take_field(kRationalDivisionField, timings.rational_division_ms) ||
+        !take_field(kRationalClassifyField, timings.rational_classify_ms) ||
+        !take_field(kAlgebraicNormField, timings.algebraic_norm_ms) ||
+        !take_field(kAlgebraicDivisionField, timings.algebraic_division_ms) ||
+        !take_field(kAlgebraicClassifyField, timings.algebraic_classify_ms) ||
+        !take_field(kBuildField, timings.build_ms) ||
+        !take_count(kRejectsField, timings.gcd_rejects) ||
+        !take_count(kSpecialQRejectField, timings.special_q_rejects) ||
+        !take_count(kRationalFastRejectField, timings.rational_fast_rejects) ||
+        !take_count(kRationalClassifyRejectField, timings.rational_classify_rejects) ||
+        !take_count(kAlgebraicRejectField, timings.algebraic_rejects) ||
+        !take_count(kAcceptedField, timings.accepted) ||
+        !take_count(kFbRationalField, timings.fb_rational) ||
+        !take_count(kFbAlgebraicField, timings.fb_algebraic) ||
+        !take_count(kLpBoundField, timings.lp_bound)) {
         return std::nullopt;
     }
     // Nothing may follow the last field.
