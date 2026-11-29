@@ -1263,9 +1263,13 @@ Wiedemann；区块 Wiedemann 之后不再运行其他求解器。取值选的是
 - **分派规则**（`first_solver()`，只看 SGE 约简矩阵的行列数）：
   - `wiedemann`：区块 Wiedemann，不看矩阵形状。
   - `gauss`：行数大于列数时调 `BlockLanczos::find_dependencies()`，否则区块 Wiedemann。
-  - `auto`：与 `gauss` 相同。交叉点还没有测定，因为区块 Wiedemann 没有在阶梯规模上跑过，
-    所以 `auto` 暂时等于这个开关出现之前的分派。测过之后在 `first_solver()` 里给 `auto` 加按
-    规模的判定，`gauss` 的那一行保持不动。
+  - `auto`：区块 Wiedemann，不看矩阵形状。依据是 2026-11-29 的阶梯实测（Nightly 46317022242，
+    与对照 46307870720 是同一类 4 核 runner）：SGE 之后的三档矩阵 9,821 × 8,839、16,044 × 14,455、
+    19,242 × 17,381 在区块 Wiedemann 下分别用 0.8、2.2、2.8 秒，在稠密消元下用 3.7、19.0、31.9 秒；
+    线性代数阶段从 3.9、19.3、32.4 秒降到 1.0、2.5、3.3 秒，三档的因子不变。稠密消元的耗时按
+    $m^2(m+n)$、内存按 $m(m+n)$ 增长，差距随规模拉大。内存路线上区块 Wiedemann 的入口把行列都小于
+    5000 的矩阵转交给稠密消元（见下一条），所以小矩阵的求解器不变。要回到这个开关出现之前的分派，
+    设 `gauss`。
 - **入口内部的转交**（求解器自己的行为，`GNFS_LINALG_SOLVER` 管不到）：
   - `BlockLanczos::find_dependencies()` 在增广矩阵 $m \times (m+n)$ 超过 4 GiB，即位数
     $m(m+n) > 2^{35}$ 时（例如 200K × 200K），自己改调
@@ -1287,7 +1291,7 @@ Wiedemann；区块 Wiedemann 之后不再运行其他求解器。取值选的是
     并发一行 `Info` 日志
     `Linear algebra solver: <gaussian|wiedemann> (GNFS_LINALG_SOLVER=<auto|gauss|wiedemann>)`。
     括号外是先运行的入口，`gaussian` 即 `BlockLanczos::find_dependencies()`，`wiedemann` 即
-    `BlockWiedemann`；括号内是实际生效的取值，`auto` 或 `gauss` 遇到薄矩阵时两者不同。括号外的
+    `BlockWiedemann`；括号内是实际生效的取值，`gauss` 遇到薄矩阵时两者不同。括号外的
     名字不跟随入口内部的转交。
   - 选 `wiedemann` 时阶段不调用 `BlockLanczos::find_dependencies()`，不发 `Gaussian elimination`
     进度事件，也不发“稠密消元没有返回依赖”或“矩阵是薄矩阵”的 `Warn`，直接进入现有的区块
@@ -1302,8 +1306,8 @@ Wiedemann；区块 Wiedemann 之后不再运行其他求解器。取值选的是
   `find_dependencies_view_seeded()`，要求每个依赖非零且满足 $v^{\mathsf{T}}M = 0$；稠密消元与
   `find_dependencies_view_seeded()` 的结果还要求线性无关。`tests/test_api.cpp` 的
   `test_matrix_phase_honors_solver_choice` 在 143 上运行真实的 `solve_matrix()`，核对
-  `wiedemann` 不发 `Gaussian elimination` 进度事件、日志行恰好出现一次、`gauss` 的日志与实际
-  分派一致，以及 `wiedemann` 与 `GNFS_LINALG_MMAP=on` 同时设置时走到落盘路线。没有测试覆盖
+  `wiedemann` 不发 `Gaussian elimination` 进度事件、日志行恰好出现一次、`auto` 同样把区块
+  Wiedemann 放在前面并在日志里写成 `auto`、`gauss` 的日志与实际分派一致，以及 `wiedemann` 与 `GNFS_LINALG_MMAP=on` 同时设置时走到落盘路线。没有测试覆盖
   5000 以上的矩阵在 `wiedemann` 下的流水线分派。
 
 ---

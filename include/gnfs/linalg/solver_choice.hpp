@@ -21,9 +21,10 @@
 //               dense elimination itself, so the entry point then runs the
 //               dense elimination.
 //
-//   unset / "auto"   Auto:      the dispatch the phase used before this
-//                               variable existed
-//   "gauss"          Gaussian:  the Gaussian entry point first
+//   unset / "auto"   Auto:      the Wiedemann entry point first
+//   "gauss"          Gaussian:  the Gaussian entry point first; a thin
+//                               matrix (rows <= cols) goes to Block Wiedemann
+//                               as before this variable existed
 //   "wiedemann"      Wiedemann: the Wiedemann entry point first
 //
 // A value selects an entry point, not an algorithm: each entry point hands
@@ -109,21 +110,25 @@ constexpr char ascii_lower(char c) noexcept {
 /// This function is the only place that decides the dispatch:
 ///
 ///   Wiedemann  Block Wiedemann, whatever the shape of the matrix.
-///   Gaussian   The dispatch of Auto.
-///   Auto       The dispatch the phase used before GNFS_LINALG_SOLVER
+///   Auto       Block Wiedemann, whatever the shape of the matrix. On the
+///              in-memory route its entry point hands a matrix below
+///              5000 x 5000 to the dense elimination itself, so the small
+///              matrices keep their solver.
+///   Gaussian   The dispatch the phase used before GNFS_LINALG_SOLVER
 ///              existed: BlockLanczos::find_dependencies() when the matrix
 ///              has more rows than columns, Block Wiedemann otherwise
 ///              (rows <= cols).
 ///
-/// The crossover at which Auto should send a large matrix with excess to
-/// Block Wiedemann is not measured yet, because Block Wiedemann has not run
-/// on the ladder sizes. Auto and Gaussian therefore select the same entry
-/// point today. Put the measured crossover here once it exists, for example
-/// with a size test on `rows` that returns Wiedemann for Auto only, and
-/// leave the Gaussian line untouched. The result is never Auto.
+/// Auto selects Block Wiedemann because of the ladder measurement of
+/// 2026-11-29 (Nightly 46317022242 against 46307870720, the same four-core
+/// runner class): the SGE-reduced matrices of 9,821 x 8,839, 16,044 x 14,455,
+/// and 19,242 x 17,381 took 0.8, 2.2, and 2.8 s through Block Wiedemann and
+/// 3.7, 19.0, and 31.9 s through the dense elimination. The time of the
+/// dense elimination grows like m^2 (m + n) and its memory like m (m + n),
+/// so the gap widens with the size. The result is never Auto.
 [[nodiscard]] constexpr LinalgSolver first_solver(LinalgSolver choice, size_t rows,
                                                   size_t cols) noexcept {
-    if (choice == LinalgSolver::Wiedemann) {
+    if (choice == LinalgSolver::Wiedemann || choice == LinalgSolver::Auto) {
         return LinalgSolver::Wiedemann;
     }
     return rows > cols ? LinalgSolver::Gaussian : LinalgSolver::Wiedemann;
@@ -139,7 +144,7 @@ constexpr char ascii_lower(char c) noexcept {
 /// augmented matrix the gaussian entry point runs Block Wiedemann while this
 /// line, the progress label, and block_lanczos_ms still name it. The second
 /// name is the parsed value of GNFS_LINALG_SOLVER, `choice`. The two names
-/// disagree when Auto or Gaussian hands a thin matrix to Block Wiedemann.
+/// disagree when Gaussian hands a thin matrix to Block Wiedemann.
 [[nodiscard]] inline std::string solver_choice_message(LinalgSolver choice, LinalgSolver first) {
     const std::string_view first_name = first == LinalgSolver::Gaussian ? "gaussian" : "wiedemann";
     return "Linear algebra solver: " + std::string(first_name) +

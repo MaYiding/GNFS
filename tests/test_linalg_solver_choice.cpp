@@ -142,14 +142,17 @@ void test_env_reader_follows_the_variable() {
 // `agreed` stays true only while the three parsed values dispatch for this
 // shape as the table below describes.
 void expect_dispatch(bool& agreed, size_t rows, size_t cols) {
-    // wiedemann puts Block Wiedemann first, whatever the shape.
+    // wiedemann and auto put Block Wiedemann first, whatever the shape: on the
+    // ladder rungs it took a fifth to a ninth of the dense elimination time
+    // (Nightly 46317022242), and its entry point hands a small matrix to the
+    // dense elimination itself.
     agreed = first_solver(LinalgSolver::Wiedemann, rows, cols) == LinalgSolver::Wiedemann && agreed;
-    // auto and gauss keep the dispatch the phase had before the variable
-    // existed: BlockLanczos::find_dependencies() for a matrix with excess,
-    // Block Wiedemann otherwise. Which solver that entry point then runs is
-    // its own decision; this table is about the entry point only.
+    agreed = first_solver(LinalgSolver::Auto, rows, cols) == LinalgSolver::Wiedemann && agreed;
+    // gauss keeps the dispatch the phase had before the variable existed:
+    // BlockLanczos::find_dependencies() for a matrix with excess, Block
+    // Wiedemann otherwise. Which solver that entry point then runs is its own
+    // decision; this table is about the entry point only.
     const LinalgSolver dispatch = rows > cols ? LinalgSolver::Gaussian : LinalgSolver::Wiedemann;
-    agreed = first_solver(LinalgSolver::Auto, rows, cols) == dispatch && agreed;
     agreed = first_solver(LinalgSolver::Gaussian, rows, cols) == dispatch && agreed;
 }
 
@@ -193,9 +196,11 @@ void test_choice_message_text() {
     TEST_ASSERT(compose(LinalgSolver::Wiedemann, 9821, 8839) ==
                 "Linear algebra solver: wiedemann (GNFS_LINALG_SOLVER=wiedemann)");
     TEST_ASSERT(compose(LinalgSolver::Auto, 9821, 8839) ==
-                "Linear algebra solver: gaussian (GNFS_LINALG_SOLVER=auto)");
-    TEST_ASSERT(compose(LinalgSolver::Auto, 9000, 40000) ==
                 "Linear algebra solver: wiedemann (GNFS_LINALG_SOLVER=auto)");
+    TEST_ASSERT(compose(LinalgSolver::Gaussian, 9821, 8839) ==
+                "Linear algebra solver: gaussian (GNFS_LINALG_SOLVER=gauss)");
+    TEST_ASSERT(compose(LinalgSolver::Gaussian, 9000, 40000) ==
+                "Linear algebra solver: wiedemann (GNFS_LINALG_SOLVER=gauss)");
     std::cout << "  solver choice log text: PASSED" << std::endl;
 }
 

@@ -4844,6 +4844,8 @@ bool test_matrix_phase_honors_solver_choice() {
         "Linear algebra solver: gaussian (GNFS_LINALG_SOLVER=gauss)";
     const std::string wiedemann_under_gauss =
         "Linear algebra solver: wiedemann (GNFS_LINALG_SOLVER=gauss)";
+    const std::string wiedemann_by_default =
+        "Linear algebra solver: wiedemann (GNFS_LINALG_SOLVER=auto)";
 
     // wiedemann: the phase does not run the dense elimination, announces Block
     // Wiedemann once, warns nothing about a fallback, and still finds the
@@ -4857,8 +4859,21 @@ bool test_matrix_phase_honors_solver_choice() {
         return false;
     }
 
-    // gauss: the dispatch of auto, and the log echoes the value that was set.
-    // The shape of the 143 matrix decides which entry point that is.
+    // auto: the default is Block Wiedemann first, and the log names the value
+    // as auto. The entry point hands the tiny matrix to the dense elimination
+    // itself; the phase announces the entry point it called.
+    SolverDispatchObservation automatic;
+    const bool automatic_dependencies = solve_143_under_solver("auto", automatic);
+    if (!automatic_dependencies || automatic.solver_logs.size() != 1 ||
+        automatic.solver_logs.front() != wiedemann_by_default || automatic.gaussian_progress != 0 ||
+        automatic.wiedemann_progress != 1) {
+        std::cout << "(GNFS_LINALG_SOLVER=auto did not put Block Wiedemann first) ";
+        return false;
+    }
+
+    // gauss: the dispatch the phase had before the variable existed, and the
+    // log echoes the value that was set. The shape of the 143 matrix decides
+    // which entry point that is.
     SolverDispatchObservation pinned;
     const bool pinned_dependencies = solve_143_under_solver("gauss", pinned);
     const bool pinned_dispatch_matches_log =
