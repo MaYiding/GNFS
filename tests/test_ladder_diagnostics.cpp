@@ -1,5 +1,5 @@
 // test_ladder_diagnostics.cpp — Checks for the pure helpers behind the
-// diagnostics of the GNFS evidence ladder record
+// diagnostics of the GNFS evidence ladder record, and for its heartbeat thread
 //
 // tests/test_gnfs_e2e_ladder.cpp runs only nightly and asserts nothing about
 // the diagnostics it writes, so a regression in them would change the nightly
@@ -14,23 +14,35 @@
 //     about.
 //   * The comparison of two polynomial selections, the category names, and
 //     the UTF-8 cut of a message sample.
+//   * The heartbeat line that the ladder prints on stderr, and the one-line
+//     summary of the log message it carries.
+//
+// It also checks the thread in tests/support/ladder_heartbeat.hpp: it prints
+// the stored state per interval, an event during the run reaches the later
+// lines, and a stop wakes the thread and joins it.
 
 #include "support/ladder_diagnostics.hpp"
+#include "support/ladder_heartbeat.hpp"
+#include "support/scoped_environment_stderr.hpp"
 
 #include "support/test_assert.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <initializer_list>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
 using gnfs::api::LogEntry;
 using gnfs::api::LogLevel;
 using gnfs::api::Phase;
+using gnfs::tests::support::ScopedStderrCapture;
 
 // The helpers under test.
 namespace diag = gnfs::tests::support;
@@ -342,6 +354,12 @@ void expect_match(const diag::SqrtFailureMatch& match,
     TEST_ASSERT(matched_count(match) == expected.size());
 }
 
+// The Warn that the pipeline logs for `label`, such as "dependency 3/5",
+// when both square roots succeed but both GCDs are trivial.
+[[nodiscard]] std::string gcd_trivial_log(std::string_view label) {
+    return "Square roots succeeded but both gcds are trivial for " + std::string(label);
+}
+
 void test_sqrt_failure_log_classification() {
     // A short name keeps the expected category lists on one line.
     using Cat = diag::SqrtFailureCategory;
@@ -372,22 +390,37 @@ void test_sqrt_failure_log_classification() {
     const auto negative = classify_warn(negative_text);
     expect_match(negative, {Cat::RationalSqrtFailed});
 
+    // Both square roots succeeded, but no GCD returned a proper factor of N.
+    // The pipeline logs this outcome as a Warn that names the attempt, and it
+    // falls into its own category only, for a single dependency and for an
+    // XOR pair alike.
+    expect_match(classify_warn(gcd_trivial_log("dependency 3/5")), {Cat::GcdTrivial});
+    expect_match(classify_warn(gcd_trivial_log("XOR dependency 7")), {Cat::GcdTrivial});
+
     // A square-root Warn or Error that names no failure falls into the other
-    // bucket, and the two failure signatures count in any phase.
+    // bucket, and the three failure signatures count in any phase.
     const std::string none = "No dependencies to try";
     const LogEntry none_entry = make_log(LogLevel::Error, Phase::SquareRoot, none);
     expect_match(diag::classify_sqrt_failure_log(none_entry, false), {Cat::OtherSquareRoot});
     const LogEntry late_entry = make_log(LogLevel::Warn, Phase::FactorExtraction, couveignes_text);
     const auto late = diag::classify_sqrt_failure_log(late_entry, false);
     expect_match(late, {Cat::AlgebraicSqrtFailed, Cat::CouveignesFailed, Cat::HenselRelated});
+    const LogEntry late_trivial_entry =
+        make_log(LogLevel::Warn, Phase::FactorExtraction, gcd_trivial_log("dependency 3/5"));
+    expect_match(diag::classify_sqrt_failure_log(late_trivial_entry, false), {Cat::GcdTrivial});
 
-    // An Info entry and a Warn from another phase are not failures. A Warn of
-    // the square root stage that names no failure lands in the other bucket.
+    // An Info entry and a Warn from another phase are not failures. The
+    // trivial-GCD outcome counts only because the pipeline logs it as a Warn.
+    // A Warn of the square root stage that names no failure lands in the
+    // other bucket.
     const auto started = classify_warn("Starting factor extraction");
     expect_match(started, {Cat::OtherSquareRoot});
     const LogEntry info_entry = make_log(LogLevel::Info, Phase::SquareRoot, negative_text);
     const auto info_level = diag::classify_sqrt_failure_log(info_entry, false);
     TEST_ASSERT(!info_level.any());
+    const LogEntry info_trivial_entry =
+        make_log(LogLevel::Info, Phase::SquareRoot, gcd_trivial_log("dependency 3/5"));
+    TEST_ASSERT(!diag::classify_sqrt_failure_log(info_trivial_entry, false).any());
     const std::string no_factor = "No non-trivial factor found";
     const LogEntry outcome_entry = make_log(LogLevel::Warn, Phase::FactorExtraction, no_factor);
     const auto outcome = diag::classify_sqrt_failure_log(outcome_entry, false);
@@ -408,6 +441,8 @@ void test_sqrt_failure_category_names() {
         TEST_ASSERT(std::find(names.begin(), names.end(), name) == names.end());
         names.push_back(name);
     }
+    TEST_ASSERT(diag::sqrt_failure_category_name(diag::SqrtFailureCategory::GcdTrivial) ==
+                "gcd_trivial");
     TEST_ASSERT(diag::sqrt_failure_category_name(diag::SqrtFailureCategory::UnloggedFailure) ==
                 "unlogged_failure");
     std::cout << "  Square-root failure category names: PASS" << std::endl;
@@ -425,6 +460,11 @@ void test_sqrt_failure_category_names() {
     return "Trying XOR dependency " + std::to_string(number);
 }
 
+// The label of the single dependency `index`, as the pipeline names it.
+[[nodiscard]] std::string dependency_label(int index) {
+    return "dependency " + std::to_string(index) + "/5";
+}
+
 void test_attempt_tracker() {
     using Tracker = diag::SqrtAttemptTracker;
 
@@ -440,6 +480,30 @@ void test_attempt_tracker() {
         TEST_ASSERT(tracker.single_dependencies_tried() == 2);
         TEST_ASSERT(!tracker.pairwise_xor_attempted());
         TEST_ASSERT(tracker.pairwise_xor_dependencies_tried() == 0);
+    }
+    // Four dependencies in a row whose square roots succeed but whose GCDs
+    // are trivial, then a success on the fifth dependency. Each of the four
+    // leaves the Warn of the pipeline, so the evidence counts them under
+    // gcd_trivial and none as an unlogged failure.
+    {
+        Tracker tracker;
+        size_t gcd_trivial = 0;
+        for (int index = 1; index <= 4; ++index) {
+            tracker.observe_progress(single_dependency(index));
+            const auto match = classify_warn(gcd_trivial_log(dependency_label(index)));
+            if (match.any()) {
+                tracker.note_failure_log();
+            }
+            if (match.has(diag::SqrtFailureCategory::GcdTrivial)) {
+                ++gcd_trivial;
+            }
+        }
+        tracker.observe_progress(single_dependency(5));
+        tracker.finish(true);
+        TEST_ASSERT(tracker.unlogged_failures() == 0);
+        TEST_ASSERT(gcd_trivial == 4);
+        TEST_ASSERT(tracker.single_dependencies_tried() == 5);
+        TEST_ASSERT(!tracker.pairwise_xor_attempted());
     }
     // Four logged failures, then a success on the fifth dependency.
     {
@@ -582,6 +646,128 @@ void test_truncate_utf8() {
     std::cout << "  UTF-8 sample cut: PASS" << std::endl;
 }
 
+void test_heartbeat_line() {
+    TEST_ASSERT(diag::heartbeat_line(60, "matrix", 0.09, "matrix build") ==
+                "GNFS_E2E_HEARTBEAT elapsed=60 phase=matrix progress=9% last_log=matrix build");
+    // The percent covers both ends of the range.
+    const std::string first = diag::heartbeat_line(0, "polynomial_selection", 0.0, "m=");
+    TEST_ASSERT(first.starts_with("GNFS_E2E_HEARTBEAT elapsed=0 phase=polynomial_selection "));
+    TEST_ASSERT(first.ends_with("phase=polynomial_selection progress=0% last_log=m="));
+    const std::string last = diag::heartbeat_line(180, "square_root", 1.0, "done");
+    TEST_ASSERT(last.starts_with("GNFS_E2E_HEARTBEAT elapsed=180 "));
+    TEST_ASSERT(last.ends_with("phase=square_root progress=100% last_log=done"));
+    // The -1.0 of an event that estimated nothing, a value out of range, and
+    // NaN all print "-", and so do an empty stage and an empty log summary.
+    for (const double progress : {-1.0, 1.5, std::numeric_limits<double>::quiet_NaN()}) {
+        const std::string line = diag::heartbeat_line(120, "linear_algebra", progress, "");
+        TEST_ASSERT(line.ends_with("phase=linear_algebra progress=- last_log=-"));
+        TEST_ASSERT(line.starts_with("GNFS_E2E_HEARTBEAT elapsed=120 "));
+    }
+    const std::string bare = diag::heartbeat_line(120, "", -1.0, "");
+    TEST_ASSERT(bare == "GNFS_E2E_HEARTBEAT elapsed=120 phase=- progress=- last_log=-");
+    std::cout << "  Heartbeat line: PASS" << std::endl;
+}
+
+void test_heartbeat_log_summary() {
+    // A CRLF pair, a lone LF, a lone CR, and a tab each become one space, so
+    // the heartbeat stays on one line.
+    TEST_ASSERT(diag::heartbeat_log_summary("a\r\nb\tc", 160) == "a b c");
+    TEST_ASSERT(diag::heartbeat_log_summary("a\nb\rc", 160) == "a b c");
+    TEST_ASSERT(diag::heartbeat_log_summary("", 160).empty());
+    // The cut ends at a character boundary, like the sample cut. A cut inside
+    // the two-byte character backs off to the last whole one.
+    const std::string text = std::string("a") + "\xC3\xA9" + "bcdef";
+    TEST_ASSERT(diag::heartbeat_log_summary(text, 4) == text.substr(0, 4));
+    TEST_ASSERT(diag::heartbeat_log_summary(text, 3) == text.substr(0, 3));
+    TEST_ASSERT(diag::heartbeat_log_summary(text, 2) == text.substr(0, 1));
+    TEST_ASSERT(diag::heartbeat_log_summary(text, 160) == text);
+    TEST_ASSERT(diag::heartbeat_log_summary(std::string(200, 'x'), 160) == std::string(160, 'x'));
+    std::cout << "  Heartbeat log summary: PASS" << std::endl;
+}
+
+// Waits until the heartbeat printed `count` lines. A heartbeat that prints
+// nothing makes the caller fail its assertion instead of hanging.
+void wait_for_heartbeat_lines(const diag::LadderHeartbeat& heartbeat, unsigned long long count) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (heartbeat.lines_printed() < count && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+
+void test_heartbeat_thread() {
+    // The state that the line carries after "elapsed=<seconds>", before the
+    // first event and after the event of the run.
+    constexpr std::string_view kBeforeEvent =
+        " phase=sieve_collect progress=50% last_log=round 1: usable=9/10";
+    constexpr std::string_view kDuringEvent =
+        " phase=linear_algebra progress=- last_log=round 1: usable=9/10";
+
+    // One line every 5 milliseconds, printed on stderr from the state that
+    // the callbacks stored. The capture reads stderr back once the thread
+    // stopped.
+    diag::LadderHeartbeat heartbeat(std::chrono::milliseconds(5));
+    std::string text;
+    {
+        ScopedStderrCapture capture;
+        heartbeat.observe_progress("sieve_collect", 0.5);
+        heartbeat.observe_log("round 1: usable=9/10");
+        heartbeat.start();
+        wait_for_heartbeat_lines(heartbeat, 1);
+        // An event during the run reaches the later lines. The count is read
+        // after the event. Only the line that was in flight at that moment can
+        // still carry the old state, so two more lines guarantee the new one.
+        heartbeat.observe_progress("linear_algebra", -1.0);
+        const unsigned long long counted = heartbeat.lines_printed();
+        wait_for_heartbeat_lines(heartbeat, counted + 2);
+        heartbeat.stop();
+        text = capture.finish();
+    }
+    // stop() joined the thread, so the count is final and counts the lines.
+    const unsigned long long lines = heartbeat.lines_printed();
+    const auto newlines =
+        static_cast<unsigned long long>(std::count(text.begin(), text.end(), '\n'));
+    TEST_ASSERT(lines >= 3);
+    TEST_ASSERT(newlines == lines);
+    // Every line is complete. The first one carries the state from before
+    // start(), and the last one the event from during the run.
+    std::string_view remaining(text);
+    std::string_view last_state;
+    for (unsigned long long index = 0; index < lines; ++index) {
+        const size_t end = remaining.find('\n');
+        TEST_ASSERT(end != std::string_view::npos);
+        const std::string_view line = remaining.substr(0, end);
+        const size_t state = line.find(" phase=");
+        TEST_ASSERT(line.starts_with("GNFS_E2E_HEARTBEAT elapsed="));
+        TEST_ASSERT(state != std::string_view::npos);
+        last_state = line.substr(state);
+        TEST_ASSERT(last_state == kBeforeEvent || last_state == kDuringEvent);
+        if (index == 0) {
+            TEST_ASSERT(last_state == kBeforeEvent);
+        }
+        remaining = remaining.substr(end + 1);
+    }
+    TEST_ASSERT(remaining.empty());
+    TEST_ASSERT(last_state == kDuringEvent);
+
+    // A stop wakes the thread at once and joins it. The interval here
+    // outlasts the CTest timeout, so a stop that waited for the next line
+    // would fail the test. A second stop, and the destructor of a started
+    // heartbeat, behave the same way.
+    diag::LadderHeartbeat patient(diag::kLadderHeartbeatInterval);
+    patient.start();
+    patient.stop();
+    patient.stop();
+    TEST_ASSERT(patient.lines_printed() == 0);
+    {
+        diag::LadderHeartbeat scoped(diag::kLadderHeartbeatInterval);
+        scoped.start();
+    }
+    // A heartbeat that never started stops as well.
+    diag::LadderHeartbeat idle(diag::kLadderHeartbeatInterval);
+    idle.stop();
+    std::cout << "  Heartbeat thread: PASS" << std::endl;
+}
+
 } // namespace
 
 int main() {
@@ -596,6 +782,9 @@ int main() {
     failed += !gnfs::test::run_case(test_attempt_tracker);
     failed += !gnfs::test::run_case(test_selection_comparison);
     failed += !gnfs::test::run_case(test_truncate_utf8);
+    failed += !gnfs::test::run_case(test_heartbeat_line);
+    failed += !gnfs::test::run_case(test_heartbeat_log_summary);
+    failed += !gnfs::test::run_case(test_heartbeat_thread);
 
     if (failed != 0) {
         std::cout << failed << " test case(s) failed" << std::endl;

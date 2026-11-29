@@ -8,6 +8,10 @@
 //      produces no report.
 //   3. Pipeline::extract_factors reports a failed rational or algebraic
 //      square root as one WARN log that names the dependency and the reason.
+//   4. Pipeline::extract_factors reports a dependency whose square roots both
+//      succeed but whose GCDs are all trivial as one WARN log, for a single
+//      dependency and for an XOR pair, and the ladder diagnostics classify
+//      that log as gcd_trivial.
 
 #include <gnfs/api/pipeline.hpp>
 #include <gnfs/api/progress.hpp>
@@ -17,6 +21,7 @@
 #include <gnfs/factor_base/factor_base.hpp>
 #include <gnfs/linalg/sparse_matrix.hpp>
 
+#include "support/ladder_diagnostics.hpp"
 #include "support/test_check.hpp"
 
 #include <iostream>
@@ -35,6 +40,9 @@ using gnfs::core::Integer;
 using gnfs::core::Relation;
 using gnfs::factor_base::FactorBase;
 using gnfs::linalg::SparseMatrix;
+
+// The helpers behind the diagnostics of the evidence ladder.
+namespace diag = gnfs::tests::support;
 
 // One report as a Pipeline log callback receives it.
 struct LogRecord {
@@ -158,6 +166,12 @@ Relation unit_rational_relation(const gnfs::core::PolynomialContext& ctx) {
     return Relation(ctx.m().to_int64() + 1, 1);
 }
 
+// N = 1000003 * 1000033. N is odd, so gcd(2, N) = 1. Its size matters too:
+// the square root code accepts a candidate only by comparing Y(m)^2 with the
+// product at m modulo N, and among the 65536 candidates of the Couveignes
+// sign search a wrong one can pass that comparison for a tiny N such as 143.
+const Integer kSquareRootModulus("1000036000099");
+
 void test_rational_sqrt_failure_is_logged() {
     std::cout << "Testing rational sqrt failure is logged...\n";
 
@@ -257,6 +271,76 @@ void test_xor_dependency_failure_is_logged() {
     std::cout << "  PASSED\n";
 }
 
+void test_trivial_gcd_failure_is_logged() {
+    std::cout << "Testing trivial GCD failure is logged...\n";
+
+    Pipeline pipeline(kSquareRootModulus);
+    const auto ctx = pipeline.select_polynomial();
+    std::vector<LogEntry> logs;
+    pipeline.set_log_callback([&](const LogEntry& entry) { logs.push_back(entry); });
+
+    // The dependency selects two copies of the relation, so the rational
+    // square root is 1 and the algebraic square root is m + 1 - alpha or its
+    // negative, which is 1 or -1 at m. Every GCD of N with 1 - Y and 1 + Y
+    // is then 1 or N.
+    const Relation relation = unit_rational_relation(ctx);
+    Pipeline::MatrixResult matrix_result;
+    matrix_result.matrix = SparseMatrix(2, 0);
+    matrix_result.dependencies = {{true, true}};
+    matrix_result.relations = {relation, relation};
+    const FactorBase empty_factor_base;
+
+    const auto result = pipeline.extract_factors(matrix_result, empty_factor_base, ctx);
+
+    GNFS_TEST_CHECK(!result.success);
+    GNFS_TEST_CHECK(result.factors.empty());
+    GNFS_TEST_CHECK(logs.size() == 2);
+    GNFS_TEST_CHECK(is_log(logs[0], LogLevel::Warn, Phase::SquareRoot,
+                           "Square roots succeeded but both gcds are trivial for dependency 1/1"));
+    GNFS_TEST_CHECK(
+        is_log(logs[1], LogLevel::Warn, Phase::FactorExtraction, "No non-trivial factor found"));
+    const auto match = diag::classify_sqrt_failure_log(logs[0], false);
+    GNFS_TEST_CHECK(match.has(diag::SqrtFailureCategory::GcdTrivial));
+    std::cout << "  PASSED\n";
+}
+
+void test_xor_trivial_gcd_failure_is_logged() {
+    std::cout << "Testing XOR dependency with trivial GCDs is logged...\n";
+
+    Pipeline pipeline(kSquareRootModulus);
+    const auto ctx = pipeline.select_polynomial();
+    std::vector<LogEntry> logs;
+    pipeline.set_log_callback([&](const LogEntry& entry) { logs.push_back(entry); });
+
+    // Four rows without columns, each holding one copy of the relation. Each
+    // dependency selects two rows and the pair selects all four, so every
+    // attempt has an even number of copies and both GCDs are trivial.
+    const Relation relation = unit_rational_relation(ctx);
+    Pipeline::MatrixResult matrix_result;
+    matrix_result.matrix = SparseMatrix(4, 0);
+    matrix_result.dependencies = {{true, true, false, false}, {false, false, true, true}};
+    matrix_result.relations = {relation, relation, relation, relation};
+    const FactorBase empty_factor_base;
+
+    const auto result = pipeline.extract_factors(matrix_result, empty_factor_base, ctx);
+
+    GNFS_TEST_CHECK(!result.success);
+    GNFS_TEST_CHECK(result.stats.dependencies_tried == 3);
+    GNFS_TEST_CHECK(logs.size() == 4);
+    GNFS_TEST_CHECK(is_log(logs[0], LogLevel::Warn, Phase::SquareRoot,
+                           "Square roots succeeded but both gcds are trivial for dependency 1/2"));
+    GNFS_TEST_CHECK(is_log(logs[1], LogLevel::Warn, Phase::SquareRoot,
+                           "Square roots succeeded but both gcds are trivial for dependency 2/2"));
+    GNFS_TEST_CHECK(is_log(logs[2], LogLevel::Warn, Phase::SquareRoot,
+                           "Square roots succeeded but both gcds are trivial for XOR "
+                           "dependency 3"));
+    GNFS_TEST_CHECK(
+        is_log(logs[3], LogLevel::Warn, Phase::FactorExtraction, "No non-trivial factor found"));
+    const auto match = diag::classify_sqrt_failure_log(logs[2], false);
+    GNFS_TEST_CHECK(match.has(diag::SqrtFailureCategory::GcdTrivial));
+    std::cout << "  PASSED\n";
+}
+
 } // namespace
 
 int main() {
@@ -269,6 +353,8 @@ int main() {
     test_rational_sqrt_failure_is_logged();
     test_algebraic_sqrt_failure_is_logged();
     test_xor_dependency_failure_is_logged();
+    test_trivial_gcd_failure_is_logged();
+    test_xor_trivial_gcd_failure_is_logged();
 
     std::cout << "\n=== All dependency diagnostics tests PASSED ===\n";
     return 0;

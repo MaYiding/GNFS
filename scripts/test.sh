@@ -288,6 +288,7 @@ ALL_TEST_BINARIES=(
     test_sqrt
     test_sqrt_debug
     test_hensel_parallel
+    test_hensel_product_tree
     test_hensel_product_worker_failure
     test_couveignes_large_class_group
     test_couveignes_parallel
@@ -538,7 +539,8 @@ typeset -a SMOKE_TESTS
 SMOKE_TESTS=("${(@f)$(cat "${PROJECT_ROOT}/scripts/test-catalog/smoke.txt")}")
 
 # ThreadSanitizer 窄通道: 覆盖 util Logger/ThreadPool、候选级 cofactor 调度、
-# structured relation 有界并发和 SIQS shadow 持久消元 worker 的发布/收敛/故障边界。
+# structured relation 有界并发、SIQS shadow 持久消元 worker 的发布/收敛/故障边界,
+# 以及 Hensel 平方根乘积树逐层 worker 的读写隔离。
 # 保持此列表小而明确，
 # 避免把完整 instant 层复制到高成本的 sanitizer 构建。
 typeset -a TSAN_RELATION_TESTS
@@ -560,6 +562,7 @@ TSAN_RELATION_TESTS=(
     test_siqs_shadow_sparse_backend
     test_siqs_shadow_proof_runner
     test_siqs_shadow_proof_observe
+    test_hensel_product_tree
 )
 
 # ── 每个测试的超时秒数 (基于 2026-06-02 macOS Debug/Release 实测) ──
@@ -621,6 +624,7 @@ TEST_TIMEOUT=(
     test_sqrt                10
     test_sqrt_debug          10
     test_hensel_parallel     60
+    test_hensel_product_tree 60
     test_hensel_product_worker_failure 120
     test_couveignes_large_class_group 60
     test_couveignes_parallel 60
@@ -890,6 +894,7 @@ TEST_TIER=(
     test_sqrt                "instant"
     test_sqrt_debug          "instant"
     test_hensel_parallel     "instant"
+    test_hensel_product_tree "instant"
     test_hensel_product_worker_failure "fast"
     test_couveignes_large_class_group "instant"
     test_couveignes_parallel "instant"
@@ -8712,7 +8717,7 @@ do_list() {
 
     echo ""
     echo "${BOLD}Sanitizer 窄通道:${RESET}"
-    echo "  ${BULLET} ${CYAN}tsan-relation${RESET} — ${#TSAN_RELATION_TESTS[@]} 个 util/cofactor/relation/SIQS 并发边界测试"
+    echo "  ${BULLET} ${CYAN}tsan-relation${RESET} — ${#TSAN_RELATION_TESTS[@]} 个 util/cofactor/relation/SIQS/sqrt 并发边界测试"
     for test in "${TSAN_RELATION_TESTS[@]}"; do
         echo "      ${DIM}${test}${RESET}"
     done

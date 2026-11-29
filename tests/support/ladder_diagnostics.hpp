@@ -4,9 +4,10 @@
 // writes into its record: the classification of the selected polynomial over
 // F2, the classification of the square-root failure logs, the tracking of the
 // attempts that fail without a log, the comparison of two polynomial
-// selections, and the UTF-8 cut of a message sample. The ladder binary runs
-// only nightly and asserts nothing about them, so
-// tests/test_ladder_diagnostics.cpp checks them on every pull request.
+// selections, the UTF-8 cut of a message sample, and the heartbeat line that
+// the ladder prints on stderr. The ladder binary runs only nightly and
+// asserts nothing about them, so tests/test_ladder_diagnostics.cpp checks them
+// on every pull request.
 
 #include <gnfs/api/progress.hpp>
 
@@ -257,6 +258,11 @@ struct F2PolynomialType final {
 // and ends with the reason that the square root code returned.
 constexpr std::string_view kAlgebraicSqrtFailedPrefix = "Algebraic sqrt failed";
 constexpr std::string_view kRationalSqrtFailedPrefix = "Rational sqrt failed";
+// Both square roots succeeded, but gcd(X - Y, N) and gcd(X + Y, N) returned
+// 1 or N, with X the rational and Y the algebraic square root, so the attempt
+// found no factor. The pipeline logs this outcome of a valid dependency as a
+// Warn that names the attempt.
+constexpr std::string_view kGcdTrivialPrefix = "Square roots succeeded but both gcds are trivial";
 // The parity pre-check of the algebraic square root runs before Hensel
 // lifting and rejects the dependency without either square root algorithm.
 constexpr std::string_view kIdealParityReason = "Algebraic ideal powers parity check failed";
@@ -278,8 +284,9 @@ constexpr std::string_view kXorDependencyMessagePrefix = "Trying XOR dependency 
 // emits, and of the attempts that end without one. One message can fall into
 // several categories: an algebraic failure also counts under its reason, and
 // a Couveignes failure counts as a Hensel failure as well unless the process
-// forces the Couveignes path. No log falls into UnloggedFailure;
-// SqrtAttemptTracker derives it from the sequence of attempts.
+// forces the Couveignes path. The GcdTrivial message matches no other
+// category. No log falls into UnloggedFailure; SqrtAttemptTracker derives it
+// from the sequence of attempts.
 enum class SqrtFailureCategory : uint8_t {
     AlgebraicSqrtFailed,
     RationalSqrtFailed,
@@ -287,6 +294,7 @@ enum class SqrtFailureCategory : uint8_t {
     RationalParityFailed,
     CouveignesFailed,
     HenselRelated,
+    GcdTrivial,
     OtherSquareRoot,
     UnloggedFailure,
     Count
@@ -308,6 +316,8 @@ sqrt_failure_category_name(SqrtFailureCategory category) noexcept {
         return "couveignes_failed";
     case SqrtFailureCategory::HenselRelated:
         return "hensel_related";
+    case SqrtFailureCategory::GcdTrivial:
+        return "gcd_trivial";
     case SqrtFailureCategory::OtherSquareRoot:
         return "other_square_root";
     case SqrtFailureCategory::UnloggedFailure:
@@ -341,10 +351,11 @@ struct SqrtFailureMatch final {
 };
 
 // Classifies one log entry of the pipeline. Only a Warn or an Error of the
-// square root stage counts. `force_couveignes` is set when
-// GNFS_FORCE_COUVEIGNES=1 makes the algebraic square root skip Hensel
-// lifting, because a Couveignes failure then no longer implies that Hensel
-// returned no root.
+// square root stage counts, and so does a Warn or an Error that starts with
+// one of the three message texts of Pipeline::extract_factors, whatever its
+// phase. `force_couveignes` is set when GNFS_FORCE_COUVEIGNES=1 makes the
+// algebraic square root skip Hensel lifting, because a Couveignes failure
+// then no longer implies that Hensel returned no root.
 [[nodiscard]] inline SqrtFailureMatch classify_sqrt_failure_log(const gnfs::api::LogEntry& entry,
                                                                 bool force_couveignes) {
     SqrtFailureMatch match;
@@ -354,7 +365,8 @@ struct SqrtFailureMatch final {
     const std::string_view message = entry.message;
     const bool algebraic = message.starts_with(kAlgebraicSqrtFailedPrefix);
     const bool rational = message.starts_with(kRationalSqrtFailedPrefix);
-    if (entry.phase != gnfs::api::Phase::SquareRoot && !algebraic && !rational) {
+    const bool gcd_trivial = message.starts_with(kGcdTrivialPrefix);
+    if (entry.phase != gnfs::api::Phase::SquareRoot && !algebraic && !rational && !gcd_trivial) {
         return match;
     }
 
@@ -367,6 +379,9 @@ struct SqrtFailureMatch final {
     }
     if (rational) {
         count(SqrtFailureCategory::RationalSqrtFailed);
+    }
+    if (gcd_trivial) {
+        count(SqrtFailureCategory::GcdTrivial);
     }
     if (message.find(kIdealParityReason) != std::string_view::npos) {
         count(SqrtFailureCategory::IdealParityPrecheckFailed);
@@ -389,10 +404,11 @@ struct SqrtFailureMatch final {
 
 // Tracks the attempts of the factor extraction and counts the failures among
 // them that leave no log. Pipeline::extract_factors logs a failed square
-// root, but it logs nothing when both square roots succeed and every GCD is
-// trivial or when a dependency fails its verification first. Such an attempt
-// is known only because the next attempt, or the end of a run without
-// factors, follows it without a failure log in between.
+// root, and it logs a dependency whose square roots both succeed but whose
+// GCDs are all trivial. It logs nothing when a dependency fails its
+// verification first. Such an attempt is known only because the next
+// attempt, or the end of a run without factors, follows it without a failure
+// log in between.
 class SqrtAttemptTracker final {
 public:
     // Feeds one progress message of the pipeline.
@@ -534,6 +550,63 @@ enum class PolynomialMatch : uint8_t {
         --end;
     }
     return text.substr(0, end);
+}
+
+// ============================================================
+// Heartbeat line
+// ============================================================
+
+// The summary of a log message that the heartbeat line carries: the text on
+// one line, with a CRLF pair, a lone CR, a lone LF, and a tab each replaced by
+// one space, and cut to `max_bytes` at a character boundary. The timestamp of
+// the log entry is left to the caller, because the elapsed time of the
+// heartbeat already dates the line.
+[[nodiscard]] inline std::string heartbeat_log_summary(std::string_view text, size_t max_bytes) {
+    std::string summary;
+    summary.reserve(text.size());
+    for (size_t index = 0; index < text.size(); ++index) {
+        const char character = text[index];
+        // The LF of a CRLF pair belongs to the line break that the CR started.
+        if (character == '\r' && index + 1 < text.size() && text[index + 1] == '\n') {
+            ++index;
+        }
+        const bool whitespace = character == '\r' || character == '\n' || character == '\t';
+        summary += whitespace ? ' ' : character;
+    }
+    return std::string(truncate_utf8(summary, max_bytes));
+}
+
+// One heartbeat line of the ladder, without its line break:
+//
+//   GNFS_E2E_HEARTBEAT elapsed=<seconds> phase=<stage> progress=<percent>% last_log=<summary>
+//
+// `progress` is the phase_progress value of the latest progress event. A value
+// outside 0.0 through 1.0, which includes the -1.0 of an event that estimated
+// nothing, prints `-`, and so do an empty `stage` and an empty `last_log`.
+[[nodiscard]] inline std::string heartbeat_line(long long elapsed_seconds, std::string_view stage,
+                                                double progress, std::string_view last_log) {
+    std::string line = "GNFS_E2E_HEARTBEAT elapsed=";
+    line += std::to_string(elapsed_seconds);
+    line += " phase=";
+    if (stage.empty()) {
+        line += '-';
+    } else {
+        line.append(stage);
+    }
+    line += " progress=";
+    if (progress >= 0.0 && progress <= 1.0) {
+        line += std::to_string(static_cast<long long>(100.0 * progress));
+        line += '%';
+    } else {
+        line += '-';
+    }
+    line += " last_log=";
+    if (last_log.empty()) {
+        line += '-';
+    } else {
+        line.append(last_log);
+    }
+    return line;
 }
 
 } // namespace gnfs::tests::support

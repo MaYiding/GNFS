@@ -41,7 +41,7 @@ Longest measured enabled tests:
 | `slow` | Real GNFS or API pipeline tests. Debug may take 30s to 5min. | Linux Release deep gate, targeted platform-specific PR lanes, nightly, local pre-merge |
 | `heavy` | Long algorithmic or size-sensitive tests. | Manual, the nightly GNFS evidence ladder, never required PR |
 | `bench` | Informational benchmark tests. | Benchmark workflow only, non-blocking |
-| `stress` | 50/60-digit stress tests. | Manual, the non-blocking nightly 50-digit evidence job, or a dedicated long-run workflow |
+| `stress` | 50/60-digit stress tests. | Manual, the non-blocking 50-digit evidence job of a manual nightly run, or a dedicated long-run workflow |
 
 Do not classify a test from Release timing alone. Debug, sanitizer, coverage, Windows, and high CTest parallelism can change runtime by an order of magnitude.
 
@@ -272,6 +272,17 @@ checks a same-instance retry against a known square modulo 65. Its checks stay
 active in Release. A single-worker host verifies the healthy arithmetic result
 but cannot exercise the worker failure. The `JoiningThread` contract separately
 covers indexed launch failures in the reused joined-worker primitive.
+
+The `HenselProductTree` instant contract pins the balanced product tree of the
+Hensel lift to the sequential accumulation it replaced. It compares the tree, on
+one thread and on up to 12 workers, with a sequential reference that calls the
+same `poly_mul_mod` and with an independent schoolbook oracle, for several
+primes, prime-power moduli, degrees, and factor counts from zero to 300. Its
+checks stay active in Release. A single-worker host skips only the worker-path
+comparison. The binary also runs in the narrow ThreadSanitizer lane, which
+reports a race between the workers of one level no matter how the threads are
+scheduled; the value comparison alone only exposes such a race when the
+scheduling happens to show it.
 The `SieveIntegration` fast contract keeps polynomial selection and context
 verification, non-empty special-Q and candidate flow, candidate lattice and
 coprimality invariants, relation classification, and degenerate-region
@@ -332,6 +343,14 @@ The PR CI intentionally has three layers:
      `BWKrylovMmapIntegration` contract. This required end-to-end witness
      exercises the real Win32 raw-mapping and compressed positioned-I/O paths
      through Block Wiedemann.
+   - Windows Release builds with the Ninja generator inside the environment
+     that `vcvarsall.bat` sets up, and every matrix row compiles through
+     ccache. The Windows row installs ccache with Chocolatey and passes it as
+     `CMAKE_CXX_COMPILER_LAUNCHER`. The Visual Studio generators do not read
+     that variable, so ccache can wrap `cl.exe` only from a Makefile or Ninja
+     build. CI therefore no longer exercises the Visual Studio generator. The
+     release workflow builds the Windows package with its own MinGW Ninja
+     build.
    - Linux arm64 runs `instant` as an experimental public-runner signal.
    - Required glibc Linux rows set `GNFS_TEST_REQUIRE_AUTHENTICATED_LINUX=1`, so the sealed-image, same-object, descriptor-closure, and parent-death tests cannot silently skip a disabled authenticated transport.
 2. Linux Release deep gate:
@@ -398,18 +417,20 @@ The `Format` job runs clang-format 18 on every C or C++ file a pull request chan
 The scheduled nightly workflow and the verify-only release phase call the same
 reusable qualification workflow. This keeps expensive coverage outside the
 default pull request matrix while preventing the release path from drifting
-away from nightly evidence. The scheduled and manual nightly run adds two jobs
-of its own, the GNFS evidence ladder described at the end of this section. The
-reusable workflow runs three independent Release jobs: the repository `thorough`
-mode, the structured 120-bit route gate, and the bounded four-special-Q
-50-digit legacy/structured route comparison. The bounded comparison uses a
-900-second timeout for each route; it is not a complete 50-digit factorization
-claim. Successful probes retain the permanent zero-byte OOC coordination locks
-required by the store contract. The Harness removes the private test directory
-only after a no-following, directory-relative check proves that its entries
-are exactly the raw lock and, for the structured route, one precisely named
-structured-output lock. Extra, renamed, linked, symlinked, or nonempty residue
-remains a release failure.
+away from nightly evidence. The nightly run adds jobs of its own, the GNFS
+evidence ladder described at the end of this section: the scheduled run adds
+the three-rung ladder, and a manual run adds the 50-digit evidence job as well
+when its `run_50d` input is selected. The reusable workflow runs three
+independent Release jobs: the repository `thorough` mode, the structured
+120-bit route gate, and the bounded four-special-Q 50-digit legacy/structured
+route comparison. The bounded comparison uses a 900-second timeout for each
+route; it is not a complete 50-digit factorization claim. Successful probes
+retain the permanent zero-byte OOC coordination locks required by the store
+contract. The Harness removes the private test directory only after a
+no-following, directory-relative check proves that its entries are exactly the
+raw lock and, for the structured route, one precisely named structured-output
+lock. Extra, renamed, linked, symlinked, or nonempty residue remains a release
+failure.
 
 Release publication also requires every workflow that was triggered by the
 exact main push to finish successfully. A fixed set of release-critical jobs
@@ -472,21 +493,25 @@ change the authenticated transport ID.
 
 ### Nightly GNFS Evidence Ladder
 
-Two further nightly jobs run beside the reusable qualification jobs. Each one
-checks out `github.sha`, builds only `test_gnfs_e2e_ladder` in Release with
-`GNFS_ENABLE_NATIVE_ARCH=OFF`, and selects its CTests by name. Pull-request CI
-compiles the binary but excludes the `heavy` and `stress` labels, so the rungs
-never run there.
+The nightly workflow defines two further jobs beside the reusable qualification
+jobs. Each one checks out `github.sha`, builds only `test_gnfs_e2e_ladder` in
+Release with `GNFS_ENABLE_NATIVE_ARCH=OFF`, and selects its CTests by name. The
+weekly schedule runs the first only; the second runs only in a manual run that
+selects `run_50d`. Pull-request CI compiles the binary but excludes the `heavy`
+and `stress` labels, so the rungs never run there.
 
 - `gnfs-e2e-ladder` proves that a complete GNFS factorization still succeeds
   above the 25-digit regression level. It runs `GNFS_E2E_Ladder30`,
   `GNFS_E2E_Ladder35`, and `GNFS_E2E_Ladder40`, each with a 1800-second CTest
   timeout, and a failed rung fails the nightly run.
 - `gnfs-50d-evidence` collects experimental evidence for one 50-digit
-  semiprime through the structured route (`GNFS_E2E_50d`, 14400 seconds). The
-  job sets `continue-on-error`, so a timeout, an out-of-memory kill, or a
-  failed factorization is recorded but does not turn the nightly run red. It
-  uploads `build/Testing/Temporary/` on every outcome.
+  semiprime through the structured route (`GNFS_E2E_50d`, 14400 seconds). It
+  runs only when a manual nightly run selects the `run_50d` input, which
+  defaults to false; the weekly schedule leaves it out. The job sets
+  `continue-on-error`, so a timeout, an out-of-memory kill, or a failed
+  factorization is recorded but does not turn the run red. It uploads
+  `build/Testing/Temporary/` on every outcome, and its step summary names the
+  outcome, including a timeout, and reprints the last heartbeat line.
 
 All four CTests are enabled and also carry the `ladder` label, because
 `ctest` offers no option to run a test that is marked `DISABLED` and the jobs
@@ -546,17 +571,22 @@ JSON object fails the step or counts as a failed rung. The object carries:
 The failure categories overlap. `algebraic_sqrt_failed` and
 `rational_sqrt_failed` count every failed square root, while
 `ideal_parity_precheck_failed`, `rational_parity_failed`, `couveignes_failed`,
-and `hensel_related` count the reasons; any other `Warn` or `Error` of that
-stage counts as `other_square_root`. `unlogged_failure` counts the attempts
-that the pipeline logs nothing about: both square roots succeeded and every
-GCD was trivial, or the dependency failed its verification first. The record
-derives it from the progress events, because the next attempt, or the end of
-a run without factors, follows such an attempt without a failure log in
-between. Every attempt before the successful one is therefore either matched
-to a category or counted as `unlogged_failure`. `hensel_related` includes
-every Couveignes failure of a run that does not set `GNFS_FORCE_COUVEIGNES=1`,
-because the algebraic square root reaches Couveignes only after Hensel lifting
-returns no root.
+and `hensel_related` count the reasons. `gcd_trivial` counts the attempts
+whose square roots both succeeded but whose GCDs all returned a trivial
+factor; `Pipeline::extract_factors` logs each of them as one `Warn` whose
+text starts with `Square roots succeeded but both gcds are trivial`. The
+outcome is inherent to the square root, and each valid dependency ends this
+way with probability 1/2 for a semiprime, so a nonzero count is no defect.
+Any other `Warn` or `Error` of that stage counts as `other_square_root`.
+`unlogged_failure` counts the attempts that the pipeline logs nothing about,
+which are the dependencies that fail their verification before either square
+root runs. The record derives it from the progress events, because the next
+attempt, or the end of a run without factors, follows such an attempt without
+a failure log in between. Every attempt before the successful one is
+therefore either matched to a category or counted as `unlogged_failure`.
+`hensel_related` includes every Couveignes failure of a run that does not set
+`GNFS_FORCE_COUVEIGNES=1`, because the algebraic square root reaches
+Couveignes only after Hensel lifting returns no root.
 
 `polynomial_mod2` describes the polynomial that the rung selected. Its values
 come from a second `select_polynomial()` call with the `Config` of the run,
@@ -588,10 +618,38 @@ produced the factors and `null` when GNFS produced none.
 Statistics are `null` when `Pipeline::run()` threw before it published them;
 the stage timings, the structured-route counts, the square-root evidence, and
 the peak RSS stay in the record. A timeout kills the process before it prints,
-so a missing line means that the rung never finished. The time budgets are
-provisional until the first nightly runs report stage wall times. The
-`TIMEOUT` property of each CTest is the effective budget; `ctest --timeout`
-does not override it.
+so a missing line means that the rung never finished. While `Pipeline::run()`
+is in progress, a heartbeat thread therefore prints one line on stderr per
+minute:
+
+```text
+GNFS_E2E_HEARTBEAT elapsed=<seconds> phase=<stage> progress=<percent>% last_log=<summary>
+```
+
+`phase` is the stage that the latest progress event announced, under the names
+of the `stages` object. `progress` is the percent of the latest event that
+estimated one, or `-`. `last_log` is the latest log message on one line, cut
+to 160 bytes at a character boundary. `ctest` prints the stderr of a test that
+it kills at its `TIMEOUT`, so the lines time the stages of a run that never
+reaches its record. The progress and log callbacks only store that state; the
+heartbeat thread prints it. `test_ladder_diagnostics` starts the thread with a
+short interval on every pull request, reads its lines back, and checks that a
+stop joins it.
+
+The `TIMEOUT` property of each CTest is the effective budget; `ctest --timeout`
+does not override it. The time budgets are provisional until the first nightly
+runs report stage wall times. Nightly run `46157249917` of 2026-11-28 is the
+evidence for the 50-digit rung so far. Sieving collected 618,194 raw relations
+with `lp_bits` 23. The structured reduction took 258 seconds and produced
+255,611 rows. The matrix had 211,865 rows and 189,838 columns with 17,029,058
+nonzeros and an excess of 22,027, and structured Gaussian elimination (SGE)
+reduced it to 99,103 rows and 75,096 columns. The run was in the square-root
+stage when the 14400-second timeout ended it: the last line of its log is the
+`[Nguyen]` line of the algebraic square root, a stage that starts only after
+the dependency solver returned. The log carried no timestamps, so the share of
+the stages in those four hours is unknown. The 14400-second budget is
+therefore too small for this route, which is why the job runs only on request
+and why the heartbeat exists.
 
 To add a rung, append the fixture to `kFixtures` in
 `tests/test_gnfs_e2e_ladder.cpp`, register its CTest with its tier, the
@@ -605,8 +663,8 @@ build.
 
 ## ThreadSanitizer Lane
 
-Run the supported utility, candidate, structured-relation, and SIQS shadow race
-detector with:
+Run the supported utility, candidate, structured-relation, SIQS shadow, and
+Hensel product-tree targets under the race detector with:
 
 ```bash
 ./scripts/test.sh tsan-relation
@@ -630,6 +688,7 @@ The runner uses a dedicated `build-tsan-relation` Debug directory, disables nati
 - `test_siqs_shadow_linear_algebra`
 - `test_siqs_shadow_proof_runner`
 - `test_siqs_shadow_proof_observe`
+- `test_hensel_product_tree`
 
 The binaries run serially with a default 120-second timeout per binary. An explicit `--timeout` overrides that default. The Linux CI job has a separate 20-minute outer timeout, so configuration or compilation cannot leave the lane unbounded.
 
