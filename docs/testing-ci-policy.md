@@ -337,7 +337,7 @@ The PR CI intentionally has three layers:
      `scripts/test.sh run` steps. They are `slow` entries, so the label filter
      does not select them.
    - macOS Release also passes a thin link-time optimization (ThinLTO) cache
-     directory to the linker and saves it with `actions/cache`, because the
+     directory to the linker and caches it with `actions/cache`, because the
      ThinLTO links of the 279 executables still take about seven and a half
      minutes when ccache answers every compile.
    - Windows Release runs `instant` plus the targeted fast
@@ -377,6 +377,16 @@ The PR CI intentionally has three layers:
      its 80-child durable-publication campaign without changing child deadlines
      or the `fast` tier.
    - Proves that the ordinary POSIX path transport builds and runs on musl, while production campaign admission rejects the unavailable authenticated profile without creating the journal lock, header, artifact entries, or launch marker.
+
+Every cache step of `.github/workflows/ci.yml` is an `actions/cache/restore` step that runs on every ref, followed by an `actions/cache/save` step with the same key and path that runs on `main` alone (`github.ref == 'refs/heads/main'`). A pull request therefore restores the newest entry of the default branch, through its exact key or the `restore-keys` prefix, and writes no entry. The repository shares one 10 GB cache quota, from which GitHub evicts the least recently used entry, and an entry under `refs/pull/<number>/merge` serves only that pull request. A pull request used to save about 2.6 GB per CI round (the ccache directories, the vcpkg binary cache, and the ThinLTO cache), so three pull requests running at the same time exceeded the quota, evicted the entries of `main`, and left the next pull request with a cold build: the Windows row of PR #455 answered 0 of 390 compiles from ccache and built for 23 minutes, against 1 minute and 22 seconds for a job with a warm cache (2026-11-29). A push to `dev` restores the entries of `main` in the same way and saves none.
+
+To measure a warm cache in the scope of `main` itself, run the workflow on `main` twice in a row:
+
+```bash
+gh workflow run ci.yml --ref main
+```
+
+The first run restores the newest entries of `main` and saves entries for the current source hash, and the second run hits those keys exactly. The run of a pull request shows a different state: it restores the newest entry of `main` by the `restore-keys` prefix whenever its sources differ, so its hit counts describe the entries of `main`, and it adds nothing to the quota.
 
 Test checks are active in Release builds as well: tests use `TEST_ASSERT` or `GNFS_TEST_CHECK` instead of `assert()`, so every Release row above verifies the same conditions as a Debug run of the same test.
 
