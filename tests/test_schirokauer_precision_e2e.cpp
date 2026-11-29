@@ -311,8 +311,8 @@ FactorResult run(RunEvidence& evidence) {
 
 void verify(const FactorResult& result, const RunEvidence& evidence) {
     const Integer n{std::string(kN)};
-    const Integer expected_p(std::string(kExpectedP));
-    const Integer expected_q(std::string(kExpectedQ));
+    const Integer expected_p{std::string(kExpectedP)};
+    const Integer expected_q{std::string(kExpectedQ)};
     const FactorStats& stats = result.stats;
 
     if (evidence.degenerate_rows.has_value()) {
