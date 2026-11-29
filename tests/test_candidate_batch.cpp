@@ -299,6 +299,15 @@ void test_worker_and_chunk_invariance(const Fixture& fixture) {
                     "candidate batch step timings lost a candidate");
             require(timings.accepted == accepted,
                     "candidate batch step timings miscount the accepted candidates");
+            // (-112, 3) and (83, 1) share a factor with N, (-61, 1) leaves
+            // the prime 67 above the large-prime bound of 50, and (81, 1)
+            // leaves 283 above it on the algebraic side, so the four
+            // rejections split by step.
+            require(timings.gcd_rejects == 2, "batch step timings lost a gcd rejection");
+            require(timings.special_q_rejects == 0 && timings.rational_fast_rejects == 0,
+                    "batch step timings miscount the rejections that do not occur");
+            require(timings.rational_classify_rejects == 1 && timings.algebraic_rejects == 1,
+                    "batch step timings miscount the classify rejections");
             uint64_t rejected = timings.gcd_rejects + timings.special_q_rejects;
             rejected += timings.rational_fast_rejects + timings.rational_classify_rejects;
             rejected += timings.algebraic_rejects;

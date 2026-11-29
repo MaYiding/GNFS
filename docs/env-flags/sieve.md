@@ -308,11 +308,13 @@ RSS 采样策略为 `first_max_candidates`。Pipeline 只在当前批次候选�
   `fb.sieve_algebraic_count()`，`lp_bound` 是 `Cofactorizer` 实际使用的 `large_prime_bound`。
   `GNFS_DISTRIBUTED_SIEVE_WORKERS` 启用时不走本地 route，这一行不出现；没有做余因子分解的
   阶段各计数为 0。
-- **测试**：`tests/test_cofactor.cpp` 核对新计数器与原有 `stats()` 的划分一致；
-  `tests/test_candidate_batch.cpp` 核对批次结果把每个候选恰好计一次，带种子的路径计数相同；
-  `tests/test_api.cpp` 的 `test_pipeline_step_by_step` 核对这行日志出现一次、候选数与
-  `candidates_total` 一致；`tests/test_ladder_diagnostics.cpp` 解析它。阶梯记录把它写进
-  `cofactor_timings`，字段见 [testing-ci-policy.md](../testing-ci-policy.md)。
+- **测试**：`tests/test_cofactor.cpp` 用一组在各步被拒绝的候选核对新计数器与原有 `stats()`
+  的划分一致，并核对 `reset_stats()` 同时清空两组计数；`tests/test_candidate_batch.cpp` 核对
+  批次结果把每个候选恰好计一次、每个拒绝落在它那一步，带种子的路径计数相同；
+  `tests/test_integration.cpp` 核对被 $N$ 整除的候选计入 `gcd`；`tests/test_api.cpp` 的
+  `test_pipeline_step_by_step` 核对这行日志出现一次、候选数与 `candidates_total` 一致；
+  `tests/test_ladder_diagnostics.cpp` 解析它。阶梯记录把它写进 `cofactor_timings`，字段见
+  [testing-ci-policy.md](../testing-ci-policy.md)。
 
 ## Distributed Sieve Route (`GNFS_DISTRIBUTED_SIEVE_WORKERS`)
 

@@ -1139,6 +1139,56 @@ void test_special_q_root_identity_validation() {
     std::cout << "  Special-Q root identity validation: PASSED" << std::endl;
 }
 
+// The step timings name the step that rejected each candidate. One fixture
+// reaches every rejection count but the two that the construction of the
+// relation can cause: f(x) = x^2 + 5 with N = 15 and m = 5, an empty factor
+// base, and a large-prime bound of 10 with one and two large primes allowed.
+// The rational value is a - 5b and the algebraic norm is a^2 + 5b^2, and the
+// empty factor base leaves both undivided.
+void test_cofactorizer_step_rejection_counts() {
+    std::cout << "Testing Cofactorizer step rejection counts..." << std::endl;
+
+    core::PolynomialContext ctx(core::Integer(15),
+                                {core::Integer(5), core::Integer(0), core::Integer(1)},
+                                core::Integer(5));
+    CHECK(ctx.verify());
+    const factor_base::FactorBase fb(core::FactorBaseParams{2, 2, 10});
+    CofactorizerConfig config;
+    config.large_prime_bound = 10;
+    Cofactorizer cofactorizer(ctx, fb, config);
+
+    // |8 - 5| = 3 shares a factor with N.
+    CHECK(!cofactorizer.verify(8, 1).has_value());
+    // 106 - 5 = 101 lies above the square of the bound: the fast rejection.
+    CHECK(!cofactorizer.verify(106, 1).has_value());
+    // 58 - 5 = 53 is a prime between the bound and its square: TooLarge.
+    CHECK(!cofactorizer.verify(58, 1).has_value());
+    // 12 - 5 = 7 is a large prime, but 5 is no root of f modulo 7, so the
+    // norm 149 is not divisible by the special-q prime.
+    CHECK(!cofactorizer.verify(12, 1, 7, 5).has_value());
+    // The rational value is 1 and the norm 36 + 5 = 41 is a prime above the bound.
+    CHECK(!cofactorizer.verify(6, 1).has_value());
+    // The rational value is the large prime 7 and the norm 149 lies above the square.
+    CHECK(!cofactorizer.verify(12, 1).has_value());
+    // The rational value -4 is 2^2 and the norm 1 + 5 = 6 is 2 * 3.
+    CHECK(cofactorizer.verify(1, 1).has_value());
+    // A pair that is not coprime returns before the first step.
+    CHECK(!cofactorizer.verify(6, 2).has_value());
+
+    const auto step = cofactorizer.step_timings();
+    CHECK(step.total == 8 && step.accepted == 1);
+    CHECK(step.gcd_rejects == 1 && step.rational_fast_rejects == 1);
+    CHECK(step.rational_classify_rejects == 1 && step.special_q_rejects == 1);
+    CHECK(step.algebraic_rejects == 2);
+    // The statistics count the same rejections by side; a gcd rejection
+    // precedes both sides.
+    const auto snapshot = cofactorizer.stats();
+    CHECK(snapshot.total_candidates == 8 && snapshot.lucky_factor_hits == 1);
+    CHECK(snapshot.rational_rejects == 2 && snapshot.algebraic_rejects == 3);
+
+    std::cout << "  Cofactorizer step rejection counts: PASSED" << std::endl;
+}
+
 void test_special_q_valuation_chunks() {
     // f(x) = (x-2)^2 + c(x-2) + norm. Choosing c = 1 + (norm mod (6*91))
     // gives f(1) = 0 mod N, with roots 1 mod 2 and 1,2 mod 3.
@@ -1388,6 +1438,7 @@ int main() {
     failed += !run_case(test_factor_base_params_uint64_lpb);
     failed += !run_case(test_cofactorizer_large_prime_storage);
     failed += !run_case(test_special_q_root_identity_validation);
+    failed += !run_case(test_cofactorizer_step_rejection_counts);
     failed += !run_case(test_explicit_empty_algebraic_prefix);
     failed += !run_case(test_compute_alg_lp_root_projective);
     failed += !run_case(test_compute_alg_lp_root_input_guards);
