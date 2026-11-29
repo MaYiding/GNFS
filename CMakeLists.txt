@@ -176,13 +176,14 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # follows the target options on the command line, so no target could opt out of
 # add_compile_options(-flto=...), and every test executable repeated the
 # whole-program optimization of gnfs_core. Those links dominated the Release
-# CI builds. LTO now covers the gnfs executable, the tests listed in
-# GNFS_LTO_TEST_TARGETS, and the test executables that stamp the build type
-# into their records; the remaining tests link the native code of the core
-# libraries. The product keeps LTO because it is shipped. The end-to-end tests
-# keep it so that each CI round still links and runs the product configuration,
-# and the benchmarks and evidence probes keep it because their records must
-# come from the product configuration. The remaining tests check behavior, and
+# CI builds. With GCC and Clang, LTO now covers the gnfs executable, the
+# tests listed in GNFS_LTO_TEST_TARGETS, and the test executables that stamp
+# the build type into their records; the remaining tests link the native code
+# of the core libraries. With MSVC it covers the gnfs executable alone. The
+# product keeps LTO because it is shipped. The end-to-end tests keep it so
+# that each CI round still links and runs the product configuration, and the
+# benchmarks and evidence probes keep it because their records must come
+# from the product configuration. The remaining tests check behavior, and
 # their outcome does not depend on cross-module optimization. The toolchain
 # conditions are unchanged: Release builds only, ThinLTO for Clang on macOS,
 # -flto=auto for GCC, and /GL with /LTCG for MSVC.
@@ -196,16 +197,25 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # the native links.
 #
 # With MSVC, the static libraries never receive /GL. They consist of plain
-# object files, so every test links them natively and the installed
-# gnfs_core.lib carries no /GL object. The /GL code comes from the object
+# object files, so the installed gnfs_core.lib carries no /GL object, and
+# every test executable links them natively: a test compiles without /GL,
+# links without /LTCG, and does not link gnfs_lto_objects. Only the gnfs
+# executable is optimized at link time. Its /GL code comes from the object
 # library gnfs_lto_objects, which compiles the sources of both libraries with
-# the same usage requirements. gnfs_enable_lto() adds it to the gnfs executable
-# and to the test executables that keep LTO, and /LTCG optimizes their code
-# together. /LTCG:OFF is not an alternative. The MSVC linker processes /GL
-# objects slowly in a link that does not run /LTCG, so a CI build with
-# /LTCG:OFF linked about 1.4 test executables per minute (12 to 16 per 10
-# minutes) where /LTCG links about 10 per minute (268 in 31 minutes), and the
-# Windows job hit its timeout.
+# the same usage requirements. gnfs_enable_lto() adds it to the gnfs
+# executable, and /LTCG optimizes their code together. The tests stay out
+# because their /LTCG links cost time that the CI row never used. In a
+# warm-cache run of the Windows CI build, where ccache answered 389 of 389
+# compiles, about 36 /LTCG links of test executables took 40 to 84 seconds
+# each and about nine tenths of the 14.9-minute build step (16.4 minutes for
+# the job). The Windows CI row runs the instant tier and one fast contract,
+# and no test executable that kept LTO is in either, so the workflow now
+# runs the product configuration itself with scripts/release_smoke.py.
+# Keeping /GL in the libraries and linking the tests with /LTCG:OFF is not an
+# alternative. The MSVC linker processes /GL objects slowly in a link that
+# does not run /LTCG, so a CI build with /LTCG:OFF linked about 1.4 test
+# executables per minute (12 to 16 per 10 minutes) where /LTCG links about
+# 10 per minute (268 in 31 minutes), and the Windows job hit its timeout.
 set(_gnfs_lto_compile_flag "")
 set(_gnfs_lto_link_flag "")
 if(CMAKE_BUILD_TYPE STREQUAL "Release")
@@ -600,12 +610,13 @@ if(HAVE_NTL)
     target_compile_definitions(gnfs_core PUBLIC GNFS_HAVE_NTL=1)
 endif()
 
-# MSVC: the /GL objects for the gnfs executable and for the test executables
-# that keep LTO; see "Link-Time Optimization (LTO)". The sources are the
-# sources of the two libraries, read back from the targets so that each list
-# exists once. Linking gnfs_core gives the objects the usage requirements of
-# both libraries, because the interface of gnfs_core carries its own settings
-# and those of gnfs_util. The object library is not installed.
+# MSVC: the /GL objects for the gnfs executable. Test executables link them
+# only when every test executable takes part in LTO; see "Link-Time
+# Optimization (LTO)". The sources are the sources of the two libraries, read
+# back from the targets so that each list exists once. Linking gnfs_core gives
+# the objects the usage requirements of both libraries, because the interface
+# of gnfs_core carries its own settings and those of gnfs_util. The object
+# library is not installed.
 if(MSVC AND _gnfs_lto_compile_flag)
     get_target_property(GNFS_UTIL_SOURCES gnfs_util SOURCES)
     get_target_property(GNFS_CORE_SOURCES gnfs_core SOURCES)
@@ -3786,15 +3797,16 @@ if(GNFS_BUILD_TESTS)
     # objects natively there.
     #
     # MSVC needs no option. The static libraries consist of plain object
-    # files there, and gnfs_lto_objects holds the /GL code for the test
-    # executables that keep LTO. An earlier version of this policy kept /GL
-    # in the libraries and linked the other tests with /LTCG:OFF. That was
-    # slower than /LTCG: the MSVC linker processes /GL objects slowly in a
-    # link that does not run /LTCG. A CI build with /LTCG:OFF linked 12 to 16
-    # test executables per 10 minutes, against 268 in 31 minutes with /LTCG,
-    # and the Windows job hit its timeout. cl.exe is not probed because it
-    # needs the Visual Studio environment that execute_process() cannot
-    # provide.
+    # files there, so a test that leaves LTO links their native code.
+    # gnfs_lto_objects holds the /GL code for the gnfs executable. A test
+    # executable links it only in a build where every test executable takes
+    # part in LTO. An earlier version of this policy kept /GL in the
+    # libraries and linked the other tests with /LTCG:OFF. That was slower
+    # than /LTCG: the MSVC linker processes /GL objects slowly in a link that
+    # does not run /LTCG. A CI build with /LTCG:OFF linked 12 to 16 test
+    # executables per 10 minutes, against 268 in 31 minutes with /LTCG, and
+    # the Windows job hit its timeout. cl.exe is not probed because it needs
+    # the Visual Studio environment that execute_process() cannot provide.
     #
     # The capability is probed at configure time because the linker takes part
     # in it: compile one function with the LTO and fat options, then link its
@@ -3871,7 +3883,8 @@ if(GNFS_BUILD_TESTS)
         if(NOT GNFS_TESTS_LINK_NATIVE)
             message(STATUS "GNFS LTO: tests participate in LTO (fat LTO objects unavailable)")
         elseif(MSVC)
-            message(STATUS "GNFS LTO: tests link native objects (plain libraries)")
+            message(STATUS "GNFS LTO: tests link native objects (plain libraries); "
+                "only the gnfs executable is optimized at link time")
         else()
             message(STATUS "GNFS LTO: tests link native objects (fat LTO objects)")
         endif()
@@ -3898,7 +3911,8 @@ if(GNFS_BUILD_TESTS)
     # such as the checkpoint resume test, a test that only prints
     # informational timings, and a test that calls the API for another purpose
     # stay out. An unknown name is an error: a renamed test must not drop out
-    # of LTO silently.
+    # of LTO silently. With MSVC the list changes no link, because no test
+    # executable takes part in LTO there; the name check below still runs.
     set(GNFS_LTO_TEST_TARGETS
         test_gnfs_e2e
         test_gnfs_e2e_ladder
@@ -3948,6 +3962,19 @@ if(GNFS_BUILD_TESTS)
         # Every test executable takes part in LTO, as it did before LTO became
         # a per-target property.
         set(_gnfs_lto_targets ${_gnfs_test_executables})
+    elseif(MSVC)
+        # With MSVC no test executable takes part in LTO, whatever its name
+        # or its definitions say. Each /LTCG link of a test executable took
+        # 40 to 84 seconds. A warm-cache Windows CI build spent about nine
+        # tenths of its 14.9-minute build step (16.4 minutes for the job) on
+        # about 36 of them. The Windows CI row runs the instant tier and one
+        # fast contract, and neither holds an executable that the next
+        # branch selects, so the links built binaries that the row never ran.
+        # The workflow runs the product configuration instead, with
+        # scripts/release_smoke.py on the gnfs executable. The empty list
+        # leaves every test with plain objects: no /GL, no /LTCG, and no link
+        # to gnfs_lto_objects.
+        set(_gnfs_lto_targets "")
     else()
         set(_gnfs_lto_targets ${GNFS_LTO_TEST_TARGETS})
         # An executable that stamps the build type into its records produces
