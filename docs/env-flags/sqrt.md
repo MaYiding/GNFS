@@ -27,14 +27,24 @@ unset GNFS_SQRT_HENSEL_THREADS           # same as N=1
   compute_product_mod_parallel), 受 `inner_threads = hw / min(outer, K)` 限制
   保持 `outer * inner <= hw` 不超订. 关系乘积 `compute_product_mod_parallel`
   是自底向上的平衡乘积树 (2026-11-29 起; 此前按线程数切块、块内逐因子顺序
-  累乘): 每层从当前层读相邻两个节点, 用 `poly_mul_mod` 乘起来写进新的一层,
-  旧层随即释放, 节点数逐层减半; 每层的两两乘法用 `run_joined_worker_group`
-  并行, worker 只读当前层、各写新层的一个槽位, 线程数上限仍是
-  `inner_threads`; 因子数小于 `threads * 50` 时单线程. verbose 下每个素数
-  多打印两行: `[Hensel] Product tree: ... levels, ... ms`, 以及
-  `[Hensel] Product tree levels: L0=<节点数>x<毫秒>ms L1=...`, 后者逐层给出
-  该层开始时的节点数与该层的耗时 (建叶与根的规范化不计入任何一层, 所以各层
-  耗时之和小于整棵树的耗时). Nguyen 路线求出结果时 `HenselSqrt::compute()`
+  累乘): 每层从当前层读相邻两个节点, 乘起来写进新的一层, 旧层随即释放,
+  节点数逐层减半. 乘法分两种 (2026-11-30 起): 节点的每个系数都短于模数位数的
+  一半时, 它是小系数节点, 两个小系数节点用 `poly_mul_small` 相乘, 即精确整数
+  运算、按 f 降次、不对模数取模; 降次的每一步把元素乘上首项系数 f[d], 节点
+  记下步数, 到根再乘回 f[d]^E 的逆元. 节点超出这个界后规范化到
+  `[0, modulus)`, 之后用 `poly_mul_mod`. 低层节点的系数每层只增长一个因子的
+  大小, 所以一棵树里只有顶部几层的节点是全尺寸的; 此前从第二层起几乎每个
+  节点都是.
+  线程: 每层的两两乘法用 `run_joined_worker_group` 并行, worker 只读当前层、
+  各写新层的一个槽位, 线程数上限仍是 `inner_threads`; 因子数小于
+  `threads * 50` 时单线程; 一层的节点对数乘以节点系数位数 (至少按 64 计) 低于
+  `HenselSqrt::PRODUCT_TREE_SERIAL_WORK_BITS` (2^18) 时, 该层留在调用线程上.
+  这个估计只依赖数据, 起不起线程不改变结果. verbose 下每个素数多打印两行:
+  `[Hensel] Product tree: ... levels, ... ms`, 以及
+  `[Hensel] Product tree levels: L0=<节点数>x<毫秒>ms(small=<小系数节点数>,full=<全尺寸节点数>,workers=<线程数>) L1=...`,
+  后者逐层给出该层开始时的节点数、该层的耗时、其中小系数节点与全尺寸节点的
+  数量, 以及相乘该层的线程数 (建叶与根的规范化不计入任何一层, 所以各层耗时
+  之和小于整棵树的耗时). Nguyen 路线求出结果时 `HenselSqrt::compute()`
   在 `compute() total` 之后多打一行
   `[Hensel] compute() breakdown: product_tree=<毫秒>ms lifts=<毫秒>ms combine=<毫秒>ms`:
   三段依次是各素数乘积树之和、各素数乘积树之后到该 lift 返回的 Newton 提升
@@ -50,7 +60,10 @@ inputs, sequential 与 parallel 路径产物完全相同, downstream CRT/sign-se
 输出 sqrt(N) 严格一致. 由 `tests/test_hensel_parallel.cpp` 强制覆盖 (N=1
 vs N=2 / N=4 bit-for-bit assert). 环 $Z[x]/(f, p^{2^k})$ 的乘法可交换、可
 结合, 所以乘积树与被替换的顺序累乘逐位相同; `tests/test_hensel_product_tree.cpp`
-在若干素数、模数、次数与因子数下把它钉在测试里保留的顺序参照上.
+在若干素数、模数、次数与因子数下把它钉在测试里保留的顺序参照上. 小系数路径
+不改变这一点: 缩放与逆元修正把元素还原, 惰性素数又不整除 f[d]; 同一个测试对
+首一多项式与首项系数为 12、60 的多项式比较默认阈值的树、阈值取 0 的全模树与
+顺序参照, 三者逐位相同.
 
 **ROI 与定位**:
 - 主要 ROI: 大 K 大 ab_pairs 时 Phase 7 wall-time 由 3 倍 single-prime
