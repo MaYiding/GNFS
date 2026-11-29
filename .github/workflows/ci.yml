@@ -22,9 +22,10 @@ jobs:
     continue-on-error: ${{ matrix.experimental }}
     timeout-minutes: ${{ matrix.timeout_minutes }}
     env:
-      # ccache on the POSIX rows. The directory stays inside the workspace so
-      # actions/cache can persist it, and the size cap keeps the five POSIX
-      # rows well below the 10 GB that all caches of this repository share.
+      # ccache on the POSIX rows and on the Windows row. The directory stays
+      # inside the workspace so actions/cache can persist it, and the size cap
+      # keeps the six rows below the 10 GB that all caches of this repository
+      # share.
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_MAXSIZE: 1G
     strategy:
@@ -96,15 +97,15 @@ jobs:
     # the sources and dependency headers newer than the restored objects.
     # ccache keys on preprocessed content instead, so entries accumulate
     # across commits. The key names the row and its sources; restore-keys
-    # takes the newest entry of the row when the source hash is new.
-    - name: Restore ccache (POSIX)
-      if: runner.os != 'Windows'
+    # takes the newest entry of the row when the source hash is new. The
+    # Windows row leaves matrix.cxx_compiler empty, so its key names msvc.
+    - name: Restore ccache
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ env.CCACHE_DIR }}
-        key: ccache-${{ matrix.os }}-${{ runner.arch }}-${{ matrix.cxx_compiler }}-${{ matrix.build_type }}-${{ hashFiles('CMakeLists.txt', 'include/**', 'src/**', 'tests/**') }}
+        key: ccache-${{ matrix.os }}-${{ runner.arch }}-${{ matrix.cxx_compiler || 'msvc' }}-${{ matrix.build_type }}-${{ hashFiles('CMakeLists.txt', 'include/**', 'src/**', 'tests/**') }}
         restore-keys: |
-          ccache-${{ matrix.os }}-${{ runner.arch }}-${{ matrix.cxx_compiler }}-${{ matrix.build_type }}-
+          ccache-${{ matrix.os }}-${{ runner.arch }}-${{ matrix.cxx_compiler || 'msvc' }}-${{ matrix.build_type }}-
 
     # ThinLTO results of the macOS Release row. Under Apple clang a Release
     # build links every executable as its own ThinLTO link, so the core library
@@ -150,6 +151,71 @@ jobs:
       if: runner.os == 'macOS'
       run: |
         brew install gmp ntl ccache
+
+    # ── Windows: ccache and the MSVC developer environment ──
+    # The POSIX rows get their compiles from ccache, and the Windows row used
+    # to compile every test translation unit with MSVC on each run. ccache
+    # supports cl.exe as a compiler launcher, and the Release configuration
+    # writes no /Zi debug information, so the launcher needs no workaround for
+    # it. Chocolatey does not refresh PATH of the current session, so the
+    # step locates the executable itself, publishes its absolute path to the
+    # build step as CCACHE_EXE, and fails when it cannot find it.
+    - name: Install ccache (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        choco install ccache --yes --no-progress
+        if ($LASTEXITCODE -ne 0) {
+          throw "Chocolatey ccache install failed with exit code $LASTEXITCODE"
+        }
+
+        $chocoRoot = if ($env:ChocolateyInstall) { $env:ChocolateyInstall } else { Join-Path $env:ProgramData "chocolatey" }
+        $ccacheExe = @(
+          (Join-Path $chocoRoot "lib\ccache\tools\ccache.exe"),
+          (Join-Path $env:ProgramFiles "ccache\ccache.exe"),
+          (Join-Path $chocoRoot "bin\ccache.exe")
+        ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+        if (-not $ccacheExe) {
+          $ccacheExe = Get-ChildItem -LiteralPath (Join-Path $chocoRoot "lib\ccache") -Filter "ccache.exe" -File -Recurse -ErrorAction SilentlyContinue |
+            Select-Object -First 1 -ExpandProperty FullName
+        }
+        if (-not $ccacheExe) {
+          throw "ccache.exe was not found under $chocoRoot after choco install ccache"
+        }
+
+        echo "CCACHE_EXE=$ccacheExe" >> $env:GITHUB_ENV
+        echo (Split-Path -Parent $ccacheExe) >> $env:GITHUB_PATH
+        & $ccacheExe --version
+        if ($LASTEXITCODE -ne 0) {
+          throw "ccache --version failed with exit code $LASTEXITCODE"
+        }
+
+    # The Ninja generator needs the MSVC environment that vcvarsall.bat sets
+    # up (PATH, INCLUDE, and LIB). Environment variables do not cross step
+    # boundaries, so this step only locates the installation; the build step
+    # calls vcvarsall.bat itself before it configures and builds.
+    - name: Locate Visual Studio (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+        if (!(Test-Path -LiteralPath $vswhere -PathType Leaf)) {
+          throw "vswhere.exe is missing: $vswhere"
+        }
+        $installPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if ($LASTEXITCODE -ne 0) {
+          throw "vswhere failed with exit code $LASTEXITCODE"
+        }
+        $installPath = "$installPath".Trim()
+        if (!$installPath) {
+          throw "vswhere found no Visual Studio installation with the x64 C++ toolset"
+        }
+        $vcvarsall = Join-Path $installPath "VC\Auxiliary\Build\vcvarsall.bat"
+        if (!(Test-Path -LiteralPath $vcvarsall -PathType Leaf)) {
+          throw "vcvarsall.bat is missing: $vcvarsall"
+        }
+
+        echo "VS_INSTALL_PATH=$installPath" >> $env:GITHUB_ENV
 
     # ── Windows: vcpkg-based GMP install ──
     # Pin vcpkg instead of using the mutable windows-latest installation. The
@@ -205,7 +271,7 @@ jobs:
           throw "Pinned vcpkg GMP install failed with exit code $LASTEXITCODE"
         }
 
-    # ── Configure: POSIX vs Windows multi-config split ──
+    # ── Configure: POSIX ──
     - name: Configure CMake (POSIX)
       if: runner.os != 'Windows'
       env:
@@ -235,17 +301,6 @@ jobs:
           -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
           -DGNFS_ENABLE_NATIVE_ARCH=OFF \
           "${cmake_args[@]}"
-
-    - name: Configure CMake (Windows)
-      if: runner.os == 'Windows'
-      shell: pwsh
-      run: |
-        cmake -B build `
-          -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} `
-          -DGNFS_ENABLE_NATIVE_ARCH=OFF `
-          -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT\scripts\buildsystems\vcpkg.cmake" `
-          -DVCPKG_TARGET_TRIPLET=x64-windows `
-          -DVCPKG_APPLOCAL_DEPS=OFF
 
     - name: Build (POSIX)
       id: build_posix
@@ -343,16 +398,45 @@ jobs:
           echo "Link time log is missing: ${LINK_TIME_LOG}"
         fi
 
-    - name: Build (Windows)
+    # The Windows row builds with Ninja inside the MSVC developer environment
+    # instead of the default Visual Studio generator. The Visual Studio
+    # generators do not read CMAKE_<LANG>_COMPILER_LAUNCHER, so ccache can
+    # only wrap cl.exe from a Makefile or Ninja build. vcvarsall.bat sets
+    # PATH, INCLUDE, and LIB, which do not cross step boundaries, so this step
+    # configures and builds. vcpkg's per-target applocal hook races when many
+    # executables copy the same GMP DLL into the build directory; it stays
+    # disabled at configure time, and ctest resolves the one shared runtime
+    # directory below instead.
+    - name: Configure and build (Windows)
+      id: build_windows
       if: runner.os == 'Windows'
+      shell: cmd
+      run: |
+        call "%VS_INSTALL_PATH%\VC\Auxiliary\Build\vcvarsall.bat" x64 || exit /b 1
+        where cl >nul 2>&1 || exit /b 1
+        ninja --version || exit /b 1
+        rem The restored directory also carries older counters; start at zero
+        rem so the statistics printed after the build describe this run.
+        "%CCACHE_EXE%" --zero-stats || exit /b 1
+        cmake -B build -G Ninja ^
+          -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} ^
+          -DCMAKE_MAKE_PROGRAM=ninja ^
+          -DCMAKE_CXX_COMPILER=cl ^
+          -DCMAKE_CXX_COMPILER_LAUNCHER="%CCACHE_EXE%" ^
+          -DGNFS_ENABLE_NATIVE_ARCH=OFF ^
+          -DCMAKE_TOOLCHAIN_FILE="%VCPKG_ROOT%\scripts\buildsystems\vcpkg.cmake" ^
+          -DVCPKG_TARGET_TRIPLET=x64-windows ^
+          -DVCPKG_APPLOCAL_DEPS=OFF || exit /b 1
+        cmake --build build --parallel ${{ matrix.build_parallel }} || exit /b 1
+
+    # Hits, misses, and cache size of the Windows row, with the same skip
+    # rule as the POSIX statistics step above.
+    - name: Report ccache statistics (Windows)
+      if: ${{ !cancelled() && steps.build_windows.outcome != 'skipped' }}
       shell: pwsh
-      # vcpkg's per-target applocal hook races when many executables copy the
-      # same GMP DLL into build/Release. The hook is disabled at configure
-      # time; ctest resolves the one shared runtime directory below instead.
-      # With the hook off, four project builds run at once: nearly all of the
-      # time goes to the start-up overhead of one MSBuild project per test
-      # executable, not to code generation.
-      run: cmake --build build --config ${{ matrix.build_type }} --parallel ${{ matrix.build_parallel }}
+      run: |
+        & $env:CCACHE_EXE --version
+        & $env:CCACHE_EXE --show-stats
 
     - name: Run selected tests (POSIX)
       if: runner.os != 'Windows'
@@ -463,8 +547,9 @@ jobs:
         ./scripts/test.sh -t Release --no-build --no-color run \
           test_distributed_sieve_wave_result
 
-    # Windows: multi-config generator places binaries under build/<Config>/,
-    # so we pass -C to ctest and use PowerShell parallel-count syntax.
+    # Windows: the Ninja generator is single-config, so the executables sit in
+    # the build root and ctest takes no -C. The tests link the dynamic CRT and
+    # find the GMP DLL through PATH, so they need no MSVC environment.
     - name: Run selected tests (Windows)
       if: runner.os == 'Windows'
       shell: pwsh
@@ -480,8 +565,7 @@ jobs:
           --label-exclude "slow|heavy|stress|bench|gate" `
           --parallel ${{ matrix.ctest_parallel }} `
           --timeout 300 `
-          --no-tests=error `
-          -C ${{ matrix.build_type }}
+          --no-tests=error
 
     - name: Run Windows BW Krylov mmap integration
       if: runner.os == 'Windows'
@@ -497,8 +581,7 @@ jobs:
           --tests-regex '^BWKrylovMmapIntegration$' `
           --parallel 1 `
           --timeout 60 `
-          --no-tests=error `
-          -C ${{ matrix.build_type }}
+          --no-tests=error
 
   linux-release-gate:
     name: Linux x86_64 Release deep gate
