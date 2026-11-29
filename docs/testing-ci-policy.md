@@ -41,7 +41,7 @@ Longest measured enabled tests:
 | `slow` | Real GNFS or API pipeline tests. Debug may take 30s to 5min. | Linux Release deep gate, targeted platform-specific PR lanes, nightly, local pre-merge |
 | `heavy` | Long algorithmic or size-sensitive tests. | Manual, the nightly GNFS evidence ladder, never required PR |
 | `bench` | Informational benchmark tests. | Benchmark workflow only, non-blocking |
-| `stress` | 50/60-digit stress tests. | Manual, the non-blocking nightly 50-digit evidence job, or a dedicated long-run workflow |
+| `stress` | 50/60-digit stress tests. | Manual, the non-blocking 50-digit evidence job of a manual nightly run, or a dedicated long-run workflow |
 
 Do not classify a test from Release timing alone. Debug, sanitizer, coverage, Windows, and high CTest parallelism can change runtime by an order of magnitude.
 
@@ -398,18 +398,20 @@ The `Format` job runs clang-format 18 on every C or C++ file a pull request chan
 The scheduled nightly workflow and the verify-only release phase call the same
 reusable qualification workflow. This keeps expensive coverage outside the
 default pull request matrix while preventing the release path from drifting
-away from nightly evidence. The scheduled and manual nightly run adds two jobs
-of its own, the GNFS evidence ladder described at the end of this section. The
-reusable workflow runs three independent Release jobs: the repository `thorough`
-mode, the structured 120-bit route gate, and the bounded four-special-Q
-50-digit legacy/structured route comparison. The bounded comparison uses a
-900-second timeout for each route; it is not a complete 50-digit factorization
-claim. Successful probes retain the permanent zero-byte OOC coordination locks
-required by the store contract. The Harness removes the private test directory
-only after a no-following, directory-relative check proves that its entries
-are exactly the raw lock and, for the structured route, one precisely named
-structured-output lock. Extra, renamed, linked, symlinked, or nonempty residue
-remains a release failure.
+away from nightly evidence. The nightly run adds jobs of its own, the GNFS
+evidence ladder described at the end of this section: the scheduled run adds
+the three-rung ladder, and a manual run adds the 50-digit evidence job as well
+when its `run_50d` input is selected. The reusable workflow runs three
+independent Release jobs: the repository `thorough` mode, the structured
+120-bit route gate, and the bounded four-special-Q 50-digit legacy/structured
+route comparison. The bounded comparison uses a 900-second timeout for each
+route; it is not a complete 50-digit factorization claim. Successful probes
+retain the permanent zero-byte OOC coordination locks required by the store
+contract. The Harness removes the private test directory only after a
+no-following, directory-relative check proves that its entries are exactly the
+raw lock and, for the structured route, one precisely named structured-output
+lock. Extra, renamed, linked, symlinked, or nonempty residue remains a release
+failure.
 
 Release publication also requires every workflow that was triggered by the
 exact main push to finish successfully. A fixed set of release-critical jobs
@@ -472,21 +474,25 @@ change the authenticated transport ID.
 
 ### Nightly GNFS Evidence Ladder
 
-Two further nightly jobs run beside the reusable qualification jobs. Each one
-checks out `github.sha`, builds only `test_gnfs_e2e_ladder` in Release with
-`GNFS_ENABLE_NATIVE_ARCH=OFF`, and selects its CTests by name. Pull-request CI
-compiles the binary but excludes the `heavy` and `stress` labels, so the rungs
-never run there.
+The nightly workflow defines two further jobs beside the reusable qualification
+jobs. Each one checks out `github.sha`, builds only `test_gnfs_e2e_ladder` in
+Release with `GNFS_ENABLE_NATIVE_ARCH=OFF`, and selects its CTests by name. The
+weekly schedule runs the first only; the second runs only in a manual run that
+selects `run_50d`. Pull-request CI compiles the binary but excludes the `heavy`
+and `stress` labels, so the rungs never run there.
 
 - `gnfs-e2e-ladder` proves that a complete GNFS factorization still succeeds
   above the 25-digit regression level. It runs `GNFS_E2E_Ladder30`,
   `GNFS_E2E_Ladder35`, and `GNFS_E2E_Ladder40`, each with a 1800-second CTest
   timeout, and a failed rung fails the nightly run.
 - `gnfs-50d-evidence` collects experimental evidence for one 50-digit
-  semiprime through the structured route (`GNFS_E2E_50d`, 14400 seconds). The
-  job sets `continue-on-error`, so a timeout, an out-of-memory kill, or a
-  failed factorization is recorded but does not turn the nightly run red. It
-  uploads `build/Testing/Temporary/` on every outcome.
+  semiprime through the structured route (`GNFS_E2E_50d`, 14400 seconds). It
+  runs only when a manual nightly run selects the `run_50d` input, which
+  defaults to false; the weekly schedule leaves it out. The job sets
+  `continue-on-error`, so a timeout, an out-of-memory kill, or a failed
+  factorization is recorded but does not turn the run red. It uploads
+  `build/Testing/Temporary/` on every outcome, and its step summary names the
+  outcome, including a timeout, and reprints the last heartbeat line.
 
 All four CTests are enabled and also carry the `ladder` label, because
 `ctest` offers no option to run a test that is marked `DISABLED` and the jobs
@@ -588,10 +594,38 @@ produced the factors and `null` when GNFS produced none.
 Statistics are `null` when `Pipeline::run()` threw before it published them;
 the stage timings, the structured-route counts, the square-root evidence, and
 the peak RSS stay in the record. A timeout kills the process before it prints,
-so a missing line means that the rung never finished. The time budgets are
-provisional until the first nightly runs report stage wall times. The
-`TIMEOUT` property of each CTest is the effective budget; `ctest --timeout`
-does not override it.
+so a missing line means that the rung never finished. While `Pipeline::run()`
+is in progress, a heartbeat thread therefore prints one line on stderr per
+minute:
+
+```text
+GNFS_E2E_HEARTBEAT elapsed=<seconds> phase=<stage> progress=<percent>% last_log=<summary>
+```
+
+`phase` is the stage that the latest progress event announced, under the names
+of the `stages` object. `progress` is the percent of the latest event that
+estimated one, or `-`. `last_log` is the latest log message on one line, cut
+to 160 bytes at a character boundary. `ctest` prints the stderr of a test that
+it kills at its `TIMEOUT`, so the lines time the stages of a run that never
+reaches its record. The progress and log callbacks only store that state; the
+heartbeat thread prints it. `test_ladder_diagnostics` starts the thread with a
+short interval on every pull request, reads its lines back, and checks that a
+stop joins it.
+
+The `TIMEOUT` property of each CTest is the effective budget; `ctest --timeout`
+does not override it. The time budgets are provisional until the first nightly
+runs report stage wall times. Nightly run `46157249917` of 2026-11-28 is the
+evidence for the 50-digit rung so far. Sieving collected 618,194 raw relations
+with `lp_bits` 23. The structured reduction took 258 seconds and produced
+255,611 rows. The matrix had 211,865 rows and 189,838 columns with 17,029,058
+nonzeros and an excess of 22,027, and structured Gaussian elimination (SGE)
+reduced it to 99,103 rows and 75,096 columns. The run was in the square-root
+stage when the 14400-second timeout ended it: the last line of its log is the
+`[Nguyen]` line of the algebraic square root, a stage that starts only after
+the dependency solver returned. The log carried no timestamps, so the share of
+the stages in those four hours is unknown. The 14400-second budget is
+therefore too small for this route, which is why the job runs only on request
+and why the heartbeat exists.
 
 To add a rung, append the fixture to `kFixtures` in
 `tests/test_gnfs_e2e_ladder.cpp`, register its CTest with its tier, the
