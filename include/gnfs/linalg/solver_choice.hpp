@@ -3,8 +3,9 @@
 // Solver choice of the linear algebra phase (ENV `GNFS_LINALG_SOLVER`).
 //
 // Pipeline::matrix_phase looks for the left kernel of the SGE-reduced matrix
-// with one of two solvers and falls back to the other when the first one
-// returns no dependency:
+// with one of two solvers. When the dense elimination runs first and returns
+// no dependency, Block Wiedemann runs next. Nothing runs after Block
+// Wiedemann:
 //
 //   Gaussian    Dense elimination on a packed m x (m + n) augmented matrix,
 //               BlockLanczos::find_dependencies(). The class name predates
@@ -12,7 +13,10 @@
 //               m^2 (m + n) and the memory like m (m + n).
 //   Wiedemann   Block Wiedemann: BlockWiedemann::find_dependencies() on the
 //               in-memory route, or find_dependencies_view() on the mmap
-//               route of GNFS_LINALG_MMAP.
+//               route of GNFS_LINALG_MMAP. On the in-memory route,
+//               find_dependencies() hands a matrix below 5000 x 5000 to the
+//               dense elimination itself, so `wiedemann` runs the dense
+//               elimination for such a matrix.
 //
 //   unset / "auto"   Auto:      the dispatch the phase used before this
 //                               variable existed

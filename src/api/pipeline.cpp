@@ -3924,11 +3924,11 @@ Pipeline::MatrixResult Pipeline::matrix_phase(relation::RelationReductionResult&
 
     std::vector<std::vector<bool>> dependencies;
 
-    // GNFS_LINALG_SOLVER decides which solver goes first; the other one still
-    // runs when the first returns no dependency. `auto` and `gauss` keep the
-    // dispatch the phase had before the variable existed: dense elimination
-    // for a matrix with more rows than columns, Block Wiedemann for a thin
-    // one (rows <= cols).
+    // GNFS_LINALG_SOLVER decides which solver goes first. Block Wiedemann
+    // still runs when the dense elimination returns no dependency; nothing
+    // runs after Block Wiedemann. `auto` and `gauss` keep the dispatch the
+    // phase had before the variable existed: dense elimination for a matrix
+    // with more rows than columns, Block Wiedemann for a thin one.
     const linalg::LinalgSolver solver_choice = linalg::parse_linalg_solver_env();
     const linalg::LinalgSolver leading_solver =
         linalg::first_solver(solver_choice, sge_red.num_rows(), sge_red.num_cols());
