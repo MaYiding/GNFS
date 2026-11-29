@@ -1,5 +1,6 @@
 #pragma once
 
+#include <iostream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -13,6 +14,11 @@ namespace gnfs::test {
     message += std::to_string(line);
     message += ": CHECK failed: ";
     message.append(expression);
+    // Standard error is unbuffered, so the line reaches the test log even when
+    // the test's main does not catch the exception: the process then ends
+    // through std::terminate, which MSVC reports as exit code 0xc0000409
+    // without any output of its own.
+    std::cerr << message << '\n';
     throw std::runtime_error(message);
 }
 

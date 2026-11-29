@@ -40,8 +40,10 @@ size_t failures = 0;
 std::string_view current_test;
 
 [[noreturn]] void check_failed(const char* expression, int line) {
-    throw std::runtime_error(std::string("CHECK failed in ") + std::string(current_test) +
-                             " at line " + std::to_string(line) + ": " + expression);
+    const std::string message = "CHECK failed in " + std::string(current_test) + " at line " +
+                                std::to_string(line) + ": " + expression;
+    std::cerr << message << '\n';
+    throw std::runtime_error(message);
 }
 
 #define CHECK(condition)                                                                           \
