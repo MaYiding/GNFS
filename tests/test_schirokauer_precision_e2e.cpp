@@ -293,7 +293,7 @@ std::string coefficients_text(const std::vector<Integer>& coefficients) {
 
 // Runs the forced-GNFS factorization and fills the evidence of the run.
 FactorResult run(RunEvidence& evidence) {
-    const Integer n(std::string(kN));
+    const Integer n{std::string(kN)};
     const EnvironmentGuards environment = freeze_environment();
 
     // Declared before the Pipeline so that the callback never outlives its
@@ -310,7 +310,7 @@ FactorResult run(RunEvidence& evidence) {
 }
 
 void verify(const FactorResult& result, const RunEvidence& evidence) {
-    const Integer n(std::string(kN));
+    const Integer n{std::string(kN)};
     const Integer expected_p(std::string(kExpectedP));
     const Integer expected_q(std::string(kExpectedQ));
     const FactorStats& stats = result.stats;
@@ -384,7 +384,7 @@ void verify(const FactorResult& result, const RunEvidence& evidence) {
 } // namespace
 
 int main() {
-    const Integer n(std::string(kN));
+    const Integer n{std::string(kN)};
     std::cout << "=== Schirokauer precision end-to-end (N = " << n.to_string() << ") ===\n";
 
     RunEvidence evidence;
