@@ -45,6 +45,8 @@ Longest measured enabled tests:
 
 Do not classify a test from Release timing alone. Debug, sanitizer, coverage, Windows, and high CTest parallelism can change runtime by an order of magnitude.
 
+One test is a documented exception to the `fast` definition. `SchirokauerPrecisionE2E` is a complete forced-GNFS factorization of an 81-bit semiprime through `Pipeline::run()`, which the table places in `slow` by kind. It carries the `fast` label on purpose, so that all three Release PR lanes run it, Linux gcc on Ubuntu 24.04 and 22.04 and macOS clang, while a `slow` test without its own platform lane reaches the PR workflow only through the Linux Release deep gate. The exception is confined to that placement. CTest runs `fast` on Release builds only, so CI never exercises the Debug target of the tier on it, and a local `./scripts/test.sh module linalg` or `changed` run, which builds Debug by default, pays the Debug cost of the pipeline inside the 180-second budget. Keep the exception to this one test: a new real-pipeline test belongs in `slow` unless a cross-platform PR lane is its point, and then it needs a paragraph here.
+
 The four GNFS evidence ladder CTests also carry the `ladder` label, which is
 not a tier. `unit` and `full` select every CTest with `ctest -R '.*'` and pass
 `--label-exclude ladder`, so the ladder runs only where a job selects it by
@@ -161,8 +163,8 @@ odd-prime configurations separately from the GF(2) matrix prime policy.
 Its non-monic cases use cubics whose leading coefficient is congruent to 3
 modulo 4: one is unsplit modulo 2, the other splits into a linear and a
 quadratic factor. Companion-matrix reference values and hard-coded columns
-check both, and a matrix-builder case pins the count of degenerate Schirokauer
-rows.
+check both, and a matrix-builder case pins the counts of degenerate
+Schirokauer rows and precision fallbacks at the default precision.
 Two further matrix-builder cases cover the non-monic constraints. One checks
 the pair-parity column for leading coefficients 3, 7, and 12, its absence for
 1, 4, 9, and 36, the row value of merged relations, and that a merged row is
@@ -180,6 +182,28 @@ and the odd non-square cubic `7x^3 + 58x^2 + 213x + 143` with `m = 240` must
 factor 100160063. Each matrix must carry the pair-parity column, and the even
 fixture must also have no Schirokauer column. The Linux Release deep gate runs
 it.
+`SchirokauerPrecision` is an instant contract for the Schirokauer columns at
+the default exponent, `k = 40`. One exact `Integer` reference lifts the root
+of a linear factor to modulo 2^64 by Newton iteration and reads bit v+1 of
+a - b·r directly, with v = v₂(a - b·r). Another takes the companion-matrix
+power over exact integers for the unsplit path and for factors of degree two
+or more, on a quadratic and on a cubic factor; the lifted factors that serve
+as moduli are certified by an exact product first. Pairs that cover every
+valuation from 0 to 38, the range in which the default exponent is exact, must
+match the references with zero precision fallbacks, and a pair with v ≥ 39
+must report one fallback with a zero column at the default exponent while the
+reference column is 1 for half of them. The former default `k = 8` must report
+one fallback for every pair with v ≥ 7 while the reference column is 1 for
+half of them, pairs without a fallback must carry identical columns at both
+exponents, the unsplit columns hard-coded in `LinearAlgebra` for `k = 8` must
+hold unchanged, and stripping on the unsplit path must be exact up to 2^38 at
+the default exponent.
+`SchirokauerPrecisionE2E` is a `fast` end-to-end contract on the 25-digit
+semiprime 1869045589843040925386929, whose selected polynomial has a linear
+factor modulo 2. It is the one exception to the `fast` definition, recorded
+under Tier Rules. `Pipeline::run()` must recover both primes, select a
+polynomial with exactly one linear factor modulo 2, and report zero precision
+fallbacks. The test also prints the degenerate-row count of the matrix phase.
 The `KrylovCompressor` byte-codec and cross-platform
 `KrylovSequenceCompressed` contracts use Release-active checks for exact copy
 round trips, hostile header and index rejection, deterministic cache eviction,
@@ -258,6 +282,14 @@ discriminant identities, active in Release builds.
 The `LPBloom` instant contract keeps environment parsing and clamping, exact
 unique-count parity, no-false-negative membership, bounded false-positive
 rate, and constructor and storage boundaries active in Release builds.
+The `LadderDiagnostics` instant contract keeps the helpers behind the
+diagnostics of the GNFS evidence ladder active in Release builds: the F2
+polynomial classification, which an exhaustive sweep of every monic
+polynomial of degree 1 through 8 compares with brute-force references; the
+classification of the square-root failure logs on the texts that the pipeline
+and the square root emit; the tracking of the attempts that fail without a
+log; the comparison of two polynomial selections; and the UTF-8 cut of a
+message sample.
 
 Do not remove `NDEBUG` globally. Fresh-process probes and performance campaigns
 deliberately exercise the optimized Release contract. Migrate legacy unit tests
@@ -292,6 +324,10 @@ The PR CI intentionally has three layers:
      `--suite commit-crash`, and `--suite protection`) as targeted
      `scripts/test.sh run` steps. They are `slow` entries, so the label filter
      does not select them.
+   - macOS Release also passes a thin link-time optimization (ThinLTO) cache
+     directory to the linker and saves it with `actions/cache`, because the
+     ThinLTO links of the 279 executables still take about seven and a half
+     minutes when ccache answers every compile.
    - Windows Release runs `instant` plus the targeted fast
      `BWKrylovMmapIntegration` contract. This required end-to-end witness
      exercises the real Win32 raw-mapping and compressed positioned-I/O paths
@@ -415,7 +451,12 @@ bootstrap packages from replacing the runtime pins. It configures the build with
 `GNFS_ENABLE_NTL=OFF`, derives the four-DLL closure with `ldd`, launches the
 packaged CLI with `/ucrt64/bin` removed from `PATH`, creates the deterministic
 ZIP, and validates its package, license, DLL, and corresponding-source
-manifest. These jobs are distinct from ordinary platform test rows: they prove
+manifest. Both jobs then run `scripts/release_smoke.py`, which performs three
+real factorizations with the release-configured binary: `360` with
+`--complete`, a 30-digit semiprime that the default route factors with SIQS,
+and a 25-digit semiprime forced through the GNFS pipeline. The Windows run
+starts the packaged `gnfs.exe` with `PATH` limited to the Windows system
+directories. These jobs are distinct from ordinary platform test rows: they prove
 release distribution and toolchain boundaries rather than duplicating unit-
 test selection.
 
@@ -488,14 +529,69 @@ JSON object fails the step or counts as a failed rung. The object carries:
 - `relations` (raw relations collected), `relations_after_filter`,
   `sieve_rounds_completed`, `sieve_stop_reason`, `matrix_rows`,
   `matrix_cols`, `matrix_nonzeros`, `matrix_excess`, `dependencies_found`,
-  `dependencies_tried`, and the lifetime `peak_rss_bytes`.
+  `dependencies_tried`, and the lifetime `peak_rss_bytes`;
+- `sqrt_failure_counts` with `sqrt_failure_samples` (the `Warn` and `Error`
+  logs of the square root stage counted by category, with up to 20 distinct
+  message texts, and the attempts that ended without a log),
+  `polynomial_mod2` (the type of the selected polynomial modulo 2), and
+  `pairwise_xor_attempted`, `pairwise_xor_dependencies_tried`, and
+  `dependencies_succeeded_before_pairwise_xor`. They exist to diagnose the
+  dependencies that fail in the square root: a record shows which step
+  rejected each failed dependency, or that the pipeline logged nothing for
+  it, how the polynomial factors modulo 2, and whether one dependency or an
+  XOR pair produced the factors. `test_ladder_diagnostics` checks the helpers
+  behind them on every pull request; the ladder itself asserts nothing about
+  them.
+
+The failure categories overlap. `algebraic_sqrt_failed` and
+`rational_sqrt_failed` count every failed square root, while
+`ideal_parity_precheck_failed`, `rational_parity_failed`, `couveignes_failed`,
+and `hensel_related` count the reasons; any other `Warn` or `Error` of that
+stage counts as `other_square_root`. `unlogged_failure` counts the attempts
+that the pipeline logs nothing about: both square roots succeeded and every
+GCD was trivial, or the dependency failed its verification first. The record
+derives it from the progress events, because the next attempt, or the end of
+a run without factors, follows such an attempt without a failure log in
+between. Every attempt before the successful one is therefore either matched
+to a category or counted as `unlogged_failure`. `hensel_related` includes
+every Couveignes failure of a run that does not set `GNFS_FORCE_COUVEIGNES=1`,
+because the algebraic square root reaches Couveignes only after Hensel lifting
+returns no root.
+
+`polynomial_mod2` describes the polynomial that the rung selected. Its values
+come from a second `select_polynomial()` call with the `Config` of the run,
+made before the measured interval:
+
+- `m` is the root of the polynomial as decimal text, and `degree` is the
+  degree of the integer polynomial.
+- `mod2_degree` and `coefficients` are the degree and the coefficients after
+  the reduction modulo 2, from the constant term upwards. An even leading
+  coefficient lowers `mod2_degree` below `degree`.
+- `integer_coefficients` lists the coefficients of the integer polynomial,
+  from the constant term upwards, as decimal text.
+- `squarefree` is `true` when no irreducible factor repeats. `linear_factors`
+  counts the factors x and x + 1 with multiplicity. `perfect_power` is `true`
+  when the polynomial is the power of a polynomial of lower degree.
+  `irreducible` is `true` when the reduced polynomial does not factor
+  modulo 2.
+- `matches_run` is `true` only when `Pipeline::run()` logged the same root and
+  published the same degree.
+
+When the two selections differ, the properties are `null` and `m` is the
+root that `Pipeline::run()` logged. A failed selection, or a polynomial whose
+degree drops below one modulo 2, adds an `error` key, which is absent
+otherwise.
+
+`dependencies_succeeded_before_pairwise_xor` is `false` when an XOR pair
+produced the factors and `null` when GNFS produced none.
 
 Statistics are `null` when `Pipeline::run()` threw before it published them;
-the stage timings, the structured-route counts, and the peak RSS stay in the
-record. A timeout kills the process before it prints, so a missing line means
-that the rung never finished. The time budgets are provisional until the first
-nightly runs report stage wall times. The `TIMEOUT` property of each CTest is
-the effective budget; `ctest --timeout` does not override it.
+the stage timings, the structured-route counts, the square-root evidence, and
+the peak RSS stay in the record. A timeout kills the process before it prints,
+so a missing line means that the rung never finished. The time budgets are
+provisional until the first nightly runs report stage wall times. The
+`TIMEOUT` property of each CTest is the effective budget; `ctest --timeout`
+does not override it.
 
 To add a rung, append the fixture to `kFixtures` in
 `tests/test_gnfs_e2e_ladder.cpp`, register its CTest with its tier, the

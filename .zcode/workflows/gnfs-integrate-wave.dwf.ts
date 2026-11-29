@@ -8,11 +8,11 @@ args:
   prs:
     type: string
     description: JSON array of open pull request numbers to integrate, passed as a
-      string, for example "[429, 430]".
+      string, for example "[437,438]".
     required: true
   wave:
     type: string
-    description: Label for the integration branch, for example 20261128-5.
+    description: Label for the integration branch, for example 20261129-1.
     required: true
 */
 // Integration wave for GNFS: merge the branches of several open pull requests into one
@@ -93,7 +93,7 @@ const STATIC =
   // its script is on the integration branch, so a skipped pull request does not fail the gate.
   "grep -q -- '--self-test' scripts/ci/check_markdown_links.py && step 'link checker self-test' python3 scripts/ci/check_markdown_links.py --self-test\n" +
   "[ -f scripts/ci/check_env_flag_docs.py ] && step 'env flag docs' python3 scripts/ci/check_env_flag_docs.py\n" +
-  "[ -f scripts/ci/format_changed.sh ] && [ -x /tmp/gnfs-ops/cf18/bin/clang-format ] && "
+  "[ -f scripts/ci/format_changed.sh ] && [ -x /tmp/gnfs-ops/cf18/bin/clang-format ] && " +
     "step 'clang-format 18 (changed files)' sh scripts/ci/format_changed.sh origin/main /tmp/gnfs-ops/cf18/bin/clang-format\n" +
   "[ -f scripts/ci/check_test_asserts.py ] && step 'test asserts' python3 scripts/ci/check_test_asserts.py\n" +
   "step 'test catalog'                      zsh ./scripts/test.sh list\n" +
