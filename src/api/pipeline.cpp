@@ -4051,7 +4051,19 @@ FactorResult Pipeline::extract_factors(const MatrixResult& mr, const FactorBase&
         // Try -Y — mpz_sub writes n_ - alg_value directly (skip clone+ -=).
         Integer alg_neg;
         mpz_sub(alg_neg.get_mpz(), n_.get_mpz(), alg_value.get_mpz());
-        return try_factor(rat_result.value, alg_neg);
+        const bool neg_factored = try_factor(rat_result.value, alg_neg);
+        // Both square roots succeeded, but neither gcd(X - Y, N) nor
+        // gcd(X + Y, N), with X the rational and Y the algebraic square root,
+        // is a proper factor of N. Each valid dependency has this outcome
+        // with probability 1/2 for a semiprime N, so the next dependency
+        // usually succeeds. Report it, because the attempt costs a full
+        // square root. A failed algebraic square root already has its log
+        // above.
+        if (!neg_factored && alg_result.success) {
+            emit_log(LogLevel::Warn, Phase::SquareRoot,
+                     "Square roots succeeded but both gcds are trivial for " + label);
+        }
+        return neg_factored;
     };
 
     const auto try_matrix_dependency = [&](const std::vector<bool>& dependency,
