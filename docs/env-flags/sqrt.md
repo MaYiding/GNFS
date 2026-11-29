@@ -31,7 +31,17 @@ unset GNFS_SQRT_HENSEL_THREADS           # same as N=1
   旧层随即释放, 节点数逐层减半; 每层的两两乘法用 `run_joined_worker_group`
   并行, worker 只读当前层、各写新层的一个槽位, 线程数上限仍是
   `inner_threads`; 因子数小于 `threads * 50` 时单线程. verbose 下每个素数
-  多打印一行 `[Hensel] Product tree: ... levels, ... ms`.
+  多打印两行: `[Hensel] Product tree: ... levels, ... ms`, 以及
+  `[Hensel] Product tree levels: L0=<节点数>x<毫秒>ms L1=...`, 后者逐层给出
+  该层开始时的节点数与该层的耗时 (建叶与根的规范化不计入任何一层, 所以各层
+  耗时之和小于整棵树的耗时). Nguyen 路线求出结果时 `HenselSqrt::compute()`
+  在 `compute() total` 之后多打一行
+  `[Hensel] compute() breakdown: product_tree=<毫秒>ms lifts=<毫秒>ms combine=<毫秒>ms`:
+  三段依次是各素数乘积树之和、各素数乘积树之后到该 lift 返回的 Newton 提升
+  之和 (含乘 f'(x)^2 与早期不变量检查)、从各槽位系数缩放到返回的 CRT 合并
+  与符号搜索. `compute() total` 减去三段之和, 是 compute() 自身的预检、inert
+  素数搜索, 以及每个 lift 在乘积树之前的部分. 这些行只增加计时输出, 不改变
+  任何计算结果.
 - Slot state pure-function: 每个 slot 独占 LiftResult buffer; lift_one 仅读
   shared ab_pairs / NumberField. CRT 在 outer 之后单线程 reduce.
 
