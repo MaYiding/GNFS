@@ -10,6 +10,8 @@
 //     references, for every monic polynomial of degree 1 through 8.
 //   * The classification of the square-root failure logs on the message texts
 //     that src/api/pipeline.cpp and include/gnfs/sqrt/ emit.
+//   * The parsing of the log line that ends every square-root attempt with
+//     the wall-clock time of its steps.
 //   * The attempt tracking that counts the failures the pipeline logs nothing
 //     about.
 //   * The comparison of two polynomial selections, the category names, and
@@ -33,6 +35,7 @@
 #include <initializer_list>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -449,6 +452,120 @@ void test_sqrt_failure_category_names() {
 }
 
 // ------------------------------------------------------------
+// Timings of the square-root attempts
+// ------------------------------------------------------------
+
+[[nodiscard]] std::optional<diag::SqrtAttemptTimings>
+parse_timings(std::string_view message, LogLevel level = LogLevel::Info) {
+    return diag::parse_sqrt_timings_log(make_log(level, Phase::SquareRoot, std::string(message)));
+}
+
+void test_sqrt_timings_log_parsing() {
+    using Timings = diag::SqrtAttemptTimings;
+    // The texts come from src/api/pipeline.cpp. A dependency of the
+    // structured route that yields its factors.
+    const std::string succeeded = "Square root timings for dependency 3/5: verify=0ms "
+                                  "materialize=12ms rational=3ms algebraic=12345ms gcd=1ms";
+    const auto success = parse_timings(succeeded);
+    TEST_ASSERT(success.has_value());
+    TEST_ASSERT(*success == (Timings{"dependency 3/5", 0U, 12U, 3U, 12345U, 1U}));
+    // A dependency whose rational square root failed. The attempt stopped
+    // there, so the later steps report zero.
+    const std::string failed = "Square root timings for dependency 2/5: verify=0ms "
+                               "materialize=11ms rational=2ms algebraic=0ms gcd=0ms";
+    const auto failure = parse_timings(failed);
+    TEST_ASSERT(failure.has_value());
+    TEST_ASSERT(*failure == (Timings{"dependency 2/5", 0U, 11U, 2U, 0U, 0U}));
+    // An attempt of the XOR-pair fallback keeps the label of the pair.
+    const std::string xor_attempt = "Square root timings for XOR dependency 7: verify=1ms "
+                                    "materialize=9ms rational=2ms algebraic=0ms gcd=0ms";
+    const auto pair = parse_timings(xor_attempt);
+    TEST_ASSERT(pair.has_value());
+    TEST_ASSERT(pair->label == "XOR dependency 7");
+    TEST_ASSERT(pair->verify_ms == 1U && pair->materialize_ms == 9U && pair->rational_ms == 2U);
+    // The legacy vector route materializes nothing, and a fast attempt may
+    // report zero everywhere.
+    const auto legacy = parse_timings("Square root timings for dependency 1/1: verify=0ms "
+                                      "materialize=0ms rational=0ms algebraic=0ms gcd=0ms");
+    TEST_ASSERT(legacy.has_value());
+    TEST_ASSERT(*legacy == (Timings{"dependency 1/1", 0U, 0U, 0U, 0U, 0U}));
+    // Leading zeros change nothing, and an 18-digit count is still a count.
+    const auto padded = parse_timings("Square root timings for dependency 1/2: verify=007ms "
+                                      "materialize=0ms rational=0ms algebraic=0ms gcd=0ms");
+    TEST_ASSERT(padded.has_value() && padded->verify_ms == 7U);
+    const auto widest = parse_timings(
+        "Square root timings for dependency 1/2: verify=0ms materialize=0ms rational=0ms "
+        "algebraic=0ms gcd=999999999999999999ms");
+    TEST_ASSERT(widest.has_value());
+    TEST_ASSERT(widest->gcd_ms == 999999999999999999ULL);
+
+    // A malformed line yields no timings instead of a partial record: a
+    // missing field, a missing unit, a negative or non-numeric value, a count
+    // too wide for its type, a separator other than one space, text after the
+    // last field, a missing label, or no label terminator at all.
+    const std::string prefix = "Square root timings for dependency 1/5: ";
+    for (const std::string& tail : std::vector<std::string>{
+             // The gcd field is missing.
+             "verify=0ms materialize=0ms rational=0ms algebraic=0ms",
+             // A later field is missing.
+             "verify=0ms materialize=0ms algebraic=0ms gcd=0ms",
+             // The unit is missing, or it is not milliseconds.
+             "verify=0ms materialize=0ms rational=0ms algebraic=0ms gcd=5",
+             "verify=0ms materialize=0ms rational=0ms algebraic=0ms gcd=5s",
+             // Negative, empty, and non-numeric values.
+             "verify=-5ms materialize=0ms rational=0ms algebraic=0ms gcd=0ms",
+             "verify=0ms materialize=ms rational=0ms algebraic=0ms gcd=0ms",
+             "verify=0ms materialize=0ms rational=12a3ms algebraic=0ms gcd=0ms",
+             // More digits than the record reads.
+             "verify=0ms materialize=0ms rational=0ms algebraic=0ms gcd=99999999999999999999ms",
+             // Separators other than exactly one space.
+             "verify=0ms  materialize=0ms rational=0ms algebraic=0ms gcd=0ms",
+             "verify=0msmaterialize=0ms rational=0ms algebraic=0ms gcd=0ms",
+             // Fields out of order.
+             "verify=0ms rational=0ms materialize=0ms algebraic=0ms gcd=0ms",
+             // Text after the last field.
+             "verify=0ms materialize=0ms rational=0ms algebraic=0ms gcd=0ms extra",
+             "verify=0ms materialize=0ms rational=0ms algebraic=0ms gcd=0ms ",
+             // A truncated line.
+             "verify=0ms materialize=0ms rati",
+         }) {
+        const auto malformed = parse_timings(prefix + tail);
+        TEST_ASSERT(!malformed.has_value());
+    }
+    TEST_ASSERT(!parse_timings("Square root timings for dependency 1/5").has_value());
+    TEST_ASSERT(!parse_timings("Square root timings for : verify=0ms materialize=0ms "
+                               "rational=0ms algebraic=0ms gcd=0ms")
+                     .has_value());
+    // Another text and another level are not a timing line, and neither is a
+    // failure log of the stage.
+    TEST_ASSERT(!parse_timings("Starting factor extraction").has_value());
+    TEST_ASSERT(!parse_timings("Square root timings dependency 1/5: verify=0ms materialize=0ms "
+                               "rational=0ms algebraic=0ms gcd=0ms")
+                     .has_value());
+    TEST_ASSERT(!parse_timings("dependency 1/5: verify=0ms materialize=0ms rational=0ms "
+                               "algebraic=0ms gcd=0ms")
+                     .has_value());
+    TEST_ASSERT(!parse_timings(succeeded, LogLevel::Warn).has_value());
+    TEST_ASSERT(!parse_timings(succeeded, LogLevel::Error).has_value());
+    TEST_ASSERT(!parse_timings(succeeded, LogLevel::Debug).has_value());
+    const LogEntry trivial_entry =
+        make_log(LogLevel::Warn, Phase::SquareRoot, gcd_trivial_log("dependency 3/5"));
+    TEST_ASSERT(!diag::parse_sqrt_timings_log(trivial_entry).has_value());
+    // The timing line of an attempt is an Info entry, so it is no failure of
+    // the stage and it leaves the attempt tracker unaffected.
+    const LogEntry timing_entry = make_log(LogLevel::Info, Phase::SquareRoot, succeeded);
+    TEST_ASSERT(!diag::classify_sqrt_failure_log(timing_entry, false).any());
+    // The line is read whatever the phase of the entry is, like the three
+    // failure signatures.
+    const LogEntry extraction_entry =
+        make_log(LogLevel::Info, Phase::FactorExtraction, xor_attempt);
+    const auto other_phase = diag::parse_sqrt_timings_log(extraction_entry);
+    TEST_ASSERT(other_phase.has_value());
+    TEST_ASSERT(other_phase->label == "XOR dependency 7");
+    std::cout << "  Square-root timings log parsing: PASS" << std::endl;
+}
+
+// ------------------------------------------------------------
 // Attempts of the factor extraction
 // ------------------------------------------------------------
 
@@ -779,6 +896,7 @@ int main() {
     failed += !gnfs::test::run_case(test_f2_classification_examples);
     failed += !gnfs::test::run_case(test_f2_classification_matches_references);
     failed += !gnfs::test::run_case(test_sqrt_failure_log_classification);
+    failed += !gnfs::test::run_case(test_sqrt_timings_log_parsing);
     failed += !gnfs::test::run_case(test_attempt_tracker);
     failed += !gnfs::test::run_case(test_selection_comparison);
     failed += !gnfs::test::run_case(test_truncate_utf8);

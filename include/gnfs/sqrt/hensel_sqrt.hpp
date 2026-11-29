@@ -140,15 +140,22 @@ public:
         // Retry Nguyen with doubled precision before falling back to slow single-prime.
         if (ab_pairs.size() >= 100) {
             double nguyen_target = target_bits;
+            // Time of the three stages of the hybrid, summed over its attempts.
+            ComputeBreakdown breakdown;
             for (int nguyen_attempt = 0; nguyen_attempt < 3; ++nguyen_attempt) {
                 auto result = compute_nguyen_hybrid(ab_pairs, nf, nguyen_target, product_at_m,
-                                                    recovery_exponent, f_prime_m_inv);
+                                                    recovery_exponent, f_prime_m_inv, &breakdown);
                 if (result) {
                     if (config_.verbose) {
                         auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                                       std::chrono::steady_clock::now() - t0_compute)
                                       .count();
                         std::cerr << "[Hensel] compute() total: " << ms << "ms\n";
+                        // ComputeBreakdown states the boundaries of the three
+                        // stages; their sum leaves the rest of the total.
+                        std::cerr << "[Hensel] compute() breakdown: product_tree="
+                                  << breakdown.product_tree_ms << "ms lifts=" << breakdown.lift_ms
+                                  << "ms combine=" << breakdown.combine_ms << "ms\n";
                     }
                     return result;
                 }
@@ -393,10 +400,46 @@ private:
         bool ok = false;
     };
 
+    /// Adds the wall-clock time of the rest of its scope, in whole
+    /// milliseconds, to `*milliseconds` when the scope ends. A null pointer
+    /// leaves the scope untimed.
+    class ScopedMilliseconds final {
+    public:
+        explicit ScopedMilliseconds(long long* milliseconds) noexcept
+            : milliseconds_(milliseconds), start_(std::chrono::steady_clock::now()) {}
+        ScopedMilliseconds(const ScopedMilliseconds&) = delete;
+        ScopedMilliseconds& operator=(const ScopedMilliseconds&) = delete;
+        ~ScopedMilliseconds() {
+            if (milliseconds_ != nullptr) {
+                *milliseconds_ += std::chrono::duration_cast<std::chrono::milliseconds>(
+                                      std::chrono::steady_clock::now() - start_)
+                                      .count();
+            }
+        }
+
+    private:
+        long long* milliseconds_;
+        std::chrono::steady_clock::time_point start_;
+    };
+
+    /// Wall-clock time of the two halves of one prime's lift, for the verbose
+    /// breakdown of compute(). `product_tree_ms` is the balanced product tree
+    /// of the relations at the final precision; `lift_ms` is everything in
+    /// hensel_lift_single_prime after that tree up to its return: the product
+    /// times f'(x)^2, the Newton iterations, and the early invariant checks.
+    struct LiftTimings {
+        long long product_tree_ms = 0;
+        long long lift_ms = 0;
+    };
+
+    /// Core Hensel lift for one prime: given sqrt mod p, lift to mod p^{2^num_lifts}
+    /// Returns d Integer coefficients of the lifted sqrt, plus the final modulus.
+    /// `timings`, when set, receives the time of the two halves; a lift that
+    /// returns before its tree reports nothing.
     [[nodiscard]] LiftResult
     hensel_lift_single_prime(uint64_t p, const std::vector<std::pair<int64_t, uint64_t>>& ab_pairs,
-                             const NumberField& nf, size_t num_lifts,
-                             size_t max_threads = 0) const {
+                             const NumberField& nf, size_t num_lifts, size_t max_threads = 0,
+                             LiftTimings* timings = nullptr) const {
 
         uint32_t d = nf.degree();
         LiftResult result;
@@ -487,8 +530,15 @@ private:
         // The product is a balanced tree; under verbose it reports its time and levels.
         bool verbose = false;
         HENSEL_VERBOSE(verbose = true);
-        auto P_final =
-            compute_product_mod_parallel(ab_pairs, f_int, d, final_mod, verbose, max_threads);
+        ProductTreeStats tree_stats;
+        auto P_final = compute_product_mod_parallel(ab_pairs, f_int, d, final_mod, verbose,
+                                                    max_threads, &tree_stats);
+        if (timings) {
+            timings->product_tree_ms += tree_stats.ms;
+        }
+        // Everything after the tree up to the return is the lift half: the
+        // product times f'(x)^2, the Newton iterations, and their checks.
+        ScopedMilliseconds lift_timer(timings ? &timings->lift_ms : nullptr);
 
         // Multiply P by f'(x)^2
         auto f_prime_int = compute_f_derivative_int(f_int, d);
@@ -577,11 +627,31 @@ private:
         return result;
     }
 
+    /// Wall-clock time of the three stages of one Nguyen hybrid call, summed
+    /// over its primes, for the verbose breakdown of compute():
+    /// - product_tree_ms: the product trees of the K primes (LiftTimings);
+    /// - lift_ms: the rest of each prime's lift after its tree (LiftTimings);
+    /// - combine_ms: the CRT over the primes with the sign search, from the
+    ///   scaling of the lifted slots to the return.
+    /// The remainder of compute() lies in none of them: its own pre-checks, the
+    /// search for inert primes, and the start of each lift before its tree. A
+    /// lift that fails before its tree contributes nothing either. With
+    /// GNFS_SQRT_HENSEL_THREADS >= 2 the lifts run concurrently, so the sum of
+    /// the first two can exceed the wall time of the dispatch.
+    struct ComputeBreakdown {
+        long long product_tree_ms = 0;
+        long long lift_ms = 0;
+        long long combine_ms = 0;
+    };
+
     /// Nguyen hybrid: K small primes + Hensel lift each + CRT + 2^(K-1) sign search
+    /// `breakdown`, when set, receives the time of the three stages on top of
+    /// what earlier calls added to it.
     [[nodiscard]] std::optional<Integer>
     compute_nguyen_hybrid(const std::vector<std::pair<int64_t, uint64_t>>& ab_pairs,
                           const NumberField& nf, double target_bits, const Integer& product_at_m,
-                          size_t recovery_exponent, const Integer& recovery_inverse) const {
+                          size_t recovery_exponent, const Integer& recovery_inverse,
+                          ComputeBreakdown* breakdown = nullptr) const {
 
         uint32_t d = nf.degree();
         const Integer& n = nf.n();
@@ -659,13 +729,25 @@ private:
         const size_t inner_threads = std::max(size_t(1), hw_safe / std::max(size_t(1), outer_eff));
 
         std::vector<LiftResult> lifted(K);
+        // The timings of slot i are written by the lift of slot i alone.
+        std::vector<LiftTimings> lift_timings(K);
         size_t next_spare = K; // index into all_inert for replacement primes
+        // Adds the time that the lifts recorded so far to the breakdown.
+        const auto accumulate_lift_timings = [&]() {
+            if (breakdown == nullptr) {
+                return;
+            }
+            for (const LiftTimings& timings : lift_timings) {
+                breakdown->product_tree_ms += timings.product_tree_ms;
+                breakdown->lift_ms += timings.lift_ms;
+            }
+        };
 
         // Initial lift dispatch — env-gated dispatcher (sequential when N==1).
         gnfs::sqrt::parallel_hensel_lift<LiftResult>(
             std::span<LiftResult>(lifted.data(), K), [&](LiftResult& slot, std::size_t i) {
                 slot = hensel_lift_single_prime(inert_primes[i], ab_pairs, nf, lifts_per_prime[i],
-                                                inner_threads);
+                                                inner_threads, &lift_timings[i]);
             });
 
         // Retry failed primes with replacements (sequential, one at a time)
@@ -686,13 +768,14 @@ private:
                 }
                 lifts_per_prime[i] = nl;
                 // Use all threads for single retry (no contention)
-                lifted[i] =
-                    hensel_lift_single_prime(inert_primes[i], ab_pairs, nf, lifts_per_prime[i],
-                                             static_cast<size_t>(hw > 0 ? hw : 4));
+                lifted[i] = hensel_lift_single_prime(
+                    inert_primes[i], ab_pairs, nf, lifts_per_prime[i],
+                    static_cast<size_t>(hw > 0 ? hw : 4), &lift_timings[i]);
             }
             if (!lifted[i].ok) {
                 if (config_.verbose)
                     std::cerr << "[Nguyen] All replacement primes exhausted for slot " << i << "\n";
+                accumulate_lift_timings();
                 return std::nullopt;
             }
         }
@@ -706,8 +789,12 @@ private:
                       << "ms total]\n";
         }
 
+        accumulate_lift_timings();
         // Scale every completed slot, including replacement primes, before
         // constructing CRT residues, sign deltas, or cached evaluations.
+        // From the scaling to the return, the work combines the primes: the
+        // CRT and the sign search.
+        ScopedMilliseconds combine_timer(breakdown ? &breakdown->combine_ms : nullptr);
         for (auto& slot : lifted)
             scale_recovery_coefficients(slot.coeffs, nf, recovery_exponent, slot.modulus);
 
@@ -1396,8 +1483,17 @@ private:
 
     /// Statistics of one product tree, reported under verbose.
     struct ProductTreeStats {
+        /// One pairwise-multiplication level of the tree.
+        struct Level {
+            size_t nodes = 0; // nodes of the level that this level consumes
+            long long ms = 0; // wall-clock time of the level
+        };
         size_t levels = 0; // number of pairwise-multiplication levels
         long long ms = 0;  // wall-clock time of the whole tree
+        // One entry per level, from the leaves upwards. Building the leaves
+        // and canonicalizing the root lie outside every level, so the level
+        // times add up to less than `ms`.
+        std::vector<Level> per_level;
     };
 
     /// Compute ∏(a_i - b_i·x) mod (f, modulus) with a bottom-up balanced product tree
@@ -1475,6 +1571,8 @@ private:
             const size_t pairs = count / 2;
             const size_t carried = count % 2;
             ++levels;
+            // Per-level timing only; the clock stays outside the workers.
+            const auto level_start = std::chrono::steady_clock::now();
 
             // Pair i reads slots 2i and 2i+1 of the current level and writes
             // slot i of the next level. No worker reads what another worker
@@ -1504,6 +1602,14 @@ private:
                 next[pairs] = std::move(current[count - 1]);
             }
             current = std::move(next);
+            if (stats) {
+                ProductTreeStats::Level level;
+                level.nodes = count;
+                level.ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::steady_clock::now() - level_start)
+                               .count();
+                stats->per_level.push_back(level);
+            }
         }
 
         // Intermediate nodes may carry signed representatives. The caller
@@ -1536,10 +1642,13 @@ private:
     /// independent pairwise products of each level are spread over the workers.
     /// Falls back to a single thread for small n.
     /// @param max_threads_hint: 0 = auto (hw_concurrency), >0 = limit threads
+    /// @param stats_out: when set, receives the statistics of the tree, whether
+    ///        or not `verbose` prints them
     [[nodiscard]] static std::vector<Integer>
     compute_product_mod_parallel(const std::vector<std::pair<int64_t, uint64_t>>& ab_pairs,
                                  const std::vector<Integer>& f, uint32_t d, const Integer& modulus,
-                                 bool verbose = false, size_t max_threads_hint = 0) {
+                                 bool verbose = false, size_t max_threads_hint = 0,
+                                 ProductTreeStats* stats_out = nullptr) {
 
         size_t n = ab_pairs.size();
 
@@ -1561,6 +1670,17 @@ private:
         if (verbose) {
             std::cerr << "[Hensel] Product tree: " << n << " factors, " << stats.levels
                       << " levels, " << num_threads << " threads, " << stats.ms << "ms\n";
+            // One entry per level: its node count before the halving and its
+            // wall-clock time, so the time of a tree can be located by level.
+            std::cerr << "[Hensel] Product tree levels:";
+            for (size_t level = 0; level < stats.per_level.size(); ++level) {
+                std::cerr << " L" << level << '=' << stats.per_level[level].nodes << 'x'
+                          << stats.per_level[level].ms << "ms";
+            }
+            std::cerr << '\n';
+        }
+        if (stats_out) {
+            *stats_out = std::move(stats);
         }
 
         return result;

@@ -3,11 +3,11 @@
 // Pure helpers behind the diagnostics that tests/test_gnfs_e2e_ladder.cpp
 // writes into its record: the classification of the selected polynomial over
 // F2, the classification of the square-root failure logs, the tracking of the
-// attempts that fail without a log, the comparison of two polynomial
-// selections, the UTF-8 cut of a message sample, and the heartbeat line that
-// the ladder prints on stderr. The ladder binary runs only nightly and
-// asserts nothing about them, so tests/test_ladder_diagnostics.cpp checks them
-// on every pull request.
+// attempts that fail without a log, the step timings of every square-root
+// attempt, the comparison of two polynomial selections, the UTF-8 cut of a
+// message sample, and the heartbeat line that the ladder prints on stderr. The
+// ladder binary runs only nightly and asserts nothing about them, so
+// tests/test_ladder_diagnostics.cpp checks them on every pull request.
 
 #include <gnfs/api/progress.hpp>
 
@@ -485,6 +485,123 @@ private:
     bool pairwise_xor_attempted_ = false;
     size_t pairwise_xor_dependencies_tried_ = 0;
 };
+
+// ============================================================
+// Timings of the square root attempts
+// ============================================================
+
+// The pipeline ends every dependency attempt of the square root stage with
+// one Info log, whether or not the attempt yielded factors:
+//
+//   Square root timings for <label>: verify=<ms>ms materialize=<ms>ms
+//   rational=<ms>ms algebraic=<ms>ms gcd=<ms>ms
+//
+// `label` names the attempt as the pipeline does, such as "dependency 3/5"
+// or "XOR dependency 7", and every time is a whole number of milliseconds.
+constexpr std::string_view kSqrtTimingsPrefix = "Square root timings for ";
+// The label ends at the first field, so the rest of the line is fixed.
+constexpr std::string_view kSqrtTimingsFirstField = ": verify=";
+// Each later field follows the previous one after exactly one space.
+constexpr std::string_view kMaterializeField = " materialize=";
+constexpr std::string_view kRationalField = " rational=";
+constexpr std::string_view kAlgebraicField = " algebraic=";
+constexpr std::string_view kGcdField = " gcd=";
+
+// The wall-clock times of the steps of one dependency attempt, in
+// milliseconds. The structured route materializes the relations that the
+// dependency selects before either square root; the legacy vector route
+// materializes nothing, so its materialize time is zero.
+struct SqrtAttemptTimings final {
+    // The label of the attempt, as the log line carries it.
+    std::string label;
+    // The verification of the dependency against the matrix.
+    uint64_t verify_ms = 0;
+    uint64_t materialize_ms = 0;
+    // The rational square root.
+    uint64_t rational_ms = 0;
+    // The whole algebraic square root call, its parity pre-check and Hensel
+    // lifting included.
+    uint64_t algebraic_ms = 0;
+    // The two GCD attempts, with the algebraic value and with its negative.
+    uint64_t gcd_ms = 0;
+
+    [[nodiscard]] bool operator==(const SqrtAttemptTimings&) const = default;
+};
+
+// Removes `prefix` from the start of `text` when it is there, and tells
+// whether it was.
+[[nodiscard]] inline bool take_prefix(std::string_view& text, std::string_view prefix) noexcept {
+    if (!text.starts_with(prefix)) {
+        return false;
+    }
+    text.remove_prefix(prefix.size());
+    return true;
+}
+
+// Reads a nonnegative decimal count followed by "ms" from the start of
+// `text`, stores the count in `milliseconds`, and removes both. A count with
+// no digit or with more than 18 digits, which no millisecond total of a run
+// reaches, is malformed.
+[[nodiscard]] inline bool take_milliseconds(std::string_view& text,
+                                            uint64_t& milliseconds) noexcept {
+    size_t digits = 0;
+    while (digits < text.size() && text[digits] >= '0' && text[digits] <= '9') {
+        ++digits;
+    }
+    if (digits == 0 || digits > 18) {
+        return false;
+    }
+    uint64_t value = 0;
+    for (size_t index = 0; index < digits; ++index) {
+        value = value * 10U + static_cast<uint64_t>(text[index] - '0');
+    }
+    text.remove_prefix(digits);
+    if (!take_prefix(text, "ms")) {
+        return false;
+    }
+    milliseconds = value;
+    return true;
+}
+
+// Parses the timing log of one dependency attempt. Only an Info entry whose
+// message has the shape above counts, whatever its phase. A message without
+// a label, without one of the five fields, with a value that is not a
+// nonnegative count of milliseconds, or with text after the last field is
+// malformed: it yields no timings rather than a partial record.
+[[nodiscard]] inline std::optional<SqrtAttemptTimings>
+parse_sqrt_timings_log(const gnfs::api::LogEntry& entry) {
+    if (entry.level != gnfs::api::LogLevel::Info) {
+        return std::nullopt;
+    }
+    std::string_view message = entry.message;
+    if (!take_prefix(message, kSqrtTimingsPrefix)) {
+        return std::nullopt;
+    }
+    const size_t label_end = message.find(kSqrtTimingsFirstField);
+    if (label_end == std::string_view::npos || label_end == 0) {
+        return std::nullopt;
+    }
+    SqrtAttemptTimings timings;
+    timings.label = std::string(message.substr(0, label_end));
+    message.remove_prefix(label_end + kSqrtTimingsFirstField.size());
+    // The first field follows the label directly; each later one after the
+    // space that its name carries.
+    const auto take_field = [&](std::string_view name, uint64_t& milliseconds) {
+        return take_prefix(message, name) && take_milliseconds(message, milliseconds);
+    };
+    if (!take_milliseconds(message, timings.verify_ms) ||
+        !take_field(kMaterializeField, timings.materialize_ms) ||
+        !take_field(kRationalField, timings.rational_ms) ||
+        !take_field(kAlgebraicField, timings.algebraic_ms) ||
+        !take_field(kGcdField, timings.gcd_ms)) {
+        return std::nullopt;
+    }
+    // Nothing may follow the last field.
+    if (!message.empty()) {
+        return std::nullopt;
+    }
+    return timings;
+}
 
 // ============================================================
 // Comparison of two polynomial selections

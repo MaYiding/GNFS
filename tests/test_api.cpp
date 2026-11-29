@@ -28,6 +28,7 @@
 #include <gnfs/util/temp_path.hpp>
 #include <gnfs/util/utf8_path.hpp>
 
+#include "support/ladder_diagnostics.hpp"
 #include "support/test_assert.hpp"
 
 #include <algorithm>
@@ -1528,12 +1529,27 @@ bool test_structured_xor_pair_fallback() {
             info.dependencies_total == 2)
             saw_xor_counts = true;
     });
+    // Every attempt of the extraction ends with one Info line of the
+    // wall-clock time of its steps, the two single dependencies that failed
+    // no less than the XOR pair that yields the factors.
+    std::vector<gnfs::tests::support::SqrtAttemptTimings> attempt_timings;
+    pipeline.set_log_callback([&](const LogEntry& entry) {
+        if (const auto timings = gnfs::tests::support::parse_sqrt_timings_log(entry)) {
+            attempt_timings.push_back(*timings);
+        }
+    });
     matrix_result.dependencies = {candidates[lhs_mask], candidates[rhs_mask]};
     const auto result = pipeline.extract_factors(matrix_result, fb, ctx);
     if (!result.success || result.factors.size() != 2 || xor_progress_events != 1 ||
         result.stats.dependencies_tried != 3 || result.stats.timings.extract_s <= 0 ||
         !saw_xor_counts) {
         std::cout << "(structured extract_factors did not succeed through XOR fallback) ";
+        return false;
+    }
+    if (attempt_timings.size() != 3 || attempt_timings[0].label != "dependency 1/2" ||
+        attempt_timings[1].label != "dependency 2/2" ||
+        attempt_timings[2].label != "XOR dependency 3") {
+        std::cout << "(square-root attempt timings were not logged once per attempt) ";
         return false;
     }
 

@@ -12,6 +12,10 @@
 //      succeed but whose GCDs are all trivial as one WARN log, for a single
 //      dependency and for an XOR pair, and the ladder diagnostics classify
 //      that log as gcd_trivial.
+//   5. Pipeline::extract_factors ends every dependency attempt with one INFO
+//      log of the wall-clock time of its steps, the failed attempts included,
+//      and the ladder diagnostics parse that log. A step that the attempt
+//      never reached reports zero.
 
 #include <gnfs/api/pipeline.hpp>
 #include <gnfs/api/progress.hpp>
@@ -25,6 +29,7 @@
 #include "support/test_check.hpp"
 
 #include <iostream>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -160,6 +165,21 @@ bool is_log(const LogEntry& entry, LogLevel level, Phase phase, const char* mess
     return entry.level == level && entry.phase == phase && entry.message == message;
 }
 
+// The step timings of the attempt `label` when `entry` is the Info line that
+// Pipeline::extract_factors logs for it, and no value for any other entry.
+// The times vary from run to run, so the label and the shape of the line are
+// what identify the attempt.
+std::optional<diag::SqrtAttemptTimings> sqrt_timings_log(const LogEntry& entry, const char* label) {
+    if (entry.level != LogLevel::Info || entry.phase != Phase::SquareRoot) {
+        return std::nullopt;
+    }
+    std::optional<diag::SqrtAttemptTimings> timings = diag::parse_sqrt_timings_log(entry);
+    if (timings.has_value() && timings->label != label) {
+        timings.reset();
+    }
+    return timings;
+}
+
 // A relation whose rational value a - b*m equals 1, so its rational side is
 // a square that needs no factor-base entry.
 Relation unit_rational_relation(const gnfs::core::PolynomialContext& ctx) {
@@ -194,12 +214,20 @@ void test_rational_sqrt_failure_is_logged() {
 
     GNFS_TEST_CHECK(!result.success);
     GNFS_TEST_CHECK(result.factors.empty());
-    GNFS_TEST_CHECK(logs.size() == 2);
+    // The failure log comes first, then the timing line of the attempt. The
+    // attempt stopped at the rational square root, and the legacy vector
+    // route materializes nothing, so those steps report zero.
+    GNFS_TEST_CHECK(logs.size() == 3);
     GNFS_TEST_CHECK(is_log(logs[0], LogLevel::Warn, Phase::SquareRoot,
                            "Rational sqrt failed for dependency 1/1: "
                            "Rational sqrt: factor-base index out of range"));
+    const auto timings = sqrt_timings_log(logs[1], "dependency 1/1");
+    GNFS_TEST_CHECK(timings.has_value());
+    GNFS_TEST_CHECK(timings->materialize_ms == 0);
+    GNFS_TEST_CHECK(timings->algebraic_ms == 0);
+    GNFS_TEST_CHECK(timings->gcd_ms == 0);
     GNFS_TEST_CHECK(
-        is_log(logs[1], LogLevel::Warn, Phase::FactorExtraction, "No non-trivial factor found"));
+        is_log(logs[2], LogLevel::Warn, Phase::FactorExtraction, "No non-trivial factor found"));
     std::cout << "  PASSED\n";
 }
 
@@ -225,12 +253,17 @@ void test_algebraic_sqrt_failure_is_logged() {
 
     GNFS_TEST_CHECK(!result.success);
     GNFS_TEST_CHECK(result.factors.empty());
-    GNFS_TEST_CHECK(logs.size() == 2);
+    // A failed algebraic square root still goes on to the GCD attempts with
+    // the value 1, so only the materialization reports zero here.
+    GNFS_TEST_CHECK(logs.size() == 3);
     GNFS_TEST_CHECK(is_log(logs[0], LogLevel::Warn, Phase::SquareRoot,
                            "Algebraic sqrt failed for dependency 1/1, using algebraic value 1 "
                            "instead: Algebraic ideal powers parity check failed"));
+    const auto timings = sqrt_timings_log(logs[1], "dependency 1/1");
+    GNFS_TEST_CHECK(timings.has_value());
+    GNFS_TEST_CHECK(timings->materialize_ms == 0);
     GNFS_TEST_CHECK(
-        is_log(logs[1], LogLevel::Warn, Phase::FactorExtraction, "No non-trivial factor found"));
+        is_log(logs[2], LogLevel::Warn, Phase::FactorExtraction, "No non-trivial factor found"));
     std::cout << "  PASSED\n";
 }
 
@@ -256,18 +289,23 @@ void test_xor_dependency_failure_is_logged() {
 
     GNFS_TEST_CHECK(!result.success);
     GNFS_TEST_CHECK(result.stats.dependencies_tried == 3);
-    GNFS_TEST_CHECK(logs.size() == 4);
+    // Each of the three attempts ends with its timing line, right after its
+    // failure log.
+    GNFS_TEST_CHECK(logs.size() == 7);
     GNFS_TEST_CHECK(is_log(logs[0], LogLevel::Warn, Phase::SquareRoot,
                            "Rational sqrt failed for dependency 1/2: "
                            "Rational sqrt: factor-base index out of range"));
-    GNFS_TEST_CHECK(is_log(logs[1], LogLevel::Warn, Phase::SquareRoot,
+    GNFS_TEST_CHECK(sqrt_timings_log(logs[1], "dependency 1/2").has_value());
+    GNFS_TEST_CHECK(is_log(logs[2], LogLevel::Warn, Phase::SquareRoot,
                            "Rational sqrt failed for dependency 2/2: "
                            "Rational sqrt: factor-base index out of range"));
-    GNFS_TEST_CHECK(is_log(logs[2], LogLevel::Warn, Phase::SquareRoot,
+    GNFS_TEST_CHECK(sqrt_timings_log(logs[3], "dependency 2/2").has_value());
+    GNFS_TEST_CHECK(is_log(logs[4], LogLevel::Warn, Phase::SquareRoot,
                            "Rational sqrt failed for XOR dependency 3: "
                            "Rational sqrt: factor-base index out of range"));
+    GNFS_TEST_CHECK(sqrt_timings_log(logs[5], "XOR dependency 3").has_value());
     GNFS_TEST_CHECK(
-        is_log(logs[3], LogLevel::Warn, Phase::FactorExtraction, "No non-trivial factor found"));
+        is_log(logs[6], LogLevel::Warn, Phase::FactorExtraction, "No non-trivial factor found"));
     std::cout << "  PASSED\n";
 }
 
@@ -294,11 +332,16 @@ void test_trivial_gcd_failure_is_logged() {
 
     GNFS_TEST_CHECK(!result.success);
     GNFS_TEST_CHECK(result.factors.empty());
-    GNFS_TEST_CHECK(logs.size() == 2);
+    // The trivial-GCD log, then the timing line of an attempt that ran every
+    // step of the legacy vector route.
+    GNFS_TEST_CHECK(logs.size() == 3);
     GNFS_TEST_CHECK(is_log(logs[0], LogLevel::Warn, Phase::SquareRoot,
                            "Square roots succeeded but both gcds are trivial for dependency 1/1"));
+    const auto timings = sqrt_timings_log(logs[1], "dependency 1/1");
+    GNFS_TEST_CHECK(timings.has_value());
+    GNFS_TEST_CHECK(timings->materialize_ms == 0);
     GNFS_TEST_CHECK(
-        is_log(logs[1], LogLevel::Warn, Phase::FactorExtraction, "No non-trivial factor found"));
+        is_log(logs[2], LogLevel::Warn, Phase::FactorExtraction, "No non-trivial factor found"));
     const auto match = diag::classify_sqrt_failure_log(logs[0], false);
     GNFS_TEST_CHECK(match.has(diag::SqrtFailureCategory::GcdTrivial));
     std::cout << "  PASSED\n";
@@ -326,17 +369,20 @@ void test_xor_trivial_gcd_failure_is_logged() {
 
     GNFS_TEST_CHECK(!result.success);
     GNFS_TEST_CHECK(result.stats.dependencies_tried == 3);
-    GNFS_TEST_CHECK(logs.size() == 4);
+    GNFS_TEST_CHECK(logs.size() == 7);
     GNFS_TEST_CHECK(is_log(logs[0], LogLevel::Warn, Phase::SquareRoot,
                            "Square roots succeeded but both gcds are trivial for dependency 1/2"));
-    GNFS_TEST_CHECK(is_log(logs[1], LogLevel::Warn, Phase::SquareRoot,
-                           "Square roots succeeded but both gcds are trivial for dependency 2/2"));
+    GNFS_TEST_CHECK(sqrt_timings_log(logs[1], "dependency 1/2").has_value());
     GNFS_TEST_CHECK(is_log(logs[2], LogLevel::Warn, Phase::SquareRoot,
+                           "Square roots succeeded but both gcds are trivial for dependency 2/2"));
+    GNFS_TEST_CHECK(sqrt_timings_log(logs[3], "dependency 2/2").has_value());
+    GNFS_TEST_CHECK(is_log(logs[4], LogLevel::Warn, Phase::SquareRoot,
                            "Square roots succeeded but both gcds are trivial for XOR "
                            "dependency 3"));
+    GNFS_TEST_CHECK(sqrt_timings_log(logs[5], "XOR dependency 3").has_value());
     GNFS_TEST_CHECK(
-        is_log(logs[3], LogLevel::Warn, Phase::FactorExtraction, "No non-trivial factor found"));
-    const auto match = diag::classify_sqrt_failure_log(logs[2], false);
+        is_log(logs[6], LogLevel::Warn, Phase::FactorExtraction, "No non-trivial factor found"));
+    const auto match = diag::classify_sqrt_failure_log(logs[4], false);
     GNFS_TEST_CHECK(match.has(diag::SqrtFailureCategory::GcdTrivial));
     std::cout << "  PASSED\n";
 }
