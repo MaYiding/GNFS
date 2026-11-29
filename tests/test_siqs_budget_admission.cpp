@@ -46,9 +46,9 @@ struct RequestSizes {
     size_t beyond_limit = 0; // Requests that arrived after the list was full.
 };
 
-// Workers allocate in parallel, so the records change under one mutex. The
-// mutex is held only while the records change; nothing allocates or waits
-// under it.
+// Workers allocate in parallel, so the records change under one mutex. It is
+// not recursive, and allocate() takes it on every request, so nothing that may
+// allocate, fail a check, or wait may run while it is held.
 std::mutex record_mutex;
 RequestSizes caller_sizes;
 RequestSizes worker_sizes;
@@ -161,21 +161,23 @@ template <class Statement> size_t sole_request_bytes(Statement&& statement) {
     caller_bytes = 0;
     pause_caller_until = {};
     void* volatile sink = nullptr;
-    size_t bytes = 0;
+    RequestSizes recorded;
     {
-        // The default observer records and never fails.
+        // The default observer records and never fails. Only the record is
+        // copied under the lock, and the checks wait for the lock and the
+        // observation to end: a failed check allocates through the
+        // replacement, which must not re-enter the lock on the same thread.
         ScopedObserver observer;
         std::forward<Statement>(statement)(sink);
         const std::lock_guard<std::mutex> lock(record_mutex);
-        const RequestSizes& recorded = caller_sizes;
-        GNFS_TEST_CHECK(recorded.distinct == 1);
-        GNFS_TEST_CHECK(recorded.requests[0] == 1 && recorded.beyond_limit == 0);
-        bytes = recorded.bytes[0];
+        recorded = caller_sizes;
     }
     static_cast<void>(sink);
     pause_caller_until = saved_pause;
     caller_bytes = saved_caller_bytes;
-    return bytes;
+    GNFS_TEST_CHECK(recorded.distinct == 1);
+    GNFS_TEST_CHECK(recorded.requests[0] == 1 && recorded.beyond_limit == 0);
+    return recorded.bytes[0];
 }
 
 // Byte size that std::vector<T>::reserve(count) requests.
