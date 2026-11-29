@@ -33,7 +33,7 @@ const char* test_n = "1000036000099";
     if (lhs.special_q.q != rhs.special_q.q || lhs.special_q.r != rhs.special_q.r ||
         lhs.special_q.index != rhs.special_q.index ||
         lhs.sieved_positions != rhs.sieved_positions || lhs.smooth_count != rhs.smooth_count ||
-        lhs.candidates.size() != rhs.candidates.size()) {
+        lhs.geometry != rhs.geometry || lhs.candidates.size() != rhs.candidates.size()) {
         return false;
     }
     for (size_t index = 0; index < lhs.candidates.size(); ++index) {
@@ -1445,6 +1445,131 @@ void test_lattice_sieve_r_zero() {
     TEST_ASSERT(sieve_result.sieved_positions == 0);
 
     std::cout << "  r=0 degenerate path: PASS (early-return, no sieve work)" << std::endl;
+    // The degenerate special-q ran no pass, so it keeps the zero geometry.
+    TEST_ASSERT(sieve_result.geometry == SieveGeometry{});
+}
+
+// The step timings split the bucket sieve and the row sieve into three steps
+// each and count the bucket entries, and every result carries the geometry of
+// its pass. No time is asserted beyond the bound that the truncation to whole
+// milliseconds guarantees: the three steps of a sieve never add up to more
+// than the time of that sieve.
+void test_sieve_step_timings_and_geometry() {
+    std::cout << "Testing sieve step timings and geometry..." << std::endl;
+
+    Integer n(test_n);
+    auto result = BaseMSelector::select(n, 3);
+    TEST_ASSERT(result.success);
+    auto ctx = BaseMSelector::create_context(n, result);
+
+    FactorBaseBuilder::Options fb_opts;
+    fb_opts.rational_bound = 5000;
+    fb_opts.algebraic_bound = 5000;
+    fb_opts.log_scale = 16;
+    fb_opts.parallel = false;
+    auto fb = FactorBaseBuilder::build(ctx, fb_opts);
+
+    SieveParams params;
+    params.log_scale = 16;
+    params.rational_threshold = 60;
+    params.algebraic_threshold = 60;
+
+    // A width of 2000 keeps the region on the two-level path: the primes
+    // below 2000 go to the row sieve, and the primes from 2000 up, several
+    // hundred on each side of the factor base, to the bucket sieve.
+    SieveRegion region;
+    region.i_min = -1000;
+    region.i_max = 999;
+    region.j_min = 1;
+    region.j_max = 200;
+    TEST_ASSERT(region.i_width() == 2000);
+    TEST_ASSERT(region.j_height() == 200);
+
+    SpecialQRange sq_range;
+    sq_range.min_q = 1000;
+    sq_range.max_q = 3000;
+    SpecialQGenerator gen(fb, sq_range);
+    const auto sq = gen.next();
+    TEST_ASSERT(sq.has_value());
+
+    // The explicit configuration keeps the two sieves on one thread and free
+    // of the environment, so they differ in nothing but the path.
+    LatticeSieveExecutionConfig config{};
+    config.fallback_thread_count = 1;
+    const auto run = [&](bool force_row_major) {
+        LatticeSieve sieve(ctx, fb, params, config);
+        sieve.set_region(region);
+        sieve.set_force_row_major(force_row_major);
+        return sieve.sieve_special_q(*sq);
+    };
+    const SieveResult bucket_result = run(false);
+    const SieveResult row_result = run(true);
+    TEST_ASSERT(bucket_result.sieved_positions == region.size());
+    TEST_ASSERT(sieve_results_equal(bucket_result, row_result));
+
+    // The geometry of the pass: the region, the two sides of the factor
+    // base, and the primes that the pass sieved, by size. The oracle counts
+    // the primes that the sieve admits: the rational side, and the algebraic
+    // side up to its sieve count without the projective roots and without
+    // the special-q itself.
+    const SieveGeometry& geometry = bucket_result.geometry;
+    TEST_ASSERT(geometry.region_i == 2000);
+    TEST_ASSERT(geometry.region_j == 200);
+    TEST_ASSERT(geometry.region_area == 400000);
+    TEST_ASSERT(geometry.rational_primes == fb.rational_count());
+    TEST_ASSERT(geometry.algebraic_primes == fb.algebraic_count());
+    uint64_t expected_small = 0;
+    uint64_t expected_large = 0;
+    for (const auto& rp : fb.rational()) {
+        if (rp.p < 2000) {
+            ++expected_small;
+        } else {
+            ++expected_large;
+        }
+    }
+    for (size_t index = 0; index < fb.sieve_algebraic_count(); ++index) {
+        const auto& ap = fb.algebraic()[index];
+        if (ap.is_projective() || (ap.p == sq->q && ap.r == sq->r)) {
+            continue;
+        }
+        if (ap.p < 2000) {
+            ++expected_small;
+        } else {
+            ++expected_large;
+        }
+    }
+    TEST_ASSERT(expected_large >= 100);
+    TEST_ASSERT(geometry.small_primes == expected_small);
+    TEST_ASSERT(geometry.large_primes == expected_large);
+    TEST_ASSERT(geometry == row_result.geometry);
+
+    // One bucket entry is one hit of one prime in one row. The scatter of
+    // the bucket sieve and the prefill of the row sieve write the hits of the
+    // same large primes, so both paths count the same entries.
+    const SieveTimings& bucket_timings = bucket_result.timings;
+    const SieveTimings& row_timings = row_result.timings;
+    TEST_ASSERT(bucket_timings.bucket_entries > 0);
+    TEST_ASSERT(bucket_timings.bucket_entries == row_timings.bucket_entries);
+
+    // The bucket path: its three steps stay within the time of the bucket
+    // sieve, and the row sieve ran for the small primes only.
+    TEST_ASSERT(bucket_timings.bucket_phase0_ms + bucket_timings.bucket_scatter_ms +
+                    bucket_timings.bucket_apply_ms <=
+                bucket_timings.large_primes_ms);
+    TEST_ASSERT(bucket_timings.row_phase0_ms + bucket_timings.row_prefill_ms +
+                    bucket_timings.row_apply_ms <=
+                bucket_timings.small_primes_ms);
+    // The forced row path: no bucket sieve ran, and its three steps stay
+    // within the time of the two row sieves.
+    TEST_ASSERT(row_timings.bucket_phase0_ms == 0);
+    TEST_ASSERT(row_timings.bucket_scatter_ms == 0);
+    TEST_ASSERT(row_timings.bucket_apply_ms == 0);
+    TEST_ASSERT(row_timings.row_phase0_ms + row_timings.row_prefill_ms + row_timings.row_apply_ms <=
+                row_timings.small_primes_ms + row_timings.large_primes_ms);
+
+    std::cout << "  Sieve step timings and geometry: PASS (small_primes=" << geometry.small_primes
+              << " large_primes=" << geometry.large_primes
+              << " bucket_entries=" << bucket_timings.bucket_entries << ")" << std::endl;
 }
 
 int main() {
@@ -1471,6 +1596,7 @@ int main() {
     failed += !run_case(test_lattice_sieve_basic);
     failed += !run_case(test_candidate_properties);
     failed += !run_case(test_lattice_sieve_r_zero);
+    failed += !run_case(test_sieve_step_timings_and_geometry);
 
     if (failed != 0) {
         std::cout << failed << " test case(s) failed" << std::endl;

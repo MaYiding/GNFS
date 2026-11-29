@@ -247,7 +247,7 @@ struct SieveCandidate {
 };
 
 /// Wall-clock time of the steps of one special-q, in whole milliseconds, with
-/// the number of adaptive retries.
+/// the number of adaptive retries and the number of bucket entries.
 ///
 /// LatticeSieve measures every step on the thread that calls it, with
 /// std::chrono::steady_clock, and only at that level: the row sieve and the
@@ -276,6 +276,29 @@ struct SieveTimings final {
     /// The adaptive retries that sieved the region again.
     uint64_t retries = 0;
 
+    /// The three steps of every bucket sieve pass, measured like the steps
+    /// above: the global hits of Phase 0, the scatter of the hits into the
+    /// per-region vectors of Phase 1, and the apply of the vectors with the
+    /// tiny-prime stride of Phase 2. Each step truncates to whole
+    /// milliseconds on its own, so the three never add up to more than
+    /// large_primes_ms, and a step shorter than a millisecond adds zero.
+    uint64_t bucket_phase0_ms = 0;
+    uint64_t bucket_scatter_ms = 0;
+    uint64_t bucket_apply_ms = 0;
+    /// The three steps of every row sieve pass, in the same way: the global
+    /// hits of Phase 0, the prefill of the per-row buckets of Phase 1, and
+    /// the row processing of Phase 2, which starts with the preseparation of
+    /// the primes. The three never add up to more than small_primes_ms plus
+    /// large_primes_ms, because the large primes go through the row sieve
+    /// when too few of them remain for buckets.
+    uint64_t row_phase0_ms = 0;
+    uint64_t row_prefill_ms = 0;
+    uint64_t row_apply_ms = 0;
+    /// The bucket entries that Phase 1 wrote: the hits that the scatter of
+    /// the bucket sieve and the prefill of the row sieve put into their
+    /// buckets. One entry is one hit of one prime in one row.
+    uint64_t bucket_entries = 0;
+
     [[nodiscard]] bool operator==(const SieveTimings&) const = default;
 
     /// Adds the counters of `other` to these, so that one value can hold the
@@ -288,7 +311,40 @@ struct SieveTimings final {
         large_primes_ms += other.large_primes_ms;
         collect_ms += other.collect_ms;
         retries += other.retries;
+        bucket_phase0_ms += other.bucket_phase0_ms;
+        bucket_scatter_ms += other.bucket_scatter_ms;
+        bucket_apply_ms += other.bucket_apply_ms;
+        row_phase0_ms += other.row_phase0_ms;
+        row_prefill_ms += other.row_prefill_ms;
+        row_apply_ms += other.row_apply_ms;
+        bucket_entries += other.bucket_entries;
     }
+};
+
+/// The geometry of one sieve pass: the sieve region, the two sides of the
+/// factor base, and the primes of the special-q by size. A record for the
+/// logs, which enters no sieve decision.
+struct SieveGeometry final {
+    /// The width of the sieve region, its number of columns i.
+    uint64_t region_i = 0;
+    /// The height of the sieve region, its number of rows j.
+    uint64_t region_j = 0;
+    /// The cells of the sieve region, region_i times region_j.
+    uint64_t region_area = 0;
+    /// The primes that the pass sieved and that lie below the region width.
+    uint64_t small_primes = 0;
+    /// The primes that the pass sieved and that lie at or above the region
+    /// width. The count is by size alone: a large prime whose lattice
+    /// parameter u is zero goes to the row sieve of the two-level path with
+    /// the small primes and still counts as large here.
+    uint64_t large_primes = 0;
+    /// The primes of the rational side of the factor base.
+    uint64_t rational_primes = 0;
+    /// The primes of the algebraic side of the factor base, the range that
+    /// supplies the special-q included.
+    uint64_t algebraic_primes = 0;
+
+    [[nodiscard]] bool operator==(const SieveGeometry&) const = default;
 };
 
 /// 单个 special-q 的筛结果
@@ -300,6 +356,9 @@ struct SieveResult {
     // The wall-clock time of the steps of this special-q, every adaptive
     // retry included.
     SieveTimings timings;
+    // The geometry of the pass that produced the candidates. A special-q
+    // with r = 0 runs no pass and keeps the zero geometry.
+    SieveGeometry geometry;
 };
 
 /// 回调类型定义
@@ -594,7 +653,9 @@ private:
     /// Caller is responsible for adaptive bookkeeping and retry decisions.
     /// The wall-clock time of each step on the calling thread accumulates
     /// into `timings`; the split of the primes into small and large ones, with
-    /// its global hits, lies outside the five steps.
+    /// its global hits, lies outside the five steps. The row sieve and the
+    /// bucket sieve time their three steps into `timings` as well, and the
+    /// geometry of the pass goes to `result.geometry`.
     void sieve_region_once_(const LatticeBasis& basis, const SpecialQ& sq, SieveResult& result,
                             SieveTimings& timings) {
         require_region_projection_(basis);
@@ -609,6 +670,10 @@ private:
         auto primes = build_prime_entries(basis, sq);
         timings.lattice_params_ms += elapsed_milliseconds_(lattice_params_started);
 
+        // The geometry of the pass is a record only. Like the split of the
+        // primes below, it lies outside the timed steps.
+        result.geometry = pass_geometry_(primes);
+
         // CompactSmallPrime stores residues below the row width in int16_t,
         // so 32768 is its exact inclusive width boundary. Wider regions must
         // send the complete prime set through the region-bucket path before
@@ -620,7 +685,7 @@ private:
         const uint32_t sieve_width = static_cast<uint32_t>(region_.i_width());
         if (sieve_width > max_compact_row_width) {
             const auto large_primes_started = std::chrono::steady_clock::now();
-            sieve_bucket_region(primes);
+            sieve_bucket_region(primes, timings);
             timings.large_primes_ms += elapsed_milliseconds_(large_primes_started);
             const auto collect_started = std::chrono::steady_clock::now();
             result.candidates = collect_candidates(basis);
@@ -657,7 +722,7 @@ private:
         // Phase A: row-major for small primes (excellent L1 cache locality)
         const auto small_primes_started = std::chrono::steady_clock::now();
         if (!small_primes.empty()) {
-            sieve_row_major(small_primes);
+            sieve_row_major(small_primes, timings);
         }
         timings.small_primes_ms += elapsed_milliseconds_(small_primes_started);
 
@@ -665,9 +730,9 @@ private:
         // force_row_major_ 是测试钩子,production 时永远 false。
         const auto large_primes_started = std::chrono::steady_clock::now();
         if (large_primes.size() >= 100 && !force_row_major_) {
-            sieve_bucket_region(large_primes);
+            sieve_bucket_region(large_primes, timings);
         } else if (!large_primes.empty()) {
-            sieve_row_major(large_primes);
+            sieve_row_major(large_primes, timings);
         }
         timings.large_primes_ms += elapsed_milliseconds_(large_primes_started);
 
@@ -1062,6 +1127,27 @@ private:
         return entries;
     }
 
+    /// The geometry of one sieve pass, for the record: the sieve region, the
+    /// two sides of the factor base, and the primes that the pass sieves by
+    /// size. The count is by size alone and enters no sieve decision.
+    [[nodiscard]] SieveGeometry pass_geometry_(const std::vector<PrimeEntry>& primes) const {
+        SieveGeometry geometry;
+        geometry.region_i = static_cast<uint64_t>(region_.i_width());
+        geometry.region_j = static_cast<uint64_t>(region_.j_height());
+        geometry.region_area = static_cast<uint64_t>(region_.size());
+        geometry.rational_primes = static_cast<uint64_t>(fb_.rational_count());
+        geometry.algebraic_primes = static_cast<uint64_t>(fb_.algebraic_count());
+        const uint32_t width = static_cast<uint32_t>(region_.i_width());
+        for (const auto& pe : primes) {
+            if (pe.p < width) {
+                ++geometry.small_primes;
+            } else {
+                ++geometry.large_primes;
+            }
+        }
+        return geometry;
+    }
+
     // ── Bucket Region Sieve ───────────────────────────────────
     // CADO-NFS-style: divide sieve area into L1-friendly regions,
     // scatter all prime hits in one pass, apply per-region.
@@ -1093,7 +1179,13 @@ private:
     /// Phase 1 (scatter): iterate all primes once, compute hit positions, scatter to region
     /// buckets. Phase 2 (apply): for each region, apply all accumulated hits. Complexity:
     /// O(total_hits) instead of O(height × small_primes).
-    void sieve_bucket_region(const std::vector<PrimeEntry>& primes) {
+    ///
+    /// The three steps add their wall-clock time on the calling thread to
+    /// `timings`, and a step that starts worker threads runs until they end.
+    /// The clock of Phase 0 starts at the entry, so the three steps cover
+    /// the whole pass.
+    void sieve_bucket_region(const std::vector<PrimeEntry>& primes, SieveTimings& timings) {
+        const auto phase0_started = Clock::now();
         const size_t total_area = sieve_array_.size();
         const size_t w = static_cast<size_t>(region_.i_width());
         const int32_t height = region_.j_height();
@@ -1111,7 +1203,9 @@ private:
                 detail::apply_log_p_range(sieve_array_.data(), total_area, pe.log_p);
             }
         }
+        timings.bucket_phase0_ms += elapsed_milliseconds_(phase0_started);
 
+        const auto scatter_started = Clock::now();
         // Phase 1: Single-pass scatter into per-region vectors
         // No count pass needed — vectors grow dynamically.
         // This eliminates the 2× iteration over all primes that the old CSR approach required.
@@ -1220,6 +1314,17 @@ private:
             }
         }
 
+        // The clock of the scatter comes first, the count of its entries
+        // after it. Every per-region vector only grew, so their sizes add up
+        // to the entries that the scatter wrote.
+        timings.bucket_scatter_ms += elapsed_milliseconds_(scatter_started);
+        for (const auto& tb : thread_buckets) {
+            for (const auto& region_bucket : tb.per_region) {
+                timings.bucket_entries += static_cast<uint64_t>(region_bucket.size());
+            }
+        }
+
+        const auto apply_started = Clock::now();
         // Phase 2: apply bucket regions + tiny prime stride
 
         // Build tiny prime list (reuse CompactSmallPrime).
@@ -1377,6 +1482,7 @@ private:
                 }
             });
         }
+        timings.bucket_apply_ms += elapsed_milliseconds_(apply_started);
     }
 
     // ── Row-major Bucket Sieve (original) ─────────────────────
@@ -1438,7 +1544,13 @@ private:
     ///
     /// 小素数 (p < width): stride loop（多次命中/行，L1 cache 热驻留）
     /// 大素数 (p ≥ width): bucket apply（预排序命中，无空循环）
-    void sieve_row_major(const std::vector<PrimeEntry>& primes) {
+    ///
+    /// The three steps add their wall-clock time on the calling thread to
+    /// `timings`, in the way sieve_bucket_region does. Phase 2 starts with
+    /// the preseparation of the primes, which prepares the row processing, so
+    /// the three steps cover the whole pass.
+    void sieve_row_major(const std::vector<PrimeEntry>& primes, SieveTimings& timings) {
+        const auto phase0_started = Clock::now();
         const size_t w = static_cast<size_t>(region_.i_width());
         assert(w <= UINT16_MAX && "sieve width exceeds BucketEntry::offset uint16_t range");
         const uint32_t bucket_threshold = static_cast<uint32_t>(w);
@@ -1451,10 +1563,19 @@ private:
                     detail::saturating_add_u16(sieve_array_[idx], lp);
             }
         }
+        timings.row_phase0_ms += elapsed_milliseconds_(phase0_started);
 
         // Phase 1: 预填充大素数 buckets
+        const auto prefill_started = Clock::now();
         auto buckets = fill_buckets(primes, bucket_threshold);
+        // The clock of the prefill comes first, the count of its entries
+        // after it.
+        timings.row_prefill_ms += elapsed_milliseconds_(prefill_started);
+        for (const auto& bucket : buckets) {
+            timings.bucket_entries += static_cast<uint64_t>(bucket.size());
+        }
 
+        const auto apply_started = Clock::now();
         // Pre-separate primes once (was per-thread-per-chunk)
         auto pre = preseparate_primes(primes, bucket_threshold);
 
@@ -1469,6 +1590,7 @@ private:
 
         if (num_threads <= 1) {
             sieve_row_chunk(pre, primes, buckets, bucket_threshold, 0, total_rows, w, i_min);
+            timings.row_apply_ms += elapsed_milliseconds_(apply_started);
             return;
         }
 
@@ -1504,6 +1626,7 @@ private:
             sieve_row_chunk(pre, primes, buckets, bucket_threshold, chunk_begin_t, chunk_end_t, w,
                             i_min, imod_ptr);
         });
+        timings.row_apply_ms += elapsed_milliseconds_(apply_started);
     }
 
     /// 紧凑小素数条目（16 bytes vs PrimeEntry 36 bytes → 2.25× cache 效率）
