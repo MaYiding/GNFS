@@ -3923,6 +3923,45 @@ static linalg::BitVector to_bitvector(const std::vector<bool>& vec) {
     return bv;
 }
 
+namespace {
+
+// Wall-clock time of the steps of one dependency attempt of the square root
+// stage, in whole milliseconds. The steps follow the order of the two helpers
+// of Pipeline::extract_factors: the verification of the dependency against the
+// matrix, the materialization of the relations that the structured route
+// selects, the rational square root, the algebraic square root from its parity
+// pre-check through Hensel lifting, and the two GCD attempts. The legacy
+// vector route materializes nothing, so its time stays zero.
+struct SqrtAttemptTimings final {
+    long long verify_ms = 0;
+    long long materialize_ms = 0;
+    long long rational_ms = 0;
+    long long algebraic_ms = 0;
+    long long gcd_ms = 0;
+};
+
+// Whole milliseconds between `start` and now.
+[[nodiscard]] long long elapsed_milliseconds(std::chrono::steady_clock::time_point start) noexcept {
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    return std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
+}
+
+// The timing record that Pipeline::extract_factors logs once a dependency
+// attempt ended, whether or not it yielded factors. The ladder test parses the
+// text (tests/support/ladder_diagnostics.hpp), so its shape is fixed:
+//   Square root timings for <label>: verify=<ms>ms materialize=<ms>ms
+//   rational=<ms>ms algebraic=<ms>ms gcd=<ms>ms
+[[nodiscard]] std::string sqrt_attempt_timings_message(const std::string& label,
+                                                       const SqrtAttemptTimings& timings) {
+    return "Square root timings for " + label + ": verify=" + std::to_string(timings.verify_ms) +
+           "ms materialize=" + std::to_string(timings.materialize_ms) +
+           "ms rational=" + std::to_string(timings.rational_ms) +
+           "ms algebraic=" + std::to_string(timings.algebraic_ms) +
+           "ms gcd=" + std::to_string(timings.gcd_ms) + "ms";
+}
+
+} // namespace
+
 FactorResult Pipeline::extract_factors(const MatrixResult& mr, const FactorBase& fb,
                                        const PolynomialContext& ctx) {
     CallbackInputScope callback_owner(*this);
@@ -4020,12 +4059,15 @@ FactorResult Pipeline::extract_factors(const MatrixResult& mr, const FactorBase&
     }
 
     // A failed square root wastes the attempt, so report which dependency
-    // failed and why before moving on.
-    const auto try_relation_dependency = [&](const linalg::BitVector& dependency,
-                                             const std::vector<Relation>& dependency_relations,
-                                             const std::string& label) -> bool {
+    // failed and why before moving on. `timings` receives the wall-clock time
+    // of each step; the caller logs them once the whole attempt ended.
+    const auto try_relation_dependency =
+        [&](const linalg::BitVector& dependency, const std::vector<Relation>& dependency_relations,
+            const std::string& label, SqrtAttemptTimings& timings) -> bool {
+        const auto rational_started = std::chrono::steady_clock::now();
         auto rat_result =
             sqrt::compute_rational_sqrt(dependency, dependency_relations, fb, n_, ctx.m());
+        timings.rational_ms += elapsed_milliseconds(rational_started);
         if (!rat_result.success) {
             char message[512];
             std::snprintf(message, sizeof(message), "Rational sqrt failed for %s: %s",
@@ -4034,7 +4076,9 @@ FactorResult Pipeline::extract_factors(const MatrixResult& mr, const FactorBase&
             return false;
         }
 
+        const auto algebraic_started = std::chrono::steady_clock::now();
         auto alg_result = sqrt::compute_algebraic_sqrt(dependency, dependency_relations, ctx);
+        timings.algebraic_ms += elapsed_milliseconds(algebraic_started);
         if (!alg_result.success) {
             char message[512];
             std::snprintf(message, sizeof(message),
@@ -4044,7 +4088,10 @@ FactorResult Pipeline::extract_factors(const MatrixResult& mr, const FactorBase&
         }
         Integer alg_value = alg_result.success ? alg_result.value : Integer(1); // copy ctor
 
-        if (try_factor(rat_result.value, alg_value)) {
+        const auto gcd_started = std::chrono::steady_clock::now();
+        const bool factored = try_factor(rat_result.value, alg_value);
+        if (factored) {
+            timings.gcd_ms += elapsed_milliseconds(gcd_started);
             return true;
         }
 
@@ -4052,6 +4099,7 @@ FactorResult Pipeline::extract_factors(const MatrixResult& mr, const FactorBase&
         Integer alg_neg;
         mpz_sub(alg_neg.get_mpz(), n_.get_mpz(), alg_value.get_mpz());
         const bool neg_factored = try_factor(rat_result.value, alg_neg);
+        timings.gcd_ms += elapsed_milliseconds(gcd_started);
         // Both square roots succeeded, but neither gcd(X - Y, N) nor
         // gcd(X + Y, N), with X the rational and Y the algebraic square root,
         // is a proper factor of N. Each valid dependency has this outcome
@@ -4068,26 +4116,41 @@ FactorResult Pipeline::extract_factors(const MatrixResult& mr, const FactorBase&
 
     const auto try_matrix_dependency = [&](const std::vector<bool>& dependency,
                                            const std::string& label) -> bool {
-        // Always validate in matrix coordinates before mapping or materializing.
-        if (!detail::verify_dependency(mr.matrix, dependency)) {
-            return false;
-        }
+        SqrtAttemptTimings timings;
+        // The attempt runs in its own scope, so that one log line follows it
+        // after each of its steps ended, whether or not it yielded factors.
+        // An attempt that throws leaves no line: its exception propagates to
+        // the caller first.
+        const bool factored = [&]() {
+            const auto verify_started = std::chrono::steady_clock::now();
+            // Always validate in matrix coordinates before mapping or materializing.
+            const bool verified = detail::verify_dependency(mr.matrix, dependency);
+            timings.verify_ms += elapsed_milliseconds(verify_started);
+            if (!verified) {
+                return false;
+            }
 
-        if (structured_corpus == nullptr) {
-            return try_relation_dependency(to_bitvector(dependency), mr.relations, label);
-        }
+            if (structured_corpus == nullptr) {
+                return try_relation_dependency(to_bitvector(dependency), mr.relations, label,
+                                               timings);
+            }
 
-        const auto selection = linalg::dependency_to_relation_selection(
-            *structured_corpus, structured_row_to_relation, dependency);
-        auto selected_relations = relation::materialize_selected(*structured_corpus, selection);
+            const auto materialize_started = std::chrono::steady_clock::now();
+            const auto selection = linalg::dependency_to_relation_selection(
+                *structured_corpus, structured_row_to_relation, dependency);
+            auto selected_relations = relation::materialize_selected(*structured_corpus, selection);
+            timings.materialize_ms += elapsed_milliseconds(materialize_started);
 
-        // The selected vector contains exactly this dependency, so the local
-        // square-root coordinate system selects every materialized relation.
-        linalg::BitVector local_dependency(selected_relations.size());
-        for (size_t index = 0; index < selected_relations.size(); ++index) {
-            local_dependency.set(index);
-        }
-        return try_relation_dependency(local_dependency, selected_relations, label);
+            // The selected vector contains exactly this dependency, so the local
+            // square-root coordinate system selects every materialized relation.
+            linalg::BitVector local_dependency(selected_relations.size());
+            for (size_t index = 0; index < selected_relations.size(); ++index) {
+                local_dependency.set(index);
+            }
+            return try_relation_dependency(local_dependency, selected_relations, label, timings);
+        }();
+        emit_log(LogLevel::Info, Phase::SquareRoot, sqrt_attempt_timings_message(label, timings));
+        return factored;
     };
 
     // Try each dependency
