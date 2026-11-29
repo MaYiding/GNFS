@@ -266,6 +266,52 @@ RSS 采样策略为 `first_max_candidates`。Pipeline 只在当前批次候选�
   解析这两行。阶梯记录把它们写进 `sieve_timings`，字段见
   [testing-ci-policy.md](../testing-ci-policy.md)。
 
+## Cofactor Step Timings (`Cofactor timings`)
+
+`Cofactorizer` 在 `verify_impl()` 的各步边界读一次 `std::chrono::steady_clock`，按实例累加成
+`cofactor::CofactorStepTimings`，对外是整型毫秒。它不是 `GNFS_*` 开关，也不改变任何计算、
+拒绝规则或随机种子的使用：计数器不进入任何判断。计数器是普通整数，没有原子操作；每个候选
+工作线程各有一个 `Cofactorizer`，映射结束后才读取。原有的原子统计 `CofactorizerStats`
+保持不变。
+
+- **计时点**（`include/gnfs/cofactor/cofactorizer.hpp`）：
+  - `rational_norm`：有理范数，连同它与 $N$ 的 gcd，uint64 快路径与 GMP 回退都在内。
+  - `rational_division`：有理试除，`divide_rational_u64()` 或 `divide_rational()`。
+  - `rational_classify`：按余因子大小的快速拒绝，连同有理余因子分类。
+  - `algebraic_norm`：代数范数，连同除以 special-q 素数。
+  - `algebraic_division`：代数试除 `divide_algebraic_prefix()`。
+  - `algebraic_classify`：代数侧的快速拒绝，连同代数余因子分类。
+  - `build`：构造关系。
+- **拒绝计数**：每个候选计入 `accepted`，或计入恰好一个拒绝计数。`gcd` 是有理范数与 $N$
+  不互素；`special_q` 是代数范数不被 special-q 素数整除，或整除次数多于关系能存的；
+  `rational_fast` 与 `rational_classify` 是有理余因子被快速拒绝、或分类不可接受；
+  `algebraic` 是 special-q 除法之后代数侧的全部拒绝。构造关系时的拒绝按所在的列表归入
+  `rational_classify` 或 `algebraic`，与 `CofactorizerStats` 的划分一致。(a, b) 无效或
+  special-q 根不匹配的候选在第一步之前就返回，只计入 `total`。
+- **开销**：走到构造关系的候选读 8 次时钟，被拒绝的候选更少，每次几十纳秒，相对每候选
+  几十微秒可以忽略。时间先按纳秒累加，汇总时才换成毫秒，单个候选的微秒不会被舍掉。
+- **各工作线程墙钟之和**：`verify_candidate_batch()` 为每个工作线程建一个 `Cofactorizer`，
+  映射结束后把各实例的计数器相加，放进 `CandidateBatchResult::timings`，流水线再跨批次、
+  跨轮次累加。汇总值是各工作线程墙钟之和，可以大于阶段的真实墙钟；余因子分解半程的墙钟
+  看 `timings.candidate_cofactor_s`。总量不进 `FactorStats`。
+- **汇总日志**（`src/api/pipeline.cpp`，`Sieve thread-time:` 行之后，一行 `Info`）：
+
+  ```text
+  Cofactor timings for <total> candidates: rational_norm=<ms>ms rational_division=<ms>ms rational_classify=<ms>ms algebraic_norm=<ms>ms algebraic_division=<ms>ms algebraic_classify=<ms>ms build=<ms>ms rejects=gcd:<n>,special_q:<n>,rational_fast:<n>,rational_classify:<n>,algebraic:<n> accepted=<n> fb_rational=<n> fb_algebraic=<n> lp_bound=<n>
+  ```
+
+  `<total>` 是阶段验证过的候选数，前七个数是上面七步在全部候选工作线程上的和，
+  `rejects=` 与 `accepted=` 是各步拒绝与接受的候选数。最后三项来自因子基与配置，整行只打
+  一次：`fb_rational` 是 `fb.rational_count()`，`fb_algebraic` 是
+  `fb.sieve_algebraic_count()`，`lp_bound` 是 `Cofactorizer` 实际使用的 `large_prime_bound`。
+  `GNFS_DISTRIBUTED_SIEVE_WORKERS` 启用时不走本地 route，这一行不出现；没有做余因子分解的
+  阶段各计数为 0。
+- **测试**：`tests/test_cofactor.cpp` 核对新计数器与原有 `stats()` 的划分一致；
+  `tests/test_candidate_batch.cpp` 核对批次结果把每个候选恰好计一次，带种子的路径计数相同；
+  `tests/test_api.cpp` 的 `test_pipeline_step_by_step` 核对这行日志出现一次、候选数与
+  `candidates_total` 一致；`tests/test_ladder_diagnostics.cpp` 解析它。阶梯记录把它写进
+  `cofactor_timings`，字段见 [testing-ci-policy.md](../testing-ci-policy.md)。
+
 ## Distributed Sieve Route (`GNFS_DISTRIBUTED_SIEVE_WORKERS`)
 
 `GNFS_DISTRIBUTED_SIEVE_WORKERS=N` 启用 POSIX 多进程 distributed sieve，`N` 的合法范围
