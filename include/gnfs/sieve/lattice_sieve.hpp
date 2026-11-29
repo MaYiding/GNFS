@@ -1175,6 +1175,17 @@ private:
     /// Minimum total FB size to use bucket region sieve (below this, row-major is fine)
     static constexpr size_t BUCKET_REGION_FB_THRESHOLD = 5000;
 
+    /// The per-region bucket vectors of one scatter thread.
+    struct ThreadBuckets {
+        std::vector<std::vector<BucketRegionEntry>> per_region;
+    };
+
+    // Scratch of the bucket sieve. Both vectors keep their capacity between the
+    // special-q's of this sieve: the scatter refills the indices and resets the
+    // lengths of the entry vectors at the start of every pass.
+    std::vector<ThreadBuckets> thread_buckets_;
+    std::vector<size_t> medium_prime_indices_;
+
     /// Bucket region sieve: scatter-then-apply for all primes.
     /// Phase 1 (scatter): iterate all primes once, compute hit positions, scatter to region
     /// buckets. Phase 2 (apply): for each region, apply all accumulated hits. Complexity:
@@ -1212,34 +1223,37 @@ private:
 
         constexpr uint32_t TINY_THRESHOLD = 256;
 
-        // Collect medium+large prime indices for scatter
-        std::vector<size_t> medium_prime_indices;
-        medium_prime_indices.reserve(primes.size());
+        // Collect medium+large prime indices for scatter. The vector keeps its
+        // capacity from the last pass, so the reserve is an allocation once.
+        medium_prime_indices_.clear();
+        medium_prime_indices_.reserve(primes.size());
         for (size_t pi = 0; pi < primes.size(); ++pi) {
             if (primes[pi].flags == 0 && primes[pi].p >= TINY_THRESHOLD)
-                medium_prime_indices.push_back(pi);
+                medium_prime_indices_.push_back(pi);
         }
 
         size_t scatter_threads = resolve_internal_thread_count_();
-        if (medium_prime_indices.size() < 100) {
+        if (medium_prime_indices_.size() < 100) {
             scatter_threads = 1;
         } else {
-            scatter_threads = std::min(scatter_threads, medium_prime_indices.size());
+            scatter_threads = std::min(scatter_threads, medium_prime_indices_.size());
         }
 
-        // Thread-local per-region bucket vectors (used by both serial and parallel paths)
-        struct ThreadBuckets {
-            std::vector<std::vector<BucketRegionEntry>> per_region;
-        };
-        std::vector<ThreadBuckets> thread_buckets(scatter_threads);
-        for (auto& tb : thread_buckets) {
+        // Per-thread per-region bucket vectors (used by both serial and parallel paths).
+        // They keep their capacity between the special-q's of this sieve: every pass
+        // resets their length, and another thread count or region count resizes the
+        // outer vectors.
+        thread_buckets_.resize(scatter_threads);
+        for (auto& tb : thread_buckets_) {
             tb.per_region.resize(num_regions);
+            for (auto& region_bucket : tb.per_region)
+                region_bucket.clear();
         }
 
         // Scatter: each thread handles a chunk of primes
         {
-            const size_t base_primes = medium_prime_indices.size() / scatter_threads;
-            const size_t extra_primes = medium_prime_indices.size() % scatter_threads;
+            const size_t base_primes = medium_prime_indices_.size() / scatter_threads;
+            const size_t extra_primes = medium_prime_indices_.size() % scatter_threads;
 
             // BACKLOG #4: optional E-core threads via GNFS_SIEVE_ECORE_THREADS=N.
             // Balanced scatter gives every launched worker a non-empty range.
@@ -1255,7 +1269,7 @@ private:
                 if (scatter_threads > 1) {
                     gnfs::util::set_current_thread_qos(qos);
                 }
-                auto& local = thread_buckets[t].per_region;
+                auto& local = thread_buckets_[t].per_region;
                 // Resolve the prefetch gate once outside the inner loops:
                 // it never changes mid-scatter and we want the inner
                 // bodies to branch on a stack-local boolean rather than
@@ -1263,7 +1277,7 @@ private:
                 const bool prefetch_on = bucket_prefetch_enabled_();
                 const size_t prefetch_step = kBucketPrefetchDistance;
                 for (size_t pi_idx = start; pi_idx < end_idx; ++pi_idx) {
-                    const auto& pe = primes[medium_prime_indices[pi_idx]];
+                    const auto& pe = primes[medium_prime_indices_[pi_idx]];
                     int32_t p32 = static_cast<int32_t>(pe.p);
                     int32_t i_mod = pe.i_mod_init;
                     int32_t imin_mod = pe.i_min_mod;
@@ -1315,10 +1329,10 @@ private:
         }
 
         // The clock of the scatter comes first, the count of its entries
-        // after it. Every per-region vector only grew, so their sizes add up
-        // to the entries that the scatter wrote.
+        // after it. Every per-region vector started empty and only grew, so
+        // their sizes add up to the entries that the scatter wrote.
         timings.bucket_scatter_ms += elapsed_milliseconds_(scatter_started);
-        for (const auto& tb : thread_buckets) {
+        for (const auto& tb : thread_buckets_) {
             for (const auto& region_bucket : tb.per_region) {
                 timings.bucket_entries += static_cast<uint64_t>(region_bucket.size());
             }
@@ -1362,7 +1376,7 @@ private:
             const bool prefetch_on = bucket_prefetch_enabled_();
             const bool tiny_simd_on = tiny_simd_enabled_();
             for (size_t t = 0; t < scatter_threads; ++t) {
-                const auto& vec = thread_buckets[t].per_region[r];
+                const auto& vec = thread_buckets_[t].per_region[r];
                 const size_t n_entries = vec.size();
                 for (size_t ei = 0; ei < n_entries; ++ei) {
                     if (prefetch_on) {
