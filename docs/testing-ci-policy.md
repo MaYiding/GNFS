@@ -309,9 +309,9 @@ polynomial of degree 1 through 8 compares with brute-force references; the
 classification of the square-root failure logs on the texts that the pipeline
 and the square root emit; the parsing of the log line that ends each
 square-root attempt with the time of its steps; the parsing of the summary
-logs of the sieve stage and of the linear algebra phase; the tracking of the
-attempts that fail without a log; the comparison of two polynomial selections;
-and the UTF-8 cut of a message sample.
+logs of the sieve stage, of its cofactorization, and of the linear algebra
+phase; the tracking of the attempts that fail without a log; the comparison
+of two polynomial selections; and the UTF-8 cut of a message sample.
 
 Do not remove `NDEBUG` globally. Fresh-process probes and performance campaigns
 deliberately exercise the optimized Release contract. Migrate legacy unit tests
@@ -601,10 +601,10 @@ JSON object fails the step or counts as a failed rung. The object carries:
   rejected each failed dependency, where each attempt spent its time, or that
   the pipeline logged no failure for it, how the polynomial factors modulo 2,
   and whether one dependency or an XOR pair produced the factors;
-- `sieve_timings` and `linalg_timings` (the step timings of the sieve stage,
-  with the geometry of its sieve region, and the step timings of the linear
-  algebra phase). They exist to show which step of each stage takes the time
-  and how large the sieve sieved.
+- `sieve_timings`, `cofactor_timings`, and `linalg_timings` (the step
+  timings of the sieve stage, with the geometry of its sieve region, of its
+  cofactorization, and of the linear algebra phase). They exist to show which
+  step of each stage takes the time and how large the sieve sieved.
 `test_ladder_diagnostics` checks the helpers behind them on every pull
 request; the ladder itself asserts nothing about them.
 
@@ -689,6 +689,35 @@ every special-q. The four geometry keys hold the one geometry of the stage
 and are `null` when the log named none or more than one; `bucket_entries` is
 `null` when the log named none. A log of the earlier shape, which ends at
 `retries`, leaves the six step sums `null`.
+
+`cofactor_timings` summarizes the cofactorization of the same stage from the
+`Info` log that `Pipeline::sieve_and_collect` emits right after the two lines
+above:
+
+```text
+Cofactor timings for <total> candidates: rational_norm=<ms>ms rational_division=<ms>ms rational_classify=<ms>ms algebraic_norm=<ms>ms algebraic_division=<ms>ms algebraic_classify=<ms>ms build=<ms>ms rejects=gcd:<n>,special_q:<n>,rational_fast:<n>,rational_classify:<n>,algebraic:<n> accepted=<n> fb_rational=<n> fb_algebraic=<n> lp_bound=<n>
+```
+
+The object holds `total`, the number of candidates that the stage verified,
+and a wall-clock time in milliseconds for each step of `Cofactorizer::verify()`
+added over every candidate worker: `thread_rational_norm_ms` for the rational
+norm with its gcd with N, `thread_rational_division_ms` for the rational trial
+division, `thread_rational_classify_ms` for the fast rejection of the rational
+cofactor and its classification, `thread_algebraic_norm_ms` for the algebraic
+norm with the pre-division by the special-q prime,
+`thread_algebraic_division_ms` for the algebraic trial division,
+`thread_algebraic_classify_ms` for the fast rejection of the algebraic
+cofactor and its classification, and `thread_build_ms` for the construction
+of the relation. The seven `thread_*` sums are wall-clock times per worker
+added together, like those of `sieve_timings`. The candidates that did not
+return a relation follow by the step that turned them down, `gcd_rejects`,
+`special_q_rejects`, `rational_fast_rejects`, `rational_classify_rejects`,
+and `algebraic_rejects`, with `accepted`; they add up to `total`, because a
+candidate of the lattice sieve always has a valid (a, b) pair and a matching
+special-Q root. `fb_rational`, `fb_algebraic`, and `lp_bound` are the factor
+base and the large-prime bound that the workers verified against. A stage
+that cofactorized nothing reports zeros. The field is `null` when the run
+logged no such line.
 
 `linalg_timings` summarizes the latest solve of the linear algebra phase from
 the `Info` log that `Pipeline::matrix_phase` emits before it returns the

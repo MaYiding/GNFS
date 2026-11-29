@@ -1325,14 +1325,16 @@ bool test_pipeline_step_by_step() {
 
     Pipeline pipeline(n, cfg);
 
-    // The sieve stage ends with two Info logs of its timings, and a solve ends
-    // with one; the ladder diagnostics parse the three lines. The times vary
+    // The sieve stage ends with three Info logs of its timings, and a solve ends
+    // with one; the ladder diagnostics parse the four lines. The times vary
     // from run to run, so what the count checks is that each line appears
     // once and in the shape the parsers accept.
     size_t sieve_timings_logs = 0;
     size_t sieve_thread_time_logs = 0;
+    size_t cofactor_timings_logs = 0;
     size_t linalg_timings_logs = 0;
     std::optional<gnfs::tests::support::SieveThreadTime> sieve_thread_time;
+    std::optional<gnfs::tests::support::CofactorTimings> cofactor_summary;
     pipeline.set_log_callback([&](const LogEntry& entry) {
         if (gnfs::tests::support::parse_sieve_timings_log(entry)) {
             ++sieve_timings_logs;
@@ -1340,6 +1342,9 @@ bool test_pipeline_step_by_step() {
                        gnfs::tests::support::parse_sieve_thread_time_log(entry)) {
             ++sieve_thread_time_logs;
             sieve_thread_time = *thread_time;
+        } else if (const auto cofactor = gnfs::tests::support::parse_cofactor_timings_log(entry)) {
+            ++cofactor_timings_logs;
+            cofactor_summary = *cofactor;
         } else if (gnfs::tests::support::parse_linalg_timings_log(entry)) {
             ++linalg_timings_logs;
         }
@@ -1353,8 +1358,26 @@ bool test_pipeline_step_by_step() {
     TEST_ASSERT(fb.algebraic_count() > 0);
 
     auto reduction = pipeline.sieve_and_collect(ctx, fb);
-    if (sieve_timings_logs != 1 || sieve_thread_time_logs != 1 || linalg_timings_logs != 0) {
-        std::cout << "(sieve stage did not log its two timing summaries) ";
+    if (sieve_timings_logs != 1 || sieve_thread_time_logs != 1 || cofactor_timings_logs != 1 ||
+        linalg_timings_logs != 0) {
+        std::cout << "(sieve stage did not log its three timing summaries) ";
+        return false;
+    }
+    // The cofactorization summary counts every candidate of the stage once:
+    // a candidate of the lattice sieve always has a valid (a, b) pair and a
+    // matching special-Q root, so its relations and its rejections by step
+    // add up to the candidates.
+    if (!cofactor_summary) {
+        std::cout << "(cofactorization summary was not kept) ";
+        return false;
+    }
+    const gnfs::tests::support::CofactorTimings& summary = *cofactor_summary;
+    uint64_t accounted = summary.gcd_rejects + summary.special_q_rejects;
+    accounted += summary.rational_fast_rejects + summary.rational_classify_rejects;
+    accounted += summary.algebraic_rejects + summary.accepted;
+    if (summary.total != pipeline.stats().candidates_total || summary.accepted == 0 ||
+        accounted != summary.total) {
+        std::cout << "(cofactorization summary does not count the candidates of the stage) ";
         return false;
     }
     // The thread-time line names the geometry of the sieve region: the width

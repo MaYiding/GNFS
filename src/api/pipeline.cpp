@@ -1945,7 +1945,7 @@ FactorBase Pipeline::build_factor_base_impl(const PolynomialContext& ctx,
 
 namespace {
 
-// The two summary logs that end the local sieve route of
+// The first two of the three summary logs that end the local sieve route of
 // Pipeline::sieve_and_collect_impl. The ladder test parses both
 // (tests/support/ladder_diagnostics.hpp), so their shapes are fixed:
 //   Sieve timings for <sq_count> special-q: generation=<s>s cofactor=<s>s
@@ -2018,6 +2018,45 @@ void add_sieve_geometry(std::vector<SieveGeometryGroup>& groups, const sieve::Si
                    " bucket_entries=" + std::to_string(group.bucket_entries);
     }
     return message;
+}
+
+// The third summary log of the local sieve route, which
+// Pipeline::sieve_and_collect_impl emits after the two above. The ladder test
+// parses it (tests/support/ladder_diagnostics.hpp), so its shape is fixed:
+//   Cofactor timings for <total> candidates: rational_norm=<ms>ms
+//   rational_division=<ms>ms rational_classify=<ms>ms algebraic_norm=<ms>ms
+//   algebraic_division=<ms>ms algebraic_classify=<ms>ms build=<ms>ms
+//   rejects=gcd:<n>,special_q:<n>,rational_fast:<n>,rational_classify:<n>,algebraic:<n>
+//   accepted=<n> fb_rational=<n> fb_algebraic=<n> lp_bound=<n>
+// The seven times are the steps of Cofactorizer::verify() added over every
+// candidate worker of every batch (cofactor::CofactorStepTimings), in whole
+// milliseconds that this function takes from the nanosecond sums once, so no
+// step of a worker in a batch rounds away before the sum. They are sums of
+// per-worker wall-clock times and no wall-clock time of the stage. The
+// rejection counts split the candidates that did not return a relation by
+// the step that turned them down. The last three fields name the factor base
+// and the large-prime bound that the workers verified against.
+[[nodiscard]] std::string cofactor_timings_message(const cofactor::CofactorStepTimings& timings,
+                                                   size_t rational_count, size_t algebraic_count,
+                                                   uint64_t large_prime_bound) {
+    const auto ms = [](uint64_t nanoseconds) { return std::to_string(nanoseconds / 1000000U); };
+    return "Cofactor timings for " + std::to_string(timings.total) +
+           " candidates: rational_norm=" + ms(timings.rational_norm_ns) +
+           "ms rational_division=" + ms(timings.rational_division_ns) +
+           "ms rational_classify=" + ms(timings.rational_classify_ns) +
+           "ms algebraic_norm=" + ms(timings.algebraic_norm_ns) +
+           "ms algebraic_division=" + ms(timings.algebraic_division_ns) +
+           "ms algebraic_classify=" + ms(timings.algebraic_classify_ns) +
+           "ms build=" + ms(timings.build_ns) +
+           "ms rejects=gcd:" + std::to_string(timings.gcd_rejects) +
+           ",special_q:" + std::to_string(timings.special_q_rejects) +
+           ",rational_fast:" + std::to_string(timings.rational_fast_rejects) +
+           ",rational_classify:" + std::to_string(timings.rational_classify_rejects) +
+           ",algebraic:" + std::to_string(timings.algebraic_rejects) +
+           " accepted=" + std::to_string(timings.accepted) +
+           " fb_rational=" + std::to_string(rational_count) +
+           " fb_algebraic=" + std::to_string(algebraic_count) +
+           " lp_bound=" + std::to_string(large_prime_bound);
 }
 
 } // namespace
@@ -2751,6 +2790,13 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
     // once, for the end of the same log.
     std::vector<SieveGeometryGroup> sieve_geometries;
 
+    // The cofactorization steps of every candidate of the local route, summed
+    // over all candidate workers and all rounds, in nanoseconds until the
+    // summary log converts them. As above, each worker measures its own
+    // steps, so the sum is no wall-clock time of the stage; the summary log
+    // at the end reports it.
+    cofactor::CofactorStepTimings cofactor_timings;
+
     int last_reduction_round = round_start;
     for (int round = round_start; round < adaptive_round_limit; ++round) {
         last_reduction_round = round;
@@ -2890,6 +2936,7 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
 
                 stats_.candidate_batch_peak_workers =
                     std::max(stats_.candidate_batch_peak_workers, cofactor_batch.workers_used);
+                cofactor_timings.accumulate(cofactor_batch.timings);
                 stats_.candidate_batch_peak_chunks =
                     std::max(stats_.candidate_batch_peak_chunks, cofactor_batch.planned_chunks);
                 stats_.candidate_batch_peak_candidates = std::max(
@@ -3169,12 +3216,21 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
                  " 2lp=" + std::to_string(coll_stats.partial_2lp) + ")");
     // The summary of the stage: the wall-clock time of its two halves, then
     // the lattice sieve steps summed over the batch workers, with the
-    // geometries of the special-q at the end.
+    // geometries of the special-q at the end, then the steps of the
+    // cofactorization summed over the candidate workers.
     emit_log(LogLevel::Info, Phase::Sieving,
              sieve_timings_message(sq_count, stats_.timings.candidate_generation_s,
                                    stats_.timings.candidate_cofactor_s));
     emit_log(LogLevel::Info, Phase::Sieving,
              sieve_thread_time_message(sieve_thread_time, sieve_geometries));
+    // The large-prime bound of the workers is the configured one, or that of
+    // the factor base when the configuration leaves it at zero.
+    const uint64_t cofactor_large_prime_bound = cofac_config.large_prime_bound != 0
+                                                    ? cofac_config.large_prime_bound
+                                                    : fb.params().large_prime_bound;
+    emit_log(LogLevel::Info, Phase::Sieving,
+             cofactor_timings_message(cofactor_timings, fb.rational_count(),
+                                      fb.sieve_algebraic_count(), cofactor_large_prime_bound));
 
     // Emit BrentPollardRho stats when the ENV-gated path is enabled.
     // `tried==0` if either ENV is unset or every candidate took the SQUFOF
