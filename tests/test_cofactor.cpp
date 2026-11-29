@@ -1117,7 +1117,78 @@ void test_special_q_root_identity_validation() {
     CHECK(!ordinary_cofactorizer.verify(18, 11, 11, projective_root));
     CHECK(ordinary_cofactorizer.stats().algebraic_rejects == rejects + 2);
 
+    // The step timings count each of the eight candidates once. Three
+    // returned a relation and two the special-q prime turned down. The three
+    // whose root did not match returned before the first step, so total alone
+    // counts them.
+    const auto step = ordinary_cofactorizer.step_timings();
+    const auto snapshot = ordinary_cofactorizer.stats();
+    CHECK(step.total == 8 && step.accepted == 3 && step.special_q_rejects == 2);
+    CHECK(step.gcd_rejects == 0 && step.rational_fast_rejects == 0 &&
+          step.rational_classify_rejects == 0 && step.algebraic_rejects == 0);
+    CHECK(step.total == snapshot.total_candidates &&
+          step.special_q_rejects == snapshot.algebraic_rejects);
+    const size_t relations = snapshot.full_relations + snapshot.partial_1lp + snapshot.partial_2lp +
+                             snapshot.partial_3lp;
+    CHECK(step.accepted == relations);
+
+    // reset_stats() clears the step timings with the statistics.
+    ordinary_cofactorizer.reset_stats();
+    CHECK(ordinary_cofactorizer.stats().total_candidates == 0);
+    CHECK(ordinary_cofactorizer.step_timings() == CofactorStepTimings{});
+
     std::cout << "  Special-Q root identity validation: PASSED" << std::endl;
+}
+
+// The step timings name the step that rejected each candidate. One fixture
+// reaches every rejection count but the three that the construction of the
+// relation causes, one of which test_special_q_valuation_chunks pins:
+// f(x) = x^2 + 5 with N = 15 and m = 5, an empty factor base, and a
+// large-prime bound of 10 with one and two large primes allowed. The rational
+// value is a - 5b and the algebraic norm is a^2 + 5b^2, and the empty factor
+// base leaves both undivided.
+void test_cofactorizer_step_rejection_counts() {
+    std::cout << "Testing Cofactorizer step rejection counts..." << std::endl;
+
+    core::PolynomialContext ctx(core::Integer(15),
+                                {core::Integer(5), core::Integer(0), core::Integer(1)},
+                                core::Integer(5));
+    CHECK(ctx.verify());
+    const factor_base::FactorBase fb(core::FactorBaseParams{2, 2, 10});
+    CofactorizerConfig config;
+    config.large_prime_bound = 10;
+    Cofactorizer cofactorizer(ctx, fb, config);
+
+    // |8 - 5| = 3 shares a factor with N.
+    CHECK(!cofactorizer.verify(8, 1).has_value());
+    // 106 - 5 = 101 lies above the square of the bound: the fast rejection.
+    CHECK(!cofactorizer.verify(106, 1).has_value());
+    // 58 - 5 = 53 is a prime between the bound and its square: TooLarge.
+    CHECK(!cofactorizer.verify(58, 1).has_value());
+    // 12 - 5 = 7 is a large prime, but 5 is no root of f modulo 7, so the
+    // norm 149 is not divisible by the special-q prime.
+    CHECK(!cofactorizer.verify(12, 1, 7, 5).has_value());
+    // The rational value is 1 and the norm 36 + 5 = 41 is a prime above the bound.
+    CHECK(!cofactorizer.verify(6, 1).has_value());
+    // The rational value is the large prime 7 and the norm 149 lies above the square.
+    CHECK(!cofactorizer.verify(12, 1).has_value());
+    // The rational value -4 is 2^2 and the norm 1 + 5 = 6 is 2 * 3.
+    CHECK(cofactorizer.verify(1, 1).has_value());
+    // A pair that is not coprime returns before the first step.
+    CHECK(!cofactorizer.verify(6, 2).has_value());
+
+    const auto step = cofactorizer.step_timings();
+    CHECK(step.total == 8 && step.accepted == 1);
+    CHECK(step.gcd_rejects == 1 && step.rational_fast_rejects == 1);
+    CHECK(step.rational_classify_rejects == 1 && step.special_q_rejects == 1);
+    CHECK(step.algebraic_rejects == 2);
+    // The statistics count the same rejections by side; a gcd rejection
+    // precedes both sides.
+    const auto snapshot = cofactorizer.stats();
+    CHECK(snapshot.total_candidates == 8 && snapshot.lucky_factor_hits == 1);
+    CHECK(snapshot.rational_rejects == 2 && snapshot.algebraic_rejects == 3);
+
+    std::cout << "  Cofactorizer step rejection counts: PASSED" << std::endl;
 }
 
 void test_special_q_valuation_chunks() {
@@ -1131,7 +1202,11 @@ void test_special_q_valuation_chunks() {
     fb.add_algebraic(3, 2, 1);
     fb.set_sieve_algebraic_count_explicit(1);
 
-    const auto verify = [&](unsigned exponent, unsigned residual, bool allow_1lp, bool accepted) {
+    // `rejected_at_special_q` tells that the special-q prime divides the norm
+    // more often than a relation can store, which is the only rejection of
+    // this fixture before the algebraic trial division.
+    const auto verify = [&](unsigned exponent, unsigned residual, bool allow_1lp, bool accepted,
+                            bool rejected_at_special_q = false) {
         const core::Integer norm = core::pow(core::Integer(3), exponent) * core::Integer(residual);
         const core::Integer c = one + norm % core::Integer(6 * 91);
         core::PolynomialContext ctx(core::Integer(91), {norm + four - two * c, c - four, one}, one);
@@ -1148,6 +1223,14 @@ void test_special_q_valuation_chunks() {
         const auto stats = cofactorizer.stats();
         CHECK(rel.has_value() == accepted);
         CHECK(stats.total_candidates == 1 && stats.algebraic_rejects == !accepted);
+        // The step timings split the rejections of the stats by the step that
+        // rejected the candidate, and every candidate counts once.
+        const auto step = cofactorizer.step_timings();
+        CHECK(step.total == stats.total_candidates && step.accepted == (accepted ? 1U : 0U));
+        CHECK(step.gcd_rejects + step.rational_fast_rejects + step.rational_classify_rejects ==
+              stats.rational_rejects);
+        CHECK(step.special_q_rejects == (rejected_at_special_q ? 1U : 0U));
+        CHECK(step.special_q_rejects + step.algebraic_rejects == stats.algebraic_rejects);
         const unsigned odd_keys = exponent % 2 + (residual != 1);
         CHECK(stats.full_relations == (accepted && odd_keys == 0));
         CHECK(stats.partial_1lp == (accepted && odd_keys == 1));
@@ -1179,15 +1262,21 @@ void test_special_q_valuation_chunks() {
 
     verify(255, 1, false, true);
     verify(256, 1, false, true);
+    // The residual 5 is a large prime that the configuration does not allow,
+    // so the classification rejects the candidate.
     verify(256, 5, false, false);
     verify(15 * 255, 5, true, true);
     verify(16 * 255, 1, false, true);
+    // Sixteen chunks fill the large primes of a relation, so the residual has
+    // no room while the relation is built.
     verify(16 * 255, 5, true, false);
-    verify(16 * 255 + 1, 1, true, false);
+    // 3^4081 holds one factor of 3 more than a relation can store.
+    verify(16 * 255 + 1, 1, true, false, true);
 
     fb.set_sieve_algebraic_count_explicit(0);
     verify(15 * 255, 5, true, true);
     verify(15 * 255 + 1, 1, false, true);
+    // Sixteen chunks again leave no room for the residual.
     verify(15 * 255 + 1, 5, true, false);
 }
 
@@ -1362,6 +1451,7 @@ int main() {
     failed += !run_case(test_factor_base_params_uint64_lpb);
     failed += !run_case(test_cofactorizer_large_prime_storage);
     failed += !run_case(test_special_q_root_identity_validation);
+    failed += !run_case(test_cofactorizer_step_rejection_counts);
     failed += !run_case(test_explicit_empty_algebraic_prefix);
     failed += !run_case(test_compute_alg_lp_root_projective);
     failed += !run_case(test_compute_alg_lp_root_input_guards);

@@ -118,6 +118,9 @@ void test_cofactorizer_n_divisible_rejection() {
     int64_t m_val = ctx.m().to_int64();
     auto result_ndiv = cof.verify(m_val, uint64_t(1));
     TEST_ASSERT(!result_ndiv.has_value()); // 必须被拒绝
+    // The rational value is 0, so its gcd with N is N: the step timings file
+    // the rejection under the gcd of the rational norm.
+    TEST_ASSERT(cof.step_timings().gcd_rejects == 1);
 
     // a = 2*m：a - bm = 2m - m = m，gcd(m, N) — 如果 m|N 也应拒绝
     // a = 0, b = 1：rational_value = -m，|gcd(m, N)| 可能 > 1

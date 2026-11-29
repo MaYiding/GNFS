@@ -1325,18 +1325,26 @@ bool test_pipeline_step_by_step() {
 
     Pipeline pipeline(n, cfg);
 
-    // The sieve stage ends with two Info logs of its timings, and a solve ends
-    // with one; the ladder diagnostics parse the three lines. The times vary
+    // The sieve stage ends with three Info logs of its timings, and a solve ends
+    // with one; the ladder diagnostics parse the four lines. The times vary
     // from run to run, so what the count checks is that each line appears
     // once and in the shape the parsers accept.
     size_t sieve_timings_logs = 0;
     size_t sieve_thread_time_logs = 0;
+    size_t cofactor_timings_logs = 0;
     size_t linalg_timings_logs = 0;
+    std::optional<gnfs::tests::support::SieveThreadTime> sieve_thread_time;
+    std::optional<gnfs::tests::support::CofactorTimings> cofactor_summary;
     pipeline.set_log_callback([&](const LogEntry& entry) {
         if (gnfs::tests::support::parse_sieve_timings_log(entry)) {
             ++sieve_timings_logs;
-        } else if (gnfs::tests::support::parse_sieve_thread_time_log(entry)) {
+        } else if (const auto thread_time =
+                       gnfs::tests::support::parse_sieve_thread_time_log(entry)) {
             ++sieve_thread_time_logs;
+            sieve_thread_time = *thread_time;
+        } else if (const auto cofactor = gnfs::tests::support::parse_cofactor_timings_log(entry)) {
+            ++cofactor_timings_logs;
+            cofactor_summary = *cofactor;
         } else if (gnfs::tests::support::parse_linalg_timings_log(entry)) {
             ++linalg_timings_logs;
         }
@@ -1350,8 +1358,53 @@ bool test_pipeline_step_by_step() {
     TEST_ASSERT(fb.algebraic_count() > 0);
 
     auto reduction = pipeline.sieve_and_collect(ctx, fb);
-    if (sieve_timings_logs != 1 || sieve_thread_time_logs != 1 || linalg_timings_logs != 0) {
-        std::cout << "(sieve stage did not log its two timing summaries) ";
+    if (sieve_timings_logs != 1 || sieve_thread_time_logs != 1 || cofactor_timings_logs != 1 ||
+        linalg_timings_logs != 0) {
+        std::cout << "(sieve stage did not log its three timing summaries) ";
+        return false;
+    }
+    // The cofactorization summary counts every candidate of the stage once:
+    // a candidate of the lattice sieve always has a valid (a, b) pair and a
+    // matching special-Q root, so its relations and its rejections by step
+    // add up to the candidates.
+    if (!cofactor_summary) {
+        std::cout << "(cofactorization summary was not kept) ";
+        return false;
+    }
+    const gnfs::tests::support::CofactorTimings& summary = *cofactor_summary;
+    uint64_t accounted = summary.gcd_rejects + summary.special_q_rejects;
+    accounted += summary.rational_fast_rejects + summary.rational_classify_rejects;
+    accounted += summary.algebraic_rejects + summary.accepted;
+    if (summary.total != pipeline.stats().candidates_total || summary.accepted == 0 ||
+        accounted != summary.total) {
+        std::cout << "(cofactorization summary does not count the candidates of the stage) ";
+        return false;
+    }
+    // The thread-time line names the geometry of the sieve region: the width
+    // and the height that the pipeline configured, and the primes that the
+    // special-q sieved. The three steps of each sieve never add up to more
+    // than the time of that sieve.
+    if (!sieve_thread_time.has_value() || !sieve_thread_time->inner_steps_present ||
+        sieve_thread_time->geometries.empty()) {
+        std::cout << "(sieve thread-time line named no step split and no geometry) ";
+        return false;
+    }
+    const gnfs::tests::support::SieveThreadTime& timings = *sieve_thread_time;
+    for (const gnfs::tests::support::SieveGeometry& geometry : timings.geometries) {
+        if (geometry.region_i != pipeline.stats().sieve_width ||
+            geometry.region_j != pipeline.stats().sieve_height ||
+            geometry.small_primes + geometry.large_primes == 0) {
+            std::cout << "(sieve thread-time geometry differs from the configured region) ";
+            return false;
+        }
+    }
+    const uint64_t bucket_steps =
+        timings.bucket_phase0_ms + timings.bucket_scatter_ms + timings.bucket_apply_ms;
+    const uint64_t row_steps =
+        timings.row_phase0_ms + timings.row_prefill_ms + timings.row_apply_ms;
+    if (bucket_steps > timings.large_primes_ms ||
+        row_steps > timings.small_primes_ms + timings.large_primes_ms) {
+        std::cout << "(sieve thread-time steps exceed the time of their sieve) ";
         return false;
     }
     if (pipeline.stats().relations_after_filter != reduction.stats.output_relations ||

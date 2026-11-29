@@ -12,8 +12,9 @@
 //     that src/api/pipeline.cpp and include/gnfs/sqrt/ emit.
 //   * The parsing of the log line that ends every square-root attempt with
 //     the wall-clock time of its steps.
-//   * The parsing of the two summary logs that end the sieve stage and of
-//     the summary log that ends the linear algebra phase.
+//   * The parsing of the two summary logs that end the sieve stage, of the
+//     summary log that ends the linear algebra phase, and of the summary log
+//     of the cofactorization that follows the two sieve summaries.
 //   * The attempt tracking that counts the failures the pipeline logs nothing
 //     about.
 //   * The comparison of two polynomial selections, the category names, and
@@ -584,6 +585,7 @@ parse_sieve_thread_time(std::string_view message, LogLevel level = LogLevel::Inf
 void test_sieve_timings_log_parsing() {
     using Stage = diag::SieveStageTimings;
     using Thread = diag::SieveThreadTime;
+    using Geometry = diag::SieveGeometry;
     // The texts come from src/api/pipeline.cpp, which prints the two lines
     // one after the other at the end of the sieve stage. The seconds have
     // three decimals, and the ladder keeps the adaptive lattice off, so its
@@ -599,6 +601,11 @@ void test_sieve_timings_log_parsing() {
     const auto thread_time = parse_sieve_thread_time(thread);
     TEST_ASSERT(thread_time.has_value());
     TEST_ASSERT(*thread_time == (Thread{7U, 12U, 30U, 9531U, 18662U, 402U, 0U}));
+    // A line of the earlier shape ends at retries: the six steps of the two
+    // sieves are absent, and it names no geometry.
+    TEST_ASSERT(!thread_time->inner_steps_present);
+    TEST_ASSERT(thread_time->geometries.empty());
+    TEST_ASSERT(thread_time->bucket_entries == 0U);
 
     // With the adaptive lattice on, the steps of every retry add to the steps
     // of the first pass, and retries counts the retries.
@@ -619,6 +626,65 @@ void test_sieve_timings_log_parsing() {
         "large_primes=0ms collect=0ms retries=0");
     TEST_ASSERT(no_thread_time.has_value());
     TEST_ASSERT(*no_thread_time == (Thread{0U, 0U, 0U, 0U, 0U, 0U, 0U}));
+
+    // A line of the current shape goes on with the six steps of the row sieve
+    // and of the bucket sieve, and, when the stage sieved anything, with the
+    // geometry of the region and the bucket entries of its special-q. The six
+    // are sums over the batch workers like the steps before them, and the
+    // three steps of a sieve never add up to more than the time of that
+    // sieve.
+    const std::string current_head = "Sieve thread-time: basis=7ms lattice_params=12ms init=30ms "
+                                     "small_primes=9531ms large_primes=69326ms collect=402ms "
+                                     "retries=0 bucket_phase0=0ms bucket_scatter=38271ms "
+                                     "bucket_apply=31055ms row_phase0=0ms row_prefill=0ms "
+                                     "row_apply=9531ms";
+    const std::string geometry = " region_i=2048 region_j=1024 small_primes=614 "
+                                 "large_primes=53320 bucket_entries=8123456789";
+    const auto split = parse_sieve_thread_time(current_head + geometry);
+    TEST_ASSERT(split.has_value());
+    TEST_ASSERT(split->inner_steps_present);
+    TEST_ASSERT(split->bucket_phase0_ms == 0U);
+    TEST_ASSERT(split->bucket_scatter_ms == 38271U);
+    TEST_ASSERT(split->bucket_apply_ms == 31055U);
+    TEST_ASSERT(split->row_phase0_ms == 0U);
+    TEST_ASSERT(split->row_prefill_ms == 0U);
+    TEST_ASSERT(split->row_apply_ms == 9531U);
+    TEST_ASSERT(split->geometries.size() == 1);
+    TEST_ASSERT(split->geometries[0] == (Geometry{2048U, 1024U, 614U, 53320U, 8123456789U}));
+    TEST_ASSERT(split->bucket_entries == 8123456789U);
+    // The steps before retries read as before.
+    TEST_ASSERT(split->basis_ms == 7U && split->lattice_params_ms == 12U);
+    TEST_ASSERT(split->init_ms == 30U && split->small_primes_ms == 9531U);
+    TEST_ASSERT(split->large_primes_ms == 69326U && split->collect_ms == 402U);
+    TEST_ASSERT(split->retries == 0U);
+
+    // A stage whose special-q had more than one geometry names each once, in
+    // the order of the line, and the bucket entries split with the geometries;
+    // their sum is the total.
+    const auto two_geometries =
+        parse_sieve_thread_time(current_head + geometry +
+                                " region_i=2048 region_j=1024 small_primes=615 "
+                                "large_primes=53319 bucket_entries=12");
+    TEST_ASSERT(two_geometries.has_value());
+    TEST_ASSERT(two_geometries->inner_steps_present);
+    TEST_ASSERT(two_geometries->bucket_scatter_ms == 38271U);
+    TEST_ASSERT(two_geometries->geometries.size() == 2);
+    TEST_ASSERT(two_geometries->geometries[0] ==
+                (Geometry{2048U, 1024U, 614U, 53320U, 8123456789U}));
+    TEST_ASSERT(two_geometries->geometries[1] == (Geometry{2048U, 1024U, 615U, 53319U, 12U}));
+    TEST_ASSERT(two_geometries->bucket_entries == 8123456801U);
+
+    // A stage that sieved nothing writes the six steps as zeros and no
+    // geometry after them.
+    const auto nothing_sieved_now = parse_sieve_thread_time(
+        "Sieve thread-time: basis=0ms lattice_params=0ms init=0ms small_primes=0ms "
+        "large_primes=0ms collect=0ms retries=0 bucket_phase0=0ms bucket_scatter=0ms "
+        "bucket_apply=0ms row_phase0=0ms row_prefill=0ms row_apply=0ms");
+    TEST_ASSERT(nothing_sieved_now.has_value());
+    TEST_ASSERT(nothing_sieved_now->inner_steps_present);
+    TEST_ASSERT(nothing_sieved_now->bucket_scatter_ms == 0U);
+    TEST_ASSERT(nothing_sieved_now->geometries.empty());
+    TEST_ASSERT(nothing_sieved_now->bucket_entries == 0U);
 
     // Leading zeros change nothing, an 18-digit count is still a count, and
     // a time with twelve digits before the point is the widest one read.
@@ -713,6 +779,67 @@ void test_sieve_timings_log_parsing() {
     }
     TEST_ASSERT(!parse_sieve_thread_time("Sieve thread-time").has_value());
     TEST_ASSERT(!parse_sieve_thread_time("Sieve thread-time: ").has_value());
+    // For the six steps and the geometry, after the same seven fields: one of
+    // the six missing, the six out of order, a unit other than milliseconds
+    // on a step, a step without its unit, a negative, empty, or non-numeric
+    // step, a step too wide for its type, a separator other than one space,
+    // a geometry without the six steps, one of the five geometry keys missing
+    // or out of order, a unit on a count, a negative count or one too wide
+    // for its type, a second geometry that stops early, or text after the
+    // last field.
+    const std::string split_prefix = thread_prefix + "basis=7ms lattice_params=12ms init=30ms "
+                                                     "small_primes=9531ms large_primes=69326ms "
+                                                     "collect=402ms retries=0";
+    const std::string six_steps = " bucket_phase0=0ms bucket_scatter=38271ms "
+                                  "bucket_apply=31055ms row_phase0=0ms row_prefill=0ms "
+                                  "row_apply=9531ms";
+    for (const std::string& tail : std::vector<std::string>{
+             " bucket_phase0=0ms bucket_scatter=38271ms bucket_apply=31055ms row_phase0=0ms "
+             "row_prefill=0ms",
+             " bucket_scatter=38271ms bucket_phase0=0ms bucket_apply=31055ms row_phase0=0ms "
+             "row_prefill=0ms row_apply=9531ms",
+             " bucket_phase0=0ms bucket_scatter=38271ms bucket_apply=31055ms row_phase0=0ms "
+             "row_prefill=0ms row_apply=9531s",
+             " bucket_phase0=0 bucket_scatter=38271ms bucket_apply=31055ms row_phase0=0ms "
+             "row_prefill=0ms row_apply=9531ms",
+             " bucket_phase0=-1ms bucket_scatter=38271ms bucket_apply=31055ms row_phase0=0ms "
+             "row_prefill=0ms row_apply=9531ms",
+             " bucket_phase0=ms bucket_scatter=38271ms bucket_apply=31055ms row_phase0=0ms "
+             "row_prefill=0ms row_apply=9531ms",
+             " bucket_phase0=0ms bucket_scatter=38a71ms bucket_apply=31055ms row_phase0=0ms "
+             "row_prefill=0ms row_apply=9531ms",
+             " bucket_phase0=0ms bucket_scatter=38271ms bucket_apply=31055ms row_phase0=0ms "
+             "row_prefill=0ms row_apply=99999999999999999999ms",
+             " bucket_phase0=0ms  bucket_scatter=38271ms bucket_apply=31055ms row_phase0=0ms "
+             "row_prefill=0ms row_apply=9531ms",
+             " bucket_phase0=0msbucket_scatter=38271ms bucket_apply=31055ms row_phase0=0ms "
+             "row_prefill=0ms row_apply=9531ms",
+             " bucket_phase0=0ms bucket_scatter=38271ms bucket_apply=31055ms row_phase0=0ms "
+             "row_prefill=0ms row_apply=9531ms extra",
+             " bucket_phase0=0ms bucket_scatter=38271ms bucket_apply=31055ms row_phase0=0ms "
+             "row_prefill=0ms row_apply=9531ms ",
+             " region_i=2048 region_j=1024 small_primes=614 large_primes=53320 "
+             "bucket_entries=8123456789",
+             six_steps + " region_i=2048",
+             six_steps + " region_i=2048 region_j=1024 small_primes=614 large_primes=53320",
+             six_steps + " region_j=1024 region_i=2048 small_primes=614 large_primes=53320 "
+                         "bucket_entries=8123456789",
+             six_steps + " region_i=2048ms region_j=1024 small_primes=614 large_primes=53320 "
+                         "bucket_entries=8123456789",
+             six_steps + " region_i=-2048 region_j=1024 small_primes=614 large_primes=53320 "
+                         "bucket_entries=8123456789",
+             six_steps + " region_i=2048 region_j=1024 small_primes=614 large_primes=53320 "
+                         "bucket_entries=9999999999999999999",
+             six_steps + " region_i=2048 region_j=1024 small_primes=614 large_primes=53320 "
+                         "bucket_entries=8123456789 region_i=2048 region_j=1024 "
+                         "small_primes=615",
+             six_steps + " region_i=2048 region_j=1024 small_primes=614 large_primes=53320 "
+                         "bucket_entries=8123456789 extra",
+             six_steps + " region_i=2048 region_j=1024 small_primes=614 large_primes=53320 "
+                         "bucket_entries=8123456789 ",
+         }) {
+        TEST_ASSERT(!parse_sieve_thread_time(split_prefix + tail).has_value());
+    }
 
     // Another text and another level are no summary, and each parser reads
     // its own line only.
@@ -724,6 +851,7 @@ void test_sieve_timings_log_parsing() {
     TEST_ASSERT(!parse_sieve_thread_time(thread, LogLevel::Warn).has_value());
     TEST_ASSERT(!parse_sieve_thread_time(thread, LogLevel::Error).has_value());
     TEST_ASSERT(!parse_sieve_thread_time(thread, LogLevel::Debug).has_value());
+    TEST_ASSERT(!parse_sieve_thread_time(current_head + geometry, LogLevel::Warn).has_value());
     TEST_ASSERT(!parse_sieve_thread_time(stage).has_value());
     TEST_ASSERT(!parse_sieve_timings(thread).has_value());
     // The two summaries are Info entries, so they are no failure of the square
@@ -880,6 +1008,236 @@ void test_linalg_timings_log_parsing() {
     TEST_ASSERT(other_phase.has_value());
     TEST_ASSERT(other_phase->sge_rows == 96103U && other_phase->sge_cols == 76096U);
     std::cout << "  Linear algebra timings log parsing: PASS" << std::endl;
+}
+
+[[nodiscard]] std::optional<diag::CofactorTimings>
+parse_cofactor_timings(std::string_view message, LogLevel level = LogLevel::Info) {
+    return diag::parse_cofactor_timings_log(make_log(level, Phase::Sieving, std::string(message)));
+}
+
+void test_cofactor_timings_log_parsing() {
+    using Timings = diag::CofactorTimings;
+    // The text comes from src/api/pipeline.cpp, which prints the line after
+    // the two summaries of the sieve stage. The seven times are the steps of
+    // the candidate workers added together. The rejection counts and the
+    // accepted count add up to the candidates, because a candidate of the
+    // lattice sieve always has a valid (a, b) pair and a matching special-Q
+    // root. fb_algebraic is the sieve prefix of the algebraic factor base,
+    // and lp_bound is the large-prime bound, here above 32 bits.
+    const std::string cofactor =
+        "Cofactor timings for 239252 candidates: rational_norm=912ms "
+        "rational_division=14803ms rational_classify=6120ms algebraic_norm=2401ms "
+        "algebraic_division=3180ms algebraic_classify=980ms build=154ms "
+        "rejects=gcd:0,special_q:412,rational_fast:180233,rational_classify:52210,"
+        "algebraic:4871 accepted=1526 fb_rational=6014 fb_algebraic=9042 "
+        "lp_bound=4294967296";
+    const auto timings = parse_cofactor_timings(cofactor);
+    TEST_ASSERT(timings.has_value());
+    TEST_ASSERT(timings->rational_norm_ms == 912U && timings->rational_division_ms == 14803U);
+    TEST_ASSERT(timings->rational_classify_ms == 6120U && timings->algebraic_norm_ms == 2401U);
+    TEST_ASSERT(timings->algebraic_division_ms == 3180U && timings->build_ms == 154U);
+    TEST_ASSERT(timings->algebraic_classify_ms == 980U && timings->total == 239252U);
+    TEST_ASSERT(timings->gcd_rejects == 0U && timings->special_q_rejects == 412U);
+    TEST_ASSERT(timings->rational_fast_rejects == 180233U && timings->accepted == 1526U);
+    TEST_ASSERT(timings->rational_classify_rejects == 52210U);
+    TEST_ASSERT(timings->algebraic_rejects == 4871U && timings->fb_rational == 6014U);
+    TEST_ASSERT(timings->fb_algebraic == 9042U && timings->lp_bound == 4294967296ULL);
+    uint64_t rejected = timings->gcd_rejects + timings->special_q_rejects;
+    rejected += timings->rational_fast_rejects + timings->rational_classify_rejects;
+    rejected += timings->algebraic_rejects;
+    TEST_ASSERT(rejected + timings->accepted == timings->total);
+
+    // A stage that recovered a corpus from a checkpoint cofactorized nothing:
+    // every count is zero.
+    const auto nothing =
+        parse_cofactor_timings("Cofactor timings for 0 candidates: rational_norm=0ms "
+                               "rational_division=0ms rational_classify=0ms algebraic_norm=0ms "
+                               "algebraic_division=0ms algebraic_classify=0ms build=0ms "
+                               "rejects=gcd:0,special_q:0,rational_fast:0,rational_classify:0,"
+                               "algebraic:0 accepted=0 fb_rational=0 fb_algebraic=0 lp_bound=0");
+    TEST_ASSERT(nothing.has_value());
+    TEST_ASSERT(*nothing == Timings{});
+
+    // Leading zeros change nothing, and an 18-digit count is the widest one
+    // read.
+    const auto padded = parse_cofactor_timings(
+        "Cofactor timings for 007 candidates: rational_norm=001ms rational_division=2ms "
+        "rational_classify=3ms algebraic_norm=4ms algebraic_division=5ms "
+        "algebraic_classify=6ms build=7ms rejects=gcd:8,special_q:9,rational_fast:10,"
+        "rational_classify:11,algebraic:12 accepted=13 fb_rational=14 fb_algebraic=15 "
+        "lp_bound=999999999999999999");
+    TEST_ASSERT(padded.has_value());
+    TEST_ASSERT(padded->total == 7U && padded->rational_norm_ms == 1U);
+    TEST_ASSERT(padded->accepted == 13U && padded->lp_bound == 999999999999999999ULL);
+
+    // A malformed line yields no timings instead of a partial record: a
+    // missing or non-numeric candidate count, a missing field, a missing or
+    // another unit, a negative, empty, or non-numeric value, a count too wide
+    // for its type, a separator other than one space, another separator
+    // inside the rejections, fields out of order, text after the last field,
+    // or a truncated line.
+    const std::string prefix = "Cofactor timings for ";
+    for (const std::string& tail : std::vector<std::string>{
+             "candidates: rational_norm=1ms rational_division=2ms rational_classify=3ms "
+             "algebraic_norm=4ms algebraic_division=5ms algebraic_classify=6ms build=7ms "
+             "rejects=gcd:8,special_q:9,rational_fast:10,rational_classify:11,algebraic:12 "
+             "accepted=13 fb_rational=14 fb_algebraic=15 lp_bound=16",
+             "x1 candidates: rational_norm=1ms rational_division=2ms rational_classify=3ms "
+             "algebraic_norm=4ms algebraic_division=5ms algebraic_classify=6ms build=7ms "
+             "rejects=gcd:8,special_q:9,rational_fast:10,rational_classify:11,algebraic:12 "
+             "accepted=13 fb_rational=14 fb_algebraic=15 lp_bound=16",
+             "12 candidate: rational_norm=1ms rational_division=2ms rational_classify=3ms "
+             "algebraic_norm=4ms algebraic_division=5ms algebraic_classify=6ms build=7ms "
+             "rejects=gcd:8,special_q:9,rational_fast:10,rational_classify:11,algebraic:12 "
+             "accepted=13 fb_rational=14 fb_algebraic=15 lp_bound=16",
+             "12 candidates: rational_norm=1ms rational_classify=3ms algebraic_norm=4ms "
+             "algebraic_division=5ms algebraic_classify=6ms build=7ms "
+             "rejects=gcd:8,special_q:9,rational_fast:10,rational_classify:11,algebraic:12 "
+             "accepted=13 fb_rational=14 fb_algebraic=15 lp_bound=16",
+             "12 candidates: rational_norm=1ms rational_division=2ms rational_classify=3ms "
+             "algebraic_norm=4ms algebraic_division=5ms build=7ms "
+             "rejects=gcd:8,special_q:9,rational_fast:10,rational_classify:11,algebraic:12 "
+             "accepted=13 fb_rational=14 fb_algebraic=15 lp_bound=16",
+             "12 candidates: rational_norm=1ms rational_division=2ms rational_classify=3ms "
+             "algebraic_norm=4ms algebraic_division=5ms algebraic_classify=6ms "
+             "rejects=gcd:8,special_q:9,rational_fast:10,rational_classify:11,algebraic:12 "
+             "accepted=13 fb_rational=14 fb_algebraic=15 lp_bound=16",
+             "12 candidates: rational_division=2ms rational_norm=1ms rational_classify=3ms "
+             "algebraic_norm=4ms algebraic_division=5ms algebraic_classify=6ms build=7ms "
+             "rejects=gcd:8,special_q:9,rational_fast:10,rational_classify:11,algebraic:12 "
+             "accepted=13 fb_rational=14 fb_algebraic=15 lp_bound=16",
+             "12 candidates: rational_norm=1 rational_division=2ms rational_classify=3ms "
+             "algebraic_norm=4ms algebraic_division=5ms algebraic_classify=6ms build=7ms "
+             "rejects=gcd:8,special_q:9,rational_fast:10,rational_classify:11,algebraic:12 "
+             "accepted=13 fb_rational=14 fb_algebraic=15 lp_bound=16",
+             "12 candidates: rational_norm=1s rational_division=2ms rational_classify=3ms "
+             "algebraic_norm=4ms algebraic_division=5ms algebraic_classify=6ms build=7ms "
+             "rejects=gcd:8,special_q:9,rational_fast:10,rational_classify:11,algebraic:12 "
+             "accepted=13 fb_rational=14 fb_algebraic=15 lp_bound=16",
+             "12 candidates: rational_norm=-1ms rational_division=2ms rational_classify=3ms "
+             "algebraic_norm=4ms algebraic_division=5ms algebraic_classify=6ms build=7ms "
+             "rejects=gcd:8,special_q:9,rational_fast:10,rational_classify:11,algebraic:12 "
+             "accepted=13 fb_rational=14 fb_algebraic=15 lp_bound=16",
+             "12 candidates: rational_norm=ms rational_division=2ms rational_classify=3ms "
+             "algebraic_norm=4ms algebraic_division=5ms algebraic_classify=6ms build=7ms "
+             "rejects=gcd:8,special_q:9,rational_fast:10,rational_classify:11,algebraic:12 "
+             "accepted=13 fb_rational=14 fb_algebraic=15 lp_bound=16",
+             "12 candidates: rational_norm=1ms rational_division=2ms rational_classify=3a5ms "
+             "algebraic_norm=4ms algebraic_division=5ms algebraic_classify=6ms build=7ms "
+             "rejects=gcd:8,special_q:9,rational_fast:10,rational_classify:11,algebraic:12 "
+             "accepted=13 fb_rational=14 fb_algebraic=15 lp_bound=16",
+             "12 candidates: rational_norm=1ms rational_division=2ms rational_classify=3ms "
+             "algebraic_norm=4ms algebraic_division=5ms algebraic_classify=6ms build=7 "
+             "rejects=gcd:8,special_q:9,rational_fast:10,rational_classify:11,algebraic:12 "
+             "accepted=13 fb_rational=14 fb_algebraic=15 lp_bound=16",
+             "12 candidates: rational_norm=1ms rational_division=2ms rational_classify=3ms "
+             "algebraic_norm=4ms algebraic_division=5ms algebraic_classify=6ms build=7ms "
+             "rejects=gcd=8,special_q:9,rational_fast:10,rational_classify:11,algebraic:12 "
+             "accepted=13 fb_rational=14 fb_algebraic=15 lp_bound=16",
+             "12 candidates: rational_norm=1ms rational_division=2ms rational_classify=3ms "
+             "algebraic_norm=4ms algebraic_division=5ms algebraic_classify=6ms build=7ms "
+             "rejects=gcd:8 special_q:9 rational_fast:10 rational_classify:11 algebraic:12 "
+             "accepted=13 fb_rational=14 fb_algebraic=15 lp_bound=16",
+             "12 candidates: rational_norm=1ms rational_division=2ms rational_classify=3ms "
+             "algebraic_norm=4ms algebraic_division=5ms algebraic_classify=6ms build=7ms "
+             "rejects=gcd:8,special-q:9,rational_fast:10,rational_classify:11,algebraic:12 "
+             "accepted=13 fb_rational=14 fb_algebraic=15 lp_bound=16",
+             "12 candidates: rational_norm=1ms rational_division=2ms rational_classify=3ms "
+             "algebraic_norm=4ms algebraic_division=5ms algebraic_classify=6ms build=7ms "
+             "rejects=gcd:8,special_q:9,rational_fast:10,algebraic:12 accepted=13 "
+             "fb_rational=14 fb_algebraic=15 lp_bound=16",
+             "12 candidates: rational_norm=1ms rational_division=2ms rational_classify=3ms "
+             "algebraic_norm=4ms algebraic_division=5ms algebraic_classify=6ms build=7ms "
+             "rejects=gcd:8,special_q:9,rational_fast:10,rational_classify:11,algebraic:12ms "
+             "accepted=13 fb_rational=14 fb_algebraic=15 lp_bound=16",
+             "12 candidates: rational_norm=1ms rational_division=2ms rational_classify=3ms "
+             "algebraic_norm=4ms algebraic_division=5ms algebraic_classify=6ms build=7ms "
+             "rejects=gcd:8,special_q:9,rational_fast:10,rational_classify:11,algebraic:12 "
+             "fb_rational=14 fb_algebraic=15 lp_bound=16",
+             "12 candidates: rational_norm=1ms rational_division=2ms rational_classify=3ms "
+             "algebraic_norm=4ms algebraic_division=5ms algebraic_classify=6ms build=7ms "
+             "rejects=gcd:8,special_q:9,rational_fast:10,rational_classify:11,algebraic:12 "
+             "accepted=13 accepted=13 fb_rational=14 fb_algebraic=15 lp_bound=16",
+             "12 candidates: rational_norm=1ms rational_division=2ms rational_classify=3ms "
+             "algebraic_norm=4ms algebraic_division=5ms algebraic_classify=6ms build=7ms "
+             "rejects=gcd:8,special_q:9,rational_fast:10,rational_classify:11,algebraic:12 "
+             "accepted=13 fb_rational=14 fb_algebraic=15",
+             "12 candidates: rational_norm=1ms rational_division=2ms rational_classify=3ms "
+             "algebraic_norm=4ms algebraic_division=5ms algebraic_classify=6ms build=7ms "
+             "rejects=gcd:8,special_q:9,rational_fast:10,rational_classify:11,algebraic:12 "
+             "accepted=13 fb_algebraic=15 fb_rational=14 lp_bound=16",
+             "12 candidates: rational_norm=1ms rational_division=2ms rational_classify=3ms "
+             "algebraic_norm=4ms algebraic_division=5ms algebraic_classify=6ms build=7ms "
+             "accepted=13 rejects=gcd:8,special_q:9,rational_fast:10,rational_classify:11,"
+             "algebraic:12 fb_rational=14 fb_algebraic=15 lp_bound=16",
+             "12 candidates: rational_norm=1ms rational_division=2ms rational_classify=3ms "
+             "algebraic_norm=4ms algebraic_division=5ms algebraic_classify=6ms build=7ms "
+             "rejects=gcd:8,special_q:9,rational_fast:10,rational_classify:11,algebraic:12 "
+             "accepted=13 fb_rational=14 fb_algebraic=15 lp_bound=16 extra",
+             "12 candidates: rational_norm=1ms rational_division=2ms rational_classify=3ms "
+             "algebraic_norm=4ms algebraic_division=5ms algebraic_classify=6ms build=7ms "
+             "rejects=gcd:8,special_q:9,rational_fast:10,rational_classify:11,algebraic:12 "
+             "accepted=13 fb_rational=14 fb_algebraic=15 lp_bound=16 ",
+             "12 candidates: rational_norm=1ms  rational_division=2ms rational_classify=3ms "
+             "algebraic_norm=4ms algebraic_division=5ms algebraic_classify=6ms build=7ms "
+             "rejects=gcd:8,special_q:9,rational_fast:10,rational_classify:11,algebraic:12 "
+             "accepted=13 fb_rational=14 fb_algebraic=15 lp_bound=16",
+             "12 candidates: rational_norm=1msrational_division=2ms rational_classify=3ms "
+             "algebraic_norm=4ms algebraic_division=5ms algebraic_classify=6ms build=7ms "
+             "rejects=gcd:8,special_q:9,rational_fast:10,rational_classify:11,algebraic:12 "
+             "accepted=13 fb_rational=14 fb_algebraic=15 lp_bound=16",
+             "12 candidates: rational_norm=1ms rational_division=2ms rational_classify=3ms "
+             "algebraic_norm=4ms algebraic_division=5ms algebraic_classify=6ms build=7ms "
+             "rejects=gcd:8,special_q:9,rational_fast:10,rational_classify:11,algebraic:12 "
+             "accepted=13 fb_rational=14 fb_algebraic=15 lp_bou",
+             "12 candidates: rational_norm=1ms rational_division=2ms rational_classify=3ms "
+             "algebraic_norm=4ms algebraic_division=5ms algebraic_classify=6ms build=7ms "
+             "rejects=gcd:8,special_q:9,rational_fast:10,rational_classify:11,algebraic:12 "
+             "accepted=13 fb_rational=14 fb_algebraic=15 lp_bound=9999999999999999999",
+             "12 candidates: rational_norm=9999999999999999999ms rational_division=2ms "
+             "rational_classify=3ms algebraic_norm=4ms algebraic_division=5ms "
+             "algebraic_classify=6ms build=7ms "
+             "rejects=gcd:8,special_q:9,rational_fast:10,rational_classify:11,algebraic:12 "
+             "accepted=13 fb_rational=14 fb_algebraic=15 lp_bound=16",
+             "9999999999999999999 candidates: rational_norm=1ms rational_division=2ms "
+             "rational_classify=3ms algebraic_norm=4ms algebraic_division=5ms "
+             "algebraic_classify=6ms build=7ms "
+             "rejects=gcd:8,special_q:9,rational_fast:10,rational_classify:11,algebraic:12 "
+             "accepted=13 fb_rational=14 fb_algebraic=15 lp_bound=16",
+         }) {
+        TEST_ASSERT(!parse_cofactor_timings(prefix + tail).has_value());
+    }
+    TEST_ASSERT(!parse_cofactor_timings("Cofactor timings for").has_value());
+    TEST_ASSERT(!parse_cofactor_timings("Cofactor timings for ").has_value());
+    TEST_ASSERT(!parse_cofactor_timings("Cofactor timings").has_value());
+
+    // Another text and another level are no summary, and each parser reads
+    // its own line only.
+    TEST_ASSERT(!parse_cofactor_timings("Collecting relations").has_value());
+    TEST_ASSERT(!parse_cofactor_timings("done: sq=1842 raw=90000 usable=80000").has_value());
+    TEST_ASSERT(!parse_cofactor_timings(cofactor, LogLevel::Warn).has_value());
+    TEST_ASSERT(!parse_cofactor_timings(cofactor, LogLevel::Error).has_value());
+    TEST_ASSERT(!parse_cofactor_timings(cofactor, LogLevel::Debug).has_value());
+    TEST_ASSERT(!parse_cofactor_timings("Sieve timings for 1842 special-q: generation=31.407s "
+                                        "cofactor=5.218s")
+                     .has_value());
+    TEST_ASSERT(!parse_cofactor_timings("Sieve thread-time: basis=7ms lattice_params=12ms "
+                                        "init=30ms small_primes=9531ms large_primes=18662ms "
+                                        "collect=402ms retries=0")
+                     .has_value());
+    TEST_ASSERT(!parse_cofactor_timings("Linear algebra timings: build=1203ms trim=640ms "
+                                        "sge=311ms block_lanczos=8420ms block_wiedemann=0ms "
+                                        "expand=12ms rows=96103 cols=76096")
+                     .has_value());
+    TEST_ASSERT(!parse_sieve_timings(cofactor).has_value());
+    TEST_ASSERT(!parse_sieve_thread_time(cofactor).has_value());
+    TEST_ASSERT(!parse_linalg_timings(cofactor).has_value());
+    // The summary is an Info entry, so it is no failure of the square root
+    // stage, and it reads whatever the phase of the entry is.
+    const LogEntry cofactor_entry = make_log(LogLevel::Info, Phase::FactorExtraction, cofactor);
+    TEST_ASSERT(!diag::classify_sqrt_failure_log(cofactor_entry, false).any());
+    TEST_ASSERT(diag::parse_cofactor_timings_log(cofactor_entry)->accepted == 1526U);
+    std::cout << "  Cofactor timings log parsing: PASS" << std::endl;
 }
 
 // ------------------------------------------------------------
@@ -1216,6 +1574,7 @@ int main() {
     failed += !gnfs::test::run_case(test_sqrt_timings_log_parsing);
     failed += !gnfs::test::run_case(test_sieve_timings_log_parsing);
     failed += !gnfs::test::run_case(test_linalg_timings_log_parsing);
+    failed += !gnfs::test::run_case(test_cofactor_timings_log_parsing);
     failed += !gnfs::test::run_case(test_attempt_tracker);
     failed += !gnfs::test::run_case(test_selection_comparison);
     failed += !gnfs::test::run_case(test_truncate_utf8);

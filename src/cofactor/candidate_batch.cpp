@@ -51,10 +51,19 @@ CandidateBatchResult verify_candidate_batch_impl(const core::PolynomialContext& 
     const uint32_t active_workers = static_cast<uint32_t>(active_workers_wide);
     result.workers_used = active_workers_wide;
 
+    // The worker-local Cofactorizers belong to this function and outlive the
+    // map, so that the step timings of every worker can be summed once all of
+    // them ended. The map holds a plain pointer per worker.
+    std::vector<std::unique_ptr<Cofactorizer>> worker_cofactorizers;
+    worker_cofactorizers.reserve(active_workers_wide);
+
     auto chunk_outputs = util::ordered_work_stealing_map<std::vector<core::Relation>>(
         plan.chunks.size(), active_workers,
-        [&](size_t) { return std::make_unique<Cofactorizer>(ctx, fb, config); },
-        [&](std::unique_ptr<Cofactorizer>& cofactorizer, size_t chunk_ordinal) {
+        [&](size_t) {
+            worker_cofactorizers.push_back(std::make_unique<Cofactorizer>(ctx, fb, config));
+            return worker_cofactorizers.back().get();
+        },
+        [&](Cofactorizer* cofactorizer, size_t chunk_ordinal) {
             const CandidateChunk& chunk = plan.chunks[chunk_ordinal];
             const auto& sieve_result = sieve_results[chunk.special_q_index];
             std::vector<core::Relation> chunk_relations;
@@ -79,6 +88,12 @@ CandidateBatchResult verify_candidate_batch_impl(const core::PolynomialContext& 
             }
             return chunk_relations;
         });
+
+    // Every worker ended with the map, so the counters of its Cofactorizer are
+    // final.
+    for (const auto& cofactorizer : worker_cofactorizers) {
+        result.timings.accumulate(cofactorizer->step_timings());
+    }
 
     std::vector<size_t> relation_counts(sieve_results.size(), 0);
     for (size_t chunk_ordinal = 0; chunk_ordinal < plan.chunks.size(); ++chunk_ordinal) {

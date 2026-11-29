@@ -28,6 +28,7 @@ using gnfs::cofactor::CofactorizerConfig;
 using gnfs::cofactor::CofactorSeed256;
 using gnfs::cofactor::CofactorSeedProvider;
 using gnfs::cofactor::CofactorSeedRequestV1;
+using gnfs::cofactor::CofactorStepTimings;
 using gnfs::cofactor::verify_candidate_batch;
 using gnfs::core::Integer;
 using gnfs::core::PolynomialContext;
@@ -261,6 +262,17 @@ void test_worker_and_chunk_invariance(const Fixture& fixture) {
 
     constexpr std::array<size_t, 4> chunk_sizes{1, 2, 3, 256};
     constexpr std::array<uint32_t, 4> worker_counts{1, 2, 4, 64};
+    // The step timings carry wall-clock times, which no run can reproduce,
+    // so the seeded path compares its counts with those of the plain path.
+    const auto same_step_counts = [](const CofactorStepTimings& lhs,
+                                     const CofactorStepTimings& rhs) {
+        return lhs.total == rhs.total && lhs.gcd_rejects == rhs.gcd_rejects &&
+               lhs.special_q_rejects == rhs.special_q_rejects &&
+               lhs.rational_fast_rejects == rhs.rational_fast_rejects &&
+               lhs.rational_classify_rejects == rhs.rational_classify_rejects &&
+               lhs.algebraic_rejects == rhs.algebraic_rejects && lhs.accepted == rhs.accepted;
+    };
+    const size_t accepted = expected[0].size() + expected[1].size() + expected[2].size();
     for (const size_t chunk_size : chunk_sizes) {
         const size_t expected_chunks =
             ((6 + chunk_size - 1) / chunk_size) + ((4 + chunk_size - 1) / chunk_size);
@@ -279,6 +291,28 @@ void test_worker_and_chunk_invariance(const Fixture& fixture) {
             require(result.workers_used == std::min<size_t>(workers, expected_chunks),
                     "candidate batch worker clamp differs");
             require_same_batches(result.relations_by_special_q, expected);
+            // The step timings sum every worker: each candidate counts once,
+            // as accepted or as rejected by one step, whatever the chunk size
+            // and the worker count.
+            const CofactorStepTimings& timings = result.timings;
+            require(timings.total == result.total_candidates,
+                    "candidate batch step timings lost a candidate");
+            require(timings.accepted == accepted,
+                    "candidate batch step timings miscount the accepted candidates");
+            // (-112, 3) and (83, 1) share a factor with N, (-61, 1) leaves
+            // the prime 67 above the large-prime bound of 50, and (81, 1)
+            // leaves 283 above it on the algebraic side, so the four
+            // rejections split by step.
+            require(timings.gcd_rejects == 2, "batch step timings lost a gcd rejection");
+            require(timings.special_q_rejects == 0 && timings.rational_fast_rejects == 0,
+                    "batch step timings miscount the rejections that do not occur");
+            require(timings.rational_classify_rejects == 1 && timings.algebraic_rejects == 1,
+                    "batch step timings miscount the classify rejections");
+            uint64_t rejected = timings.gcd_rejects + timings.special_q_rejects;
+            rejected += timings.rational_fast_rejects + timings.rational_classify_rejects;
+            rejected += timings.algebraic_rejects;
+            require(rejected == result.total_candidates - accepted,
+                    "candidate batch step timings lost a rejection");
             require(seeded_result.total_candidates == result.total_candidates,
                     "seeded candidate batch total differs");
             require(seeded_result.planned_chunks == result.planned_chunks,
@@ -287,6 +321,8 @@ void test_worker_and_chunk_invariance(const Fixture& fixture) {
                     "seeded candidate batch worker count differs");
             require_same_batches(seeded_result.relations_by_special_q,
                                  result.relations_by_special_q);
+            require(same_step_counts(seeded_result.timings, timings),
+                    "seeded candidate batch step timings differ");
         }
     }
     require(seed_provider.calls() == 0,
@@ -300,7 +336,8 @@ void test_empty_shapes_and_invalid_options(const Fixture& fixture) {
     const CandidateBatchResult no_results = verify_candidate_batch(
         fixture.ctx, fixture.fb, fixture.config, std::span<const SieveResult>{}, options);
     require(no_results.relations_by_special_q.empty() && no_results.total_candidates == 0 &&
-                no_results.planned_chunks == 0 && no_results.workers_used == 0,
+                no_results.planned_chunks == 0 && no_results.workers_used == 0 &&
+                no_results.timings == CofactorStepTimings{},
             "empty candidate batch result differs");
     const CandidateBatchResult seeded_no_results =
         verify_candidate_batch(fixture.ctx, fixture.fb, fixture.config,
@@ -318,7 +355,7 @@ void test_empty_shapes_and_invalid_options(const Fixture& fixture) {
                             empty_shape.relations_by_special_q.end(),
                             [](const auto& relations) { return relations.empty(); }) &&
                 empty_shape.total_candidates == 0 && empty_shape.planned_chunks == 0 &&
-                empty_shape.workers_used == 0,
+                empty_shape.workers_used == 0 && empty_shape.timings == CofactorStepTimings{},
             "all-empty special-Q shape was not preserved");
     const CandidateBatchResult seeded_empty_shape = verify_candidate_batch(
         fixture.ctx, fixture.fb, fixture.config, empty_special_qs, seed_provider, options);

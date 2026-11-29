@@ -59,10 +59,19 @@
 // wall-clock time of candidate generation and of candidate cofactorization
 // over every batch, and the lattice sieve steps of every batch worker added
 // together, which is a sum of wall-clock times and no wall-clock time of the
-// stage. A solve ends with one Info log of the wall-clock time of its steps
-// and of the dimensions of the SGE-reduced matrix. The record keeps the
-// latest of each as sieve_timings and linalg_timings, so the time of both
-// stages splits by step.
+// stage. That log also splits the row sieve and the bucket sieve into three
+// steps each and names the geometry of the sieve region with the bucket
+// entries of its special-q. A solve ends with one Info log of the wall-clock
+// time of its steps and of the dimensions of the SGE-reduced matrix. The
+// record keeps the latest of each as sieve_timings and linalg_timings, so the
+// time of both stages splits by step.
+//
+// A third Info log follows the two sieve summaries: the steps of the
+// cofactorization of every candidate worker added together, which is a sum of
+// wall-clock times as well, with the candidates that each step rejected and
+// the factor base and the large-prime bound that the workers verified
+// against. The record keeps the latest as cofactor_timings, so the
+// cofactorization splits by step too.
 //
 // A heartbeat thread prints one line on stderr per minute while run() is in
 // progress:
@@ -337,9 +346,9 @@ private:
 
 // Counts the structured-route records that the log callback observes, keeps
 // the failure evidence and the step timings of the square root stage, keeps
-// the timings of the sieve stage and of the linear algebra phase, remembers
-// the root of the polynomial that run() selected, and tracks the attempts of
-// the factor extraction from the progress callback.
+// the timings of the sieve stage, of its cofactorization, and of the linear
+// algebra phase, remembers the root of the polynomial that run() selected, and
+// tracks the attempts of the factor extraction from the progress callback.
 class RouteEvidence final {
 public:
     // `force_couveignes` is set when GNFS_FORCE_COUVEIGNES=1 makes the
@@ -358,6 +367,7 @@ public:
         observe_sqrt_failure(entry);
         observe_sqrt_timings(entry);
         observe_sieve_timings(entry);
+        observe_cofactor_timings(entry);
         observe_linalg_timings(entry);
     }
 
@@ -434,6 +444,14 @@ public:
         return sieve_thread_time_;
     }
 
+    // The cofactorization steps of the latest summary of the sieve stage,
+    // summed over the candidate workers. Disengaged when the pipeline logged
+    // none.
+    [[nodiscard]] std::optional<diag::CofactorTimings> cofactor_timings() const {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        return cofactor_timings_;
+    }
+
     // The timings of the latest solve of the linear algebra phase. Disengaged
     // when the pipeline logged none.
     [[nodiscard]] std::optional<diag::LinalgTimings> linalg_timings() const {
@@ -508,6 +526,16 @@ private:
         }
     }
 
+    // Keeps the summary log of the cofactorization of the latest sieve stage,
+    // in the latest form that the pipeline logged it. Any other log stays
+    // unrecorded. The caller holds the mutex.
+    void observe_cofactor_timings(const LogEntry& entry) {
+        const auto timings = diag::parse_cofactor_timings_log(entry);
+        if (timings.has_value()) {
+            cofactor_timings_ = *timings;
+        }
+    }
+
     // Keeps the summary log of the latest solve of the linear algebra phase.
     // Any other log stays unrecorded. The caller holds the mutex.
     void observe_linalg_timings(const LogEntry& entry) {
@@ -526,6 +554,7 @@ private:
     std::vector<diag::SqrtAttemptTimings> sqrt_attempt_timings_;
     std::optional<diag::SieveStageTimings> sieve_stage_timings_;
     std::optional<diag::SieveThreadTime> sieve_thread_time_;
+    std::optional<diag::CofactorTimings> cofactor_timings_;
     std::optional<diag::LinalgTimings> linalg_timings_;
     diag::SqrtAttemptTracker tracker_;
     bool force_couveignes_ = false;
@@ -683,10 +712,11 @@ struct LadderRecord final {
     // in which the attempts ended.
     std::vector<diag::SqrtAttemptTimings> sqrt_attempt_timings;
     // The two summary logs of the latest sieve stage, disengaged when the run
-    // logged none, and the summary log of the latest solve of the linear
-    // algebra phase.
+    // logged none, the summary log of its cofactorization, and the summary
+    // log of the latest solve of the linear algebra phase.
     std::optional<diag::SieveStageTimings> sieve_stage_timings;
     std::optional<diag::SieveThreadTime> sieve_thread_time;
+    std::optional<diag::CofactorTimings> cofactor_timings;
     std::optional<diag::LinalgTimings> linalg_timings;
     PolynomialMod2Evidence polynomial_mod2;
     // The XOR-pair fallback of the factor extraction started, and how many
@@ -712,6 +742,7 @@ void capture_measurements(LadderRecord& record, const StageRecorder& recorder,
     record.sqrt_attempt_timings = evidence.sqrt_attempt_timings();
     record.sieve_stage_timings = evidence.sieve_stage_timings();
     record.sieve_thread_time = evidence.sieve_thread_time();
+    record.cofactor_timings = evidence.cofactor_timings();
     record.linalg_timings = evidence.linalg_timings();
     record.pairwise_xor_attempted = evidence.pairwise_xor_attempted();
     record.pairwise_xor_dependencies_tried = evidence.pairwise_xor_dependencies_tried();
@@ -1132,7 +1163,10 @@ void append_sqrt_attempt_timings(std::ostream& os,
 // Appends the timings of the sieve stage as one object, or null when the run
 // logged only one of its two summary logs or none. The seconds keep the three
 // decimals of the log; the lattice sieve steps are the sums over the batch
-// workers, in milliseconds.
+// workers, in milliseconds. The six steps of the two sieves are null for a
+// line of the earlier shape. The four geometry keys hold the one geometry of
+// the stage and are null when the line named none or several; bucket_entries
+// holds the total and is null when the line named no geometry.
 void append_sieve_timings(std::ostream& os, const std::optional<diag::SieveStageTimings>& stage,
                           const std::optional<diag::SieveThreadTime>& thread) {
     if (!stage.has_value() || !thread.has_value()) {
@@ -1147,7 +1181,41 @@ void append_sieve_timings(std::ostream& os, const std::optional<diag::SieveStage
        << ",\"thread_small_primes_ms\":" << thread->small_primes_ms
        << ",\"thread_large_primes_ms\":" << thread->large_primes_ms
        << ",\"thread_collect_ms\":" << thread->collect_ms << ",\"retries\":" << thread->retries
-       << ",\"special_q\":" << stage->special_q << '}';
+       << ",\"special_q\":" << stage->special_q;
+
+    const auto count = [&os](bool present, uint64_t value) {
+        os << (present ? std::to_string(value) : std::string("null"));
+    };
+    const bool steps = thread->inner_steps_present;
+    os << ",\"thread_bucket_phase0_ms\":";
+    count(steps, thread->bucket_phase0_ms);
+    os << ",\"thread_bucket_scatter_ms\":";
+    count(steps, thread->bucket_scatter_ms);
+    os << ",\"thread_bucket_apply_ms\":";
+    count(steps, thread->bucket_apply_ms);
+    os << ",\"thread_row_phase0_ms\":";
+    count(steps, thread->row_phase0_ms);
+    os << ",\"thread_row_prefill_ms\":";
+    count(steps, thread->row_prefill_ms);
+    os << ",\"thread_row_apply_ms\":";
+    count(steps, thread->row_apply_ms);
+
+    // The one geometry of the stage, or a zero one that is never printed.
+    const diag::SieveGeometry no_geometry{};
+    const bool one_geometry = thread->geometries.size() == 1;
+    const diag::SieveGeometry& geometry = one_geometry ? thread->geometries.front() : no_geometry;
+    const bool any_geometry = !thread->geometries.empty();
+    os << ",\"region_i\":";
+    count(one_geometry, geometry.region_i);
+    os << ",\"region_j\":";
+    count(one_geometry, geometry.region_j);
+    os << ",\"small_primes\":";
+    count(one_geometry, geometry.small_primes);
+    os << ",\"large_primes\":";
+    count(one_geometry, geometry.large_primes);
+    os << ",\"bucket_entries\":";
+    count(any_geometry, thread->bucket_entries);
+    os << '}';
 }
 
 // Appends the timings of the linear algebra phase as one object, or null when
@@ -1162,6 +1230,33 @@ void append_linalg_timings(std::ostream& os, const std::optional<diag::LinalgTim
        << ",\"block_wiedemann_ms\":" << timings->block_wiedemann_ms
        << ",\"expand_ms\":" << timings->expand_ms << ",\"sge_rows\":" << timings->sge_rows
        << ",\"sge_cols\":" << timings->sge_cols << '}';
+}
+
+// Appends the cofactorization summary of the sieve stage as one object, or
+// null when the run logged none. The seven thread_* values are the steps of
+// the candidate workers added together, in milliseconds; the rest are counts.
+void append_cofactor_timings(std::ostream& os,
+                             const std::optional<diag::CofactorTimings>& timings) {
+    if (!timings.has_value()) {
+        os << "null";
+        return;
+    }
+    os << "{\"total\":" << timings->total
+       << ",\"thread_rational_norm_ms\":" << timings->rational_norm_ms
+       << ",\"thread_rational_division_ms\":" << timings->rational_division_ms
+       << ",\"thread_rational_classify_ms\":" << timings->rational_classify_ms
+       << ",\"thread_algebraic_norm_ms\":" << timings->algebraic_norm_ms
+       << ",\"thread_algebraic_division_ms\":" << timings->algebraic_division_ms
+       << ",\"thread_algebraic_classify_ms\":" << timings->algebraic_classify_ms
+       << ",\"thread_build_ms\":" << timings->build_ms
+       << ",\"gcd_rejects\":" << timings->gcd_rejects
+       << ",\"special_q_rejects\":" << timings->special_q_rejects
+       << ",\"rational_fast_rejects\":" << timings->rational_fast_rejects
+       << ",\"rational_classify_rejects\":" << timings->rational_classify_rejects
+       << ",\"algebraic_rejects\":" << timings->algebraic_rejects
+       << ",\"accepted\":" << timings->accepted << ",\"fb_rational\":" << timings->fb_rational
+       << ",\"fb_algebraic\":" << timings->fb_algebraic << ",\"lp_bound\":" << timings->lp_bound
+       << '}';
 }
 
 // Appends the polynomial evidence as one object. A property that the
@@ -1279,6 +1374,8 @@ void emit_record(std::ostream& os, const LadderRecord& record) {
     append_sieve_timings(os, record.sieve_stage_timings, record.sieve_thread_time);
     os << ",\"linalg_timings\":";
     append_linalg_timings(os, record.linalg_timings);
+    os << ",\"cofactor_timings\":";
+    append_cofactor_timings(os, record.cofactor_timings);
     os << ",\"polynomial_mod2\":";
     append_polynomial_mod2(os, record.polynomial_mod2);
     os << ",\"pairwise_xor_attempted\":" << (record.pairwise_xor_attempted ? "true" : "false")
