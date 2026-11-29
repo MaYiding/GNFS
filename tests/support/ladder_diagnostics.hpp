@@ -617,6 +617,18 @@ parse_sqrt_timings_log(const gnfs::api::LogEntry& entry) {
 //   Sieve timings for <sq_count> special-q: generation=<s>s cofactor=<s>s
 //   Sieve thread-time: basis=<ms>ms lattice_params=<ms>ms init=<ms>ms
 //   small_primes=<ms>ms large_primes=<ms>ms collect=<ms>ms retries=<n>
+//   bucket_phase0=<ms>ms bucket_scatter=<ms>ms bucket_apply=<ms>ms
+//   row_phase0=<ms>ms row_prefill=<ms>ms row_apply=<ms>ms
+//   region_i=<n> region_j=<n> small_primes=<n> large_primes=<n> bucket_entries=<n>
+//
+// The six times after retries split the row sieve and the bucket sieve into
+// three steps each, added over the batch workers like the steps before them.
+// The last five keys describe the sieve region: its width and height, the
+// primes of the special-q below the width and at or above it, and the bucket
+// entries of the special-q with that geometry. The pipeline prints the five
+// once for every geometry that the special-q of the stage had, and none when
+// the stage sieved nothing. A line of the earlier shape ends at retries; it
+// is read as well, with the six steps absent and no geometry.
 constexpr std::string_view kSieveTimingsPrefix = "Sieve timings for ";
 constexpr std::string_view kSpecialQField = " special-q: generation=";
 constexpr std::string_view kCofactorField = " cofactor=";
@@ -627,6 +639,18 @@ constexpr std::string_view kSmallPrimesField = " small_primes=";
 constexpr std::string_view kLargePrimesField = " large_primes=";
 constexpr std::string_view kCollectField = " collect=";
 constexpr std::string_view kRetriesField = " retries=";
+constexpr std::string_view kBucketPhase0Field = " bucket_phase0=";
+constexpr std::string_view kBucketScatterField = " bucket_scatter=";
+constexpr std::string_view kBucketApplyField = " bucket_apply=";
+constexpr std::string_view kRowPhase0Field = " row_phase0=";
+constexpr std::string_view kRowPrefillField = " row_prefill=";
+constexpr std::string_view kRowApplyField = " row_apply=";
+constexpr std::string_view kRegionIField = " region_i=";
+constexpr std::string_view kRegionJField = " region_j=";
+// The geometry repeats the names of the two sieve steps, small_primes and
+// large_primes, with a count in place of a time, so their constants serve the
+// geometry as well.
+constexpr std::string_view kBucketEntriesField = " bucket_entries=";
 
 // Reads a nonnegative decimal count from the start of `text`, stores it in
 // `value`, and removes the digits. A count with no digit or with more than 18
@@ -715,6 +739,19 @@ parse_sieve_timings_log(const gnfs::api::LogEntry& entry) {
     return timings;
 }
 
+// The geometry of the sieve region as the thread-time line names it: its
+// width and height, the primes of the special-q below the width and at or
+// above it, and the bucket entries of every special-q with this geometry.
+struct SieveGeometry final {
+    uint64_t region_i = 0;
+    uint64_t region_j = 0;
+    uint64_t small_primes = 0;
+    uint64_t large_primes = 0;
+    uint64_t bucket_entries = 0;
+
+    [[nodiscard]] bool operator==(const SieveGeometry&) const = default;
+};
+
 // The lattice sieve steps of every batch worker of the sieve stage added
 // together, in whole milliseconds. Each worker measures a step on its own
 // clock, so the sum can exceed the wall-clock time of the stage. An adaptive
@@ -734,6 +771,27 @@ struct SieveThreadTime final {
     // The collection of the candidates.
     uint64_t collect_ms = 0;
     uint64_t retries = 0;
+    // The three steps of every bucket sieve pass: the global hits of Phase 0,
+    // the scatter of the hits into per-region vectors of Phase 1, and the
+    // apply of the vectors of Phase 2.
+    uint64_t bucket_phase0_ms = 0;
+    uint64_t bucket_scatter_ms = 0;
+    uint64_t bucket_apply_ms = 0;
+    // The three steps of every row sieve pass: the global hits of Phase 0,
+    // the prefill of the per-row buckets of Phase 1, and the row processing
+    // of Phase 2.
+    uint64_t row_phase0_ms = 0;
+    uint64_t row_prefill_ms = 0;
+    uint64_t row_apply_ms = 0;
+    // Whether the line carried the six steps. A line of the earlier shape
+    // leaves them zero with this flag false.
+    bool inner_steps_present = false;
+    // One entry per geometry that the line names, in the order of the line.
+    // Empty for a line of the earlier shape and for a stage that sieved
+    // nothing.
+    std::vector<SieveGeometry> geometries;
+    // The bucket entries of every geometry added together.
+    uint64_t bucket_entries = 0;
 
     [[nodiscard]] bool operator==(const SieveThreadTime&) const = default;
 };
@@ -765,6 +823,37 @@ parse_sieve_thread_time_log(const gnfs::api::LogEntry& entry) {
         !take_field(kCollectField, timings.collect_ms) || !take_prefix(message, kRetriesField) ||
         !take_decimal_count(message, timings.retries)) {
         return std::nullopt;
+    }
+    // The six steps of the two sieves open a line of the current shape. A
+    // line of the earlier shape ends at retries.
+    if (message.starts_with(kBucketPhase0Field)) {
+        if (!take_field(kBucketPhase0Field, timings.bucket_phase0_ms) ||
+            !take_field(kBucketScatterField, timings.bucket_scatter_ms) ||
+            !take_field(kBucketApplyField, timings.bucket_apply_ms) ||
+            !take_field(kRowPhase0Field, timings.row_phase0_ms) ||
+            !take_field(kRowPrefillField, timings.row_prefill_ms) ||
+            !take_field(kRowApplyField, timings.row_apply_ms)) {
+            return std::nullopt;
+        }
+        timings.inner_steps_present = true;
+        // Then one group of five keys per geometry, from none upwards.
+        while (!message.empty()) {
+            SieveGeometry geometry;
+            if (!take_prefix(message, kRegionIField) ||
+                !take_decimal_count(message, geometry.region_i) ||
+                !take_prefix(message, kRegionJField) ||
+                !take_decimal_count(message, geometry.region_j) ||
+                !take_prefix(message, kSmallPrimesField) ||
+                !take_decimal_count(message, geometry.small_primes) ||
+                !take_prefix(message, kLargePrimesField) ||
+                !take_decimal_count(message, geometry.large_primes) ||
+                !take_prefix(message, kBucketEntriesField) ||
+                !take_decimal_count(message, geometry.bucket_entries)) {
+                return std::nullopt;
+            }
+            timings.bucket_entries += geometry.bucket_entries;
+            timings.geometries.push_back(geometry);
+        }
     }
     // Nothing may follow the last field.
     if (!message.empty()) {

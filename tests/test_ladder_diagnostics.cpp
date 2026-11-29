@@ -584,6 +584,7 @@ parse_sieve_thread_time(std::string_view message, LogLevel level = LogLevel::Inf
 void test_sieve_timings_log_parsing() {
     using Stage = diag::SieveStageTimings;
     using Thread = diag::SieveThreadTime;
+    using Geometry = diag::SieveGeometry;
     // The texts come from src/api/pipeline.cpp, which prints the two lines
     // one after the other at the end of the sieve stage. The seconds have
     // three decimals, and the ladder keeps the adaptive lattice off, so its
@@ -599,6 +600,11 @@ void test_sieve_timings_log_parsing() {
     const auto thread_time = parse_sieve_thread_time(thread);
     TEST_ASSERT(thread_time.has_value());
     TEST_ASSERT(*thread_time == (Thread{7U, 12U, 30U, 9531U, 18662U, 402U, 0U}));
+    // A line of the earlier shape ends at retries: the six steps of the two
+    // sieves are absent, and it names no geometry.
+    TEST_ASSERT(!thread_time->inner_steps_present);
+    TEST_ASSERT(thread_time->geometries.empty());
+    TEST_ASSERT(thread_time->bucket_entries == 0U);
 
     // With the adaptive lattice on, the steps of every retry add to the steps
     // of the first pass, and retries counts the retries.
@@ -619,6 +625,65 @@ void test_sieve_timings_log_parsing() {
         "large_primes=0ms collect=0ms retries=0");
     TEST_ASSERT(no_thread_time.has_value());
     TEST_ASSERT(*no_thread_time == (Thread{0U, 0U, 0U, 0U, 0U, 0U, 0U}));
+
+    // A line of the current shape goes on with the six steps of the row sieve
+    // and of the bucket sieve, and, when the stage sieved anything, with the
+    // geometry of the region and the bucket entries of its special-q. The six
+    // are sums over the batch workers like the steps before them, and the
+    // three steps of a sieve never add up to more than the time of that
+    // sieve.
+    const std::string current_head = "Sieve thread-time: basis=7ms lattice_params=12ms init=30ms "
+                                     "small_primes=9531ms large_primes=69326ms collect=402ms "
+                                     "retries=0 bucket_phase0=0ms bucket_scatter=38271ms "
+                                     "bucket_apply=31055ms row_phase0=0ms row_prefill=0ms "
+                                     "row_apply=9531ms";
+    const std::string geometry = " region_i=2048 region_j=1024 small_primes=614 "
+                                 "large_primes=53320 bucket_entries=8123456789";
+    const auto split = parse_sieve_thread_time(current_head + geometry);
+    TEST_ASSERT(split.has_value());
+    TEST_ASSERT(split->inner_steps_present);
+    TEST_ASSERT(split->bucket_phase0_ms == 0U);
+    TEST_ASSERT(split->bucket_scatter_ms == 38271U);
+    TEST_ASSERT(split->bucket_apply_ms == 31055U);
+    TEST_ASSERT(split->row_phase0_ms == 0U);
+    TEST_ASSERT(split->row_prefill_ms == 0U);
+    TEST_ASSERT(split->row_apply_ms == 9531U);
+    TEST_ASSERT(split->geometries.size() == 1);
+    TEST_ASSERT(split->geometries[0] == (Geometry{2048U, 1024U, 614U, 53320U, 8123456789U}));
+    TEST_ASSERT(split->bucket_entries == 8123456789U);
+    // The steps before retries read as before.
+    TEST_ASSERT(split->basis_ms == 7U && split->lattice_params_ms == 12U);
+    TEST_ASSERT(split->init_ms == 30U && split->small_primes_ms == 9531U);
+    TEST_ASSERT(split->large_primes_ms == 69326U && split->collect_ms == 402U);
+    TEST_ASSERT(split->retries == 0U);
+
+    // A stage whose special-q had more than one geometry names each once, in
+    // the order of the line, and the bucket entries split with the geometries;
+    // their sum is the total.
+    const auto two_geometries =
+        parse_sieve_thread_time(current_head + geometry +
+                                " region_i=2048 region_j=1024 small_primes=615 "
+                                "large_primes=53319 bucket_entries=12");
+    TEST_ASSERT(two_geometries.has_value());
+    TEST_ASSERT(two_geometries->inner_steps_present);
+    TEST_ASSERT(two_geometries->bucket_scatter_ms == 38271U);
+    TEST_ASSERT(two_geometries->geometries.size() == 2);
+    TEST_ASSERT(two_geometries->geometries[0] ==
+                (Geometry{2048U, 1024U, 614U, 53320U, 8123456789U}));
+    TEST_ASSERT(two_geometries->geometries[1] == (Geometry{2048U, 1024U, 615U, 53319U, 12U}));
+    TEST_ASSERT(two_geometries->bucket_entries == 8123456801U);
+
+    // A stage that sieved nothing writes the six steps as zeros and no
+    // geometry after them.
+    const auto nothing_sieved_now = parse_sieve_thread_time(
+        "Sieve thread-time: basis=0ms lattice_params=0ms init=0ms small_primes=0ms "
+        "large_primes=0ms collect=0ms retries=0 bucket_phase0=0ms bucket_scatter=0ms "
+        "bucket_apply=0ms row_phase0=0ms row_prefill=0ms row_apply=0ms");
+    TEST_ASSERT(nothing_sieved_now.has_value());
+    TEST_ASSERT(nothing_sieved_now->inner_steps_present);
+    TEST_ASSERT(nothing_sieved_now->bucket_scatter_ms == 0U);
+    TEST_ASSERT(nothing_sieved_now->geometries.empty());
+    TEST_ASSERT(nothing_sieved_now->bucket_entries == 0U);
 
     // Leading zeros change nothing, an 18-digit count is still a count, and
     // a time with twelve digits before the point is the widest one read.
@@ -713,6 +778,67 @@ void test_sieve_timings_log_parsing() {
     }
     TEST_ASSERT(!parse_sieve_thread_time("Sieve thread-time").has_value());
     TEST_ASSERT(!parse_sieve_thread_time("Sieve thread-time: ").has_value());
+    // For the six steps and the geometry, after the same seven fields: one of
+    // the six missing, the six out of order, a unit other than milliseconds
+    // on a step, a step without its unit, a negative, empty, or non-numeric
+    // step, a step too wide for its type, a separator other than one space,
+    // a geometry without the six steps, one of the five geometry keys missing
+    // or out of order, a unit on a count, a negative count or one too wide
+    // for its type, a second geometry that stops early, or text after the
+    // last field.
+    const std::string split_prefix = thread_prefix + "basis=7ms lattice_params=12ms init=30ms "
+                                                     "small_primes=9531ms large_primes=69326ms "
+                                                     "collect=402ms retries=0";
+    const std::string six_steps = " bucket_phase0=0ms bucket_scatter=38271ms "
+                                  "bucket_apply=31055ms row_phase0=0ms row_prefill=0ms "
+                                  "row_apply=9531ms";
+    for (const std::string& tail : std::vector<std::string>{
+             " bucket_phase0=0ms bucket_scatter=38271ms bucket_apply=31055ms row_phase0=0ms "
+             "row_prefill=0ms",
+             " bucket_scatter=38271ms bucket_phase0=0ms bucket_apply=31055ms row_phase0=0ms "
+             "row_prefill=0ms row_apply=9531ms",
+             " bucket_phase0=0ms bucket_scatter=38271ms bucket_apply=31055ms row_phase0=0ms "
+             "row_prefill=0ms row_apply=9531s",
+             " bucket_phase0=0 bucket_scatter=38271ms bucket_apply=31055ms row_phase0=0ms "
+             "row_prefill=0ms row_apply=9531ms",
+             " bucket_phase0=-1ms bucket_scatter=38271ms bucket_apply=31055ms row_phase0=0ms "
+             "row_prefill=0ms row_apply=9531ms",
+             " bucket_phase0=ms bucket_scatter=38271ms bucket_apply=31055ms row_phase0=0ms "
+             "row_prefill=0ms row_apply=9531ms",
+             " bucket_phase0=0ms bucket_scatter=38a71ms bucket_apply=31055ms row_phase0=0ms "
+             "row_prefill=0ms row_apply=9531ms",
+             " bucket_phase0=0ms bucket_scatter=38271ms bucket_apply=31055ms row_phase0=0ms "
+             "row_prefill=0ms row_apply=99999999999999999999ms",
+             " bucket_phase0=0ms  bucket_scatter=38271ms bucket_apply=31055ms row_phase0=0ms "
+             "row_prefill=0ms row_apply=9531ms",
+             " bucket_phase0=0msbucket_scatter=38271ms bucket_apply=31055ms row_phase0=0ms "
+             "row_prefill=0ms row_apply=9531ms",
+             " bucket_phase0=0ms bucket_scatter=38271ms bucket_apply=31055ms row_phase0=0ms "
+             "row_prefill=0ms row_apply=9531ms extra",
+             " bucket_phase0=0ms bucket_scatter=38271ms bucket_apply=31055ms row_phase0=0ms "
+             "row_prefill=0ms row_apply=9531ms ",
+             " region_i=2048 region_j=1024 small_primes=614 large_primes=53320 "
+             "bucket_entries=8123456789",
+             six_steps + " region_i=2048",
+             six_steps + " region_i=2048 region_j=1024 small_primes=614 large_primes=53320",
+             six_steps + " region_j=1024 region_i=2048 small_primes=614 large_primes=53320 "
+                         "bucket_entries=8123456789",
+             six_steps + " region_i=2048ms region_j=1024 small_primes=614 large_primes=53320 "
+                         "bucket_entries=8123456789",
+             six_steps + " region_i=-2048 region_j=1024 small_primes=614 large_primes=53320 "
+                         "bucket_entries=8123456789",
+             six_steps + " region_i=2048 region_j=1024 small_primes=614 large_primes=53320 "
+                         "bucket_entries=9999999999999999999",
+             six_steps + " region_i=2048 region_j=1024 small_primes=614 large_primes=53320 "
+                         "bucket_entries=8123456789 region_i=2048 region_j=1024 "
+                         "small_primes=615",
+             six_steps + " region_i=2048 region_j=1024 small_primes=614 large_primes=53320 "
+                         "bucket_entries=8123456789 extra",
+             six_steps + " region_i=2048 region_j=1024 small_primes=614 large_primes=53320 "
+                         "bucket_entries=8123456789 ",
+         }) {
+        TEST_ASSERT(!parse_sieve_thread_time(split_prefix + tail).has_value());
+    }
 
     // Another text and another level are no summary, and each parser reads
     // its own line only.
@@ -724,7 +850,8 @@ void test_sieve_timings_log_parsing() {
     TEST_ASSERT(!parse_sieve_thread_time(thread, LogLevel::Warn).has_value());
     TEST_ASSERT(!parse_sieve_thread_time(thread, LogLevel::Error).has_value());
     TEST_ASSERT(!parse_sieve_thread_time(thread, LogLevel::Debug).has_value());
-    TEST_ASSERT(!parse_sieve_thread_time(stage).has_value());
+    TEST_ASSERT(!parse_sieve_thread_time(current_head + geometry, LogLevel::Warn).has_value());
+    TEST_ASSERT(!parse_sieve_timings(stage).has_value());
     TEST_ASSERT(!parse_sieve_timings(thread).has_value());
     // The two summaries are Info entries, so they are no failure of the square
     // root stage, and each reads whatever the phase of the entry is.
