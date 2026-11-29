@@ -3,6 +3,7 @@
 #include "support/scoped_environment_stderr.hpp"
 #include "support/test_check.hpp"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -11,6 +12,8 @@
 #include <cstdlib>
 #include <exception>
 #include <initializer_list>
+#include <iostream>
+#include <mutex>
 #include <new>
 #include <stdexcept>
 #include <string>
@@ -30,9 +33,76 @@ std::chrono::steady_clock::time_point pause_failure_until{};
 size_t caller_bytes = 0; // Zero observes all caller allocations.
 size_t worker_bytes = 0;
 
+// A diagnostic lists at most this many distinct request sizes and threads.
+constexpr size_t max_recorded = 40;
+
+// Requested byte sizes of one observation, in order of first appearance.
+struct RequestSizes {
+    std::array<size_t, max_recorded> bytes{};
+    std::array<size_t, max_recorded> requests{};
+    size_t distinct = 0;
+    size_t beyond_limit = 0; // Requests that arrived after the list was full.
+};
+
+// Workers allocate in parallel, so the records change under one mutex. The
+// mutex is held only while the records change; nothing allocates or waits
+// under it.
+std::mutex record_mutex;
+RequestSizes caller_sizes;
+RequestSizes worker_sizes;
+std::array<std::thread::id, max_recorded> worker_threads{};
+size_t worker_thread_count = 0;
+size_t worker_threads_beyond_limit = 0;
+
+// The three functions below run with record_mutex held.
+void record_request(RequestSizes& sizes, size_t bytes) {
+    for (size_t i = 0; i < sizes.distinct; ++i) {
+        if (sizes.bytes[i] == bytes) {
+            ++sizes.requests[i];
+            return;
+        }
+    }
+    if (sizes.distinct == sizes.bytes.size()) {
+        ++sizes.beyond_limit;
+        return;
+    }
+    sizes.bytes[sizes.distinct] = bytes;
+    sizes.requests[sizes.distinct] = 1;
+    ++sizes.distinct;
+}
+
+void record_worker_thread(std::thread::id thread_id) {
+    for (size_t i = 0; i < worker_thread_count; ++i) {
+        if (worker_threads[i] == thread_id)
+            return;
+    }
+    if (worker_thread_count == worker_threads.size()) {
+        ++worker_threads_beyond_limit;
+        return;
+    }
+    worker_threads[worker_thread_count] = thread_id;
+    ++worker_thread_count;
+}
+
+void reset_records() {
+    const std::lock_guard<std::mutex> lock(record_mutex);
+    caller_sizes = RequestSizes{};
+    worker_sizes = RequestSizes{};
+    worker_threads.fill(std::thread::id{});
+    worker_thread_count = 0;
+    worker_threads_beyond_limit = 0;
+}
+
 void* allocate(size_t bytes) {
     if (observing.load(std::memory_order_relaxed)) {
-        const bool on_caller = std::this_thread::get_id() == caller;
+        const std::thread::id thread_id = std::this_thread::get_id();
+        const bool on_caller = thread_id == caller;
+        {
+            const std::lock_guard<std::mutex> lock(record_mutex);
+            record_request(on_caller ? caller_sizes : worker_sizes, bytes);
+            if (!on_caller)
+                record_worker_thread(thread_id);
+        }
         if (on_caller) {
             if (caller_bytes == 0 || bytes == caller_bytes) {
                 caller_requests.fetch_add(1, std::memory_order_relaxed);
@@ -61,13 +131,16 @@ void* allocate(size_t bytes) {
 
 class ScopedObserver final {
 public:
-    explicit ScopedObserver(size_t fail_bytes = 0, bool fail_caller = false) noexcept {
+    // Not noexcept: reset_records locks a mutex, and a lock failure must
+    // reach the test's catch instead of terminating the process.
+    explicit ScopedObserver(size_t fail_bytes = 0, bool fail_caller = false) {
         fail_on_caller = fail_caller;
         caller = std::this_thread::get_id();
         caller_requests.store(0, std::memory_order_relaxed);
         worker_requests.store(0, std::memory_order_relaxed);
         failing_bytes.store(fail_bytes, std::memory_order_relaxed);
         allocation_failure_triggered.store(false, std::memory_order_relaxed);
+        reset_records();
         observing.store(true, std::memory_order_relaxed);
     }
     ~ScopedObserver() {
@@ -86,10 +159,77 @@ size_t occurrences(std::string_view text, std::string_view token) {
     }
     return count;
 }
+
+// One line with at most max_recorded sizes, each with its request count.
+std::string describe_requests(std::string_view label, const RequestSizes& sizes) {
+    std::string text(label);
+    text += " requested ";
+    text += std::to_string(sizes.distinct);
+    text += " distinct sizes:";
+    for (size_t i = 0; i < sizes.distinct; ++i) {
+        text += ' ';
+        text += std::to_string(sizes.bytes[i]);
+        text += 'x';
+        text += std::to_string(sizes.requests[i]);
+    }
+    if (sizes.beyond_limit != 0) {
+        text += " (+";
+        text += std::to_string(sizes.beyond_limit);
+        text += " requests of sizes beyond the limit)";
+    }
+    return text;
+}
+
+// An expected fault that did not trigger leaves this bounded record in the
+// log: the fault, then what each class of thread requested. The product has
+// joined its workers and the observation is over, so the records are final.
+void report_untriggered_failure(std::string_view stage, bool fail_caller, size_t target_bytes,
+                                size_t target_usable, size_t factor_base_bytes) {
+    RequestSizes caller_record;
+    RequestSizes worker_record;
+    size_t threads = 0;
+    size_t threads_beyond_limit = 0;
+    {
+        const std::lock_guard<std::mutex> lock(record_mutex);
+        caller_record = caller_sizes;
+        worker_record = worker_sizes;
+        threads = worker_thread_count;
+        threads_beyond_limit = worker_threads_beyond_limit;
+    }
+    std::string line("test_siqs_budget_admission: ");
+    line += stage;
+    line += ": the injected allocation failure did not trigger: fail_caller=";
+    line += fail_caller ? "true" : "false";
+    line += " target_bytes=";
+    line += std::to_string(target_bytes);
+    line += " target_usable=";
+    line += std::to_string(target_usable);
+    line += " worker_bytes=";
+    line += std::to_string(worker_bytes);
+    line += " fb_size*sizeof(FBPrime)=";
+    line += std::to_string(factor_base_bytes);
+    std::cerr << line << '\n';
+    line = "test_siqs_budget_admission:   ";
+    line += describe_requests("caller thread", caller_record);
+    std::cerr << line << '\n';
+    line = "test_siqs_budget_admission:   other threads=";
+    line += std::to_string(threads);
+    if (threads_beyond_limit != 0) {
+        line += " (+";
+        line += std::to_string(threads_beyond_limit);
+        line += " beyond the record limit)";
+    }
+    std::cerr << line << '\n';
+    line = "test_siqs_budget_admission:   ";
+    line += describe_requests("other threads", worker_record);
+    std::cerr << line << '\n';
+}
 } // namespace
 
 // Keep replacement symbols under Release LTO. Faults are one-shot and target
 // native worker buffer sizes, never a platform-specific allocation ordinal.
+// Every request of an observation is recorded, so a fault that does not
+// trigger can report what the threads asked for instead.
 #if defined(__GNUC__) || defined(__clang__)
 #define GNFS_TEST_ALLOCATION_REPLACEMENT __attribute__((used))
 #else
@@ -177,12 +317,16 @@ int run() {
         const FactorAttemptContext context{Clock::now(), 1, false, 3, params};
         if (!fail_caller)
             pause_failure_until = context.started + std::chrono::seconds(context.max_seconds);
+        const size_t target_bytes = fail_caller ? fb_size * sizeof(FBPrime) : worker_bytes;
         const auto outcome = [&] {
-            ScopedObserver observer(fail_caller ? fb_size * sizeof(FBPrime) : worker_bytes,
-                                    fail_caller);
+            ScopedObserver observer(target_bytes, fail_caller);
             return factor_multiplier_portfolio(n, SIQSShadowProofMode::off, context, 3);
         }();
         pause_failure_until = {};
+        // Leave the requests in the log before the check throws.
+        if (!allocation_failure_triggered.load())
+            report_untriggered_failure("worker failure precedence", fail_caller, target_bytes,
+                                       fb_size + 50, fb_size * sizeof(FBPrime));
         GNFS_TEST_CHECK(allocation_failure_triggered.load());
         GNFS_TEST_CHECK(outcome.attempts_started == 1 && outcome.stop == Stop::attempt_exception &&
                         !outcome.result && outcome.failure && !outcome.attempts[0].terminal);
