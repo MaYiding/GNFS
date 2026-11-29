@@ -4,6 +4,14 @@ on:
   schedule:
     - cron: '0 17 * * 5'
   workflow_dispatch:
+    inputs:
+      run_50d:
+        description: >-
+          Also run the experimental 50-digit structured evidence job
+          (GNFS_E2E_50d). It takes about four hours and is expected to end at
+          its 14400-second CTest timeout
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -93,8 +101,11 @@ jobs:
 
   # One 50-digit structured factorization. This job collects experimental
   # evidence: a timeout, an out-of-memory kill, or a failed factorization must
-  # not turn the nightly run red.
+  # not turn the run red. Only a manual run that selects run_50d starts it. The
+  # weekly schedule leaves it out: a run needs about four hours and has so far
+  # ended at its CTest timeout.
   gnfs-50d-evidence:
+    if: github.event_name == 'workflow_dispatch' && inputs.run_50d
     name: GNFS 50-digit structured evidence (experimental)
     runs-on: ubuntu-24.04
     timeout-minutes: 300
@@ -119,18 +130,29 @@ jobs:
 
       # The budget is the TIMEOUT property of GNFS_E2E_50d (14400 seconds).
       # ctest --timeout only applies to tests without a TIMEOUT property, so
-      # the flag is not passed here.
+      # the flag is not passed here. The exit status and the wall time of the
+      # step tell the summary below whether the rung reached that budget.
       - name: Run the 50-digit structured rung
+        id: rung
         working-directory: build
         run: |
-          ctest --output-on-failure --tests-regex '^GNFS_E2E_50d$' --no-tests=error
+          started="$(date +%s)"
+          status=0
+          ctest --output-on-failure --tests-regex '^GNFS_E2E_50d$' --no-tests=error || status=$?
+          echo "status=${status}" >> "${GITHUB_OUTPUT}"
+          echo "seconds=$(( $(date +%s) - started ))" >> "${GITHUB_OUTPUT}"
+          exit "${status}"
 
       # The record is parsed before it is published. This job stays
       # non-blocking, so a broken record is reported and the job still ends
-      # green.
+      # green. The summary also names the outcome of the rung and reprints its
+      # last heartbeat line, so a timeout shows the stage that was running.
       - name: Publish the 50-digit record
         if: always()
         working-directory: build
+        env:
+          RUN_STATUS: ${{ steps.rung.outputs.status }}
+          RUN_SECONDS: ${{ steps.rung.outputs.seconds }}
         run: |
           validator='
           import json, sys
@@ -145,8 +167,10 @@ jobs:
           log="Testing/Temporary/LastTest.log"
           status=0
           records="LastTest.log is missing; the 50-digit rung did not run."
+          heartbeats=""
           if [[ -f "${log}" ]]; then
             records="$(grep -E '^GNFS_E2E_LADDER ' "${log}" || true)"
+            heartbeats="$(grep -E '^GNFS_E2E_HEARTBEAT ' "${log}" || true)"
             if [[ -z "${records}" ]]; then
               records="No GNFS_E2E_LADDER record was printed."
             else
@@ -154,11 +178,35 @@ jobs:
             fi
           fi
           echo "${records}"
+          # A rung that reaches the 14400-second CTest budget of GNFS_E2E_50d
+          # is killed by ctest, so the step fails no earlier than that.
+          outcome="not run"
+          detail="the rung did not start"
+          if [[ "${RUN_SECONDS}" =~ ^[0-9]+$ ]]; then
+            outcome="passed"
+            detail="ctest exit status ${RUN_STATUS} after ${RUN_SECONDS} seconds; the CTest budget is 14400 seconds"
+            if [[ "${RUN_STATUS}" != 0 ]]; then
+              outcome="failed"
+            fi
+            if [[ "${RUN_STATUS}" != 0 && "${RUN_SECONDS}" -ge 14400 ]]; then
+              outcome="timed out"
+            fi
+          fi
+          last_heartbeat="No heartbeat line was printed."
+          if [[ -n "${heartbeats}" ]]; then
+            last_heartbeat="$(printf '%s\n' "${heartbeats}" | tail -n 1)"
+          fi
           {
             echo "## GNFS 50-digit structured evidence"
             echo
             echo '```text'
             echo "${records}"
+            echo '```'
+            echo
+            echo "- Outcome: ${outcome} (${detail})"
+            echo
+            echo '```text'
+            echo "Last heartbeat: ${last_heartbeat}"
             echo '```'
             if [[ "${status}" != 0 ]]; then
               echo

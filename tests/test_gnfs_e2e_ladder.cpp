@@ -45,6 +45,19 @@
 // unlogged failures. Together the two account for every dependency before
 // the successful one.
 //
+// A heartbeat thread prints one line on stderr per minute while run() is in
+// progress:
+//
+//   GNFS_E2E_HEARTBEAT elapsed=<seconds> phase=<stage> progress=<percent>% last_log=<summary>
+//
+// ctest prints the stderr of a test that it kills at its TIMEOUT, so the lines
+// show how long each stage took when a run never reaches its record. phase is
+// the stage that the latest progress event announced, progress is the percent
+// of the latest event that estimated one or "-", and last_log is the latest log
+// message on one line, cut to 160 bytes at a character boundary. The thread
+// lives in support/ladder_heartbeat.hpp. The callbacks only store that state
+// and the thread prints it, so a callback never waits for the output.
+//
 // The record also names the type of the selected polynomial modulo 2. Before
 // the measured run, a second Pipeline with the same Config selects the
 // polynomial again, because run() keeps the one it selects, and the root that
@@ -55,6 +68,7 @@
 // a pair.
 
 #include "support/ladder_diagnostics.hpp"
+#include "support/ladder_heartbeat.hpp"
 #include "support/scoped_environment_stderr.hpp"
 #include "support/test_check.hpp"
 
@@ -71,6 +85,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <exception>
 #include <iomanip>
@@ -236,6 +251,12 @@ public:
     [[nodiscard]] double wall_total_seconds() const {
         const std::lock_guard<std::mutex> lock(mutex_);
         return wall_total_seconds_;
+    }
+
+    // The stage that the latest progress event announced.
+    [[nodiscard]] Stage current_stage() const {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        return current_;
     }
 
     [[nodiscard]] std::array<StageTiming, kStageCount> stages() const {
@@ -818,25 +839,40 @@ FactorResult run_ladder(const CliOptions& options, LadderRecord& record) {
     // GNFS_FORCE_COUVEIGNES as the run sees it.
     StageRecorder recorder;
     RouteEvidence evidence{environment_flag_set("GNFS_FORCE_COUVEIGNES")};
+    diag::LadderHeartbeat heartbeat(diag::kLadderHeartbeatInterval);
     Pipeline pipeline(n, config);
-    pipeline.set_progress_callback([&recorder, &evidence](const ProgressInfo& info) {
+    pipeline.set_progress_callback([&recorder, &evidence, &heartbeat](const ProgressInfo& info) {
         recorder.observe(info);
         evidence.observe(info);
+        heartbeat.observe_progress(stage_name(recorder.current_stage()), info.phase_progress);
     });
-    pipeline.set_log_callback([&evidence](const LogEntry& entry) { evidence.observe(entry); });
+    pipeline.set_log_callback([&evidence, &heartbeat](const LogEntry& entry) {
+        evidence.observe(entry);
+        heartbeat.observe_log(entry.message);
+    });
 
     FactorResult result;
     recorder.start();
+    try {
+        heartbeat.start();
+    } catch (const std::exception& error) {
+        // A thread that cannot start leaves the rung without a heartbeat
+        // instead of failing it.
+        std::fprintf(stderr, "test_gnfs_e2e_ladder: heartbeat thread unavailable: %s\n",
+                     error.what());
+    }
     try {
         result = pipeline.run();
     } catch (...) {
         // Keep the timing evidence of the failed run in its record before the
         // exception leaves.
+        heartbeat.stop();
         recorder.finish();
         record.polynomial_mod2 = confirm_polynomial_mod2(probe, evidence, std::nullopt);
         capture_measurements(record, recorder, evidence);
         throw;
     }
+    heartbeat.stop();
     recorder.finish();
     evidence.finish(result.success);
     const std::optional<size_t> run_degree = static_cast<size_t>(result.stats.degree);
