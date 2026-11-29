@@ -2205,6 +2205,22 @@ capture_namespace_tree_while_lock_held(const std::filesystem::path& root,
 #endif
 }
 
+/// Snapshot of a tree that holds the persistent lock file of `paths`, for
+/// code that runs while that lock is held and for the snapshots it is
+/// compared with. Unlike capture_namespace_tree_while_lock_held, the lock
+/// file may sit anywhere below `root`. Windows cannot open it while BaseLock
+/// holds it without sharing, so the leaf is left out there; POSIX keeps it.
+[[nodiscard]] NamespaceTreeSnapshot
+capture_namespace_tree_with_private_lease_lock(const std::filesystem::path& root,
+                                               const OOCCleanupPaths& paths) {
+#ifdef _WIN32
+    return capture_namespace_tree(root, paths.lock_path.lexically_relative(root));
+#else
+    static_cast<void>(paths);
+    return capture_namespace_tree(root);
+#endif
+}
+
 [[maybe_unused]] void write_test_bytes(const std::filesystem::path& path,
                                        std::span<const std::byte> bytes) {
     std::ofstream output(path, std::ios::binary | std::ios::trunc);
@@ -5401,7 +5417,8 @@ struct DeferredPublicationPermitHookContext final {
         } catch (const std::logic_error&) {
             context.reentrant_publication_rejected = true;
         }
-        context.before_action = capture_namespace_tree(context.snapshot_root);
+        context.before_action =
+            capture_namespace_tree_with_private_lease_lock(context.snapshot_root, context.paths);
         switch (context.action) {
         case DeferredPublicationPermitHookAction::Interrupt:
             break;
@@ -5418,7 +5435,8 @@ struct DeferredPublicationPermitHookContext final {
                 replace_private_control_leaf_same_bytes(context.paths.lease_owned_path);
             break;
         }
-        context.after_action = capture_namespace_tree(context.snapshot_root);
+        context.after_action =
+            capture_namespace_tree_with_private_lease_lock(context.snapshot_root, context.paths);
     } catch (...) {
         context.hook_failed = true;
     }
@@ -5679,7 +5697,8 @@ void test_deferred_publication_permit_interrupt_and_retry() {
     CHECK(context.reentrant_publication_rejected);
     CHECK(context.after_action.has_value());
     if (context.after_action) {
-        CHECK(capture_namespace_tree(temp.path()) == *context.after_action);
+        CHECK(capture_namespace_tree_with_private_lease_lock(temp.path(), paths) ==
+              *context.after_action);
     }
     CHECK(writer.has_cleanup_ownership_receipt());
     CHECK(reservation.ownership->spent());
@@ -5736,7 +5755,8 @@ void test_deferred_publication_permit_revalidates_handoff_insertion() {
     CHECK(context.reentrant_publication_rejected);
     CHECK(context.after_action.has_value());
     if (context.after_action) {
-        CHECK(capture_namespace_tree(temp.path()) == *context.after_action);
+        CHECK(capture_namespace_tree_with_private_lease_lock(temp.path(), paths) ==
+              *context.after_action);
     }
     CHECK(writer.has_cleanup_ownership_receipt());
     CHECK(reservation.ownership->spent());
