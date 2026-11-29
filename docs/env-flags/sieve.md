@@ -239,9 +239,22 @@ RSS 采样策略为 `first_max_candidates`。Pipeline 只在当前批次候选�
   - `collect_ms`：`collect_candidates()`。
   - `retries`：adaptive retry 重筛区域的次数。retry 的五段计入上面的计数器，所以一个
     special-q 的计数器是首轮与全部 retry 之和。
+  - `bucket_phase0_ms`、`bucket_scatter_ms`、`bucket_apply_ms`：`sieve_bucket_region()`
+    内部的三段，即 Phase 0 全局命中、Phase 1 单趟 scatter、Phase 2 应用桶加小素数步进。
+  - `row_phase0_ms`、`row_prefill_ms`、`row_apply_ms`：`sieve_row_major()` 内部的三段，即
+    Phase 0 全局命中、Phase 1 预填充桶、Phase 2 行处理（从素数预分离算起）。
+  - `bucket_entries`：Phase 1 写入的桶条目总数，桶筛的 scatter 与逐行筛的预填充都计入，
+    一条对应一个素数在一行的一次命中。
+  - 六个 `*_ms` 与上面五段同一口径，也随 retry 累加。每一段各自截断到整毫秒，亚毫秒的段
+    记 0，所以桶筛三段之和不超过 `large_primes_ms`，逐行筛三段之和不超过
+    `small_primes_ms` 与 `large_primes_ms` 的和。
 - **不在计时内的部分**：小素数与大素数的拆分，连同 `flags==2` 的全局命中。宽度超过
   32768 的 region 把全部素数送进 bucket 路径，整段计入 `large_primes_ms`，
-  `small_primes_ms` 保持 0。
+  `small_primes_ms` 保持 0。筛区几何同样只是记录，不进入任何筛法判断：
+  `SieveResult::geometry`（`sieve::SieveGeometry`）存筛区的行列数 `region_i`、`region_j`
+  与面积 `region_area`，这次筛过的素数中小于 region 宽度的个数 `small_primes` 与不小于
+  宽度的个数 `large_primes`（只按大小数，`u=0` 的大素数两级筛时走逐行筛，这里仍算大
+  素数），以及因子基两侧的素数个数 `rational_primes` 与 `algebraic_primes`。
 - **各工作线程墙钟之和**：计时只放在调用这些步骤的那一层。`sieve_row_major()` 与
   `sieve_bucket_region()` 内部会再起 worker 线程，那一段的时间是调用线程等到这些线程
   结束的墙钟。Pipeline 的每个批处理 worker 各有一个 `LatticeSieve`，
@@ -252,18 +265,25 @@ RSS 采样策略为 `first_max_candidates`。Pipeline 只在当前批次候选�
 
   ```text
   Sieve timings for <sq_count> special-q: generation=<s>s cofactor=<s>s
-  Sieve thread-time: basis=<ms>ms lattice_params=<ms>ms init=<ms>ms small_primes=<ms>ms large_primes=<ms>ms collect=<ms>ms retries=<n>
+  Sieve thread-time: basis=<ms>ms lattice_params=<ms>ms init=<ms>ms small_primes=<ms>ms large_primes=<ms>ms collect=<ms>ms retries=<n> bucket_phase0=<ms>ms bucket_scatter=<ms>ms bucket_apply=<ms>ms row_phase0=<ms>ms row_prefill=<ms>ms row_apply=<ms>ms region_i=<n> region_j=<n> small_primes=<n> large_primes=<n> bucket_entries=<n>
   ```
 
   第一行的两个数是 `timings.candidate_generation_s` 与 `timings.candidate_cofactor_s`，
   即候选生成与余因子分解两个半程的累计墙钟，单位秒，三位小数，用 classic locale 输出，
-  小数点不受进程 locale 影响。第二行是上面六个 `*_ms` 与 `retries` 在全部批次上的和。
+  小数点不受进程 locale 影响。第二行先是最初六个 `*_ms` 与 `retries` 在全部批次上的和，
+  接着是桶筛与逐行筛各三段的和，最后五个键是筛区几何：`region_i`、`region_j` 是筛区的
+  宽与高，`small_primes`、`large_primes` 是 `SieveGeometry` 里的两个素数个数，
+  `bucket_entries` 是这组 special-q 的桶条目总数。几何相同的 special-q 只打一组，几何不同
+  的各组按首次出现的顺序各打一组；阶段没有筛任何 special-q 时不打这五个键。
   `GNFS_DISTRIBUTED_SIEVE_WORKERS` 启用时不走本地 route，这两行不出现；从 checkpoint
   恢复已有语料而不再筛时，两行里的时间都是 0。
 - **测试**：`tests/test_adaptive_lattice.cpp` 的 `test_lattice_sieve_integration` 核对
-  `retries` 与 manager 的 telemetry 一致，manager 关闭时为 0；`tests/test_api.cpp` 的
-  `test_pipeline_step_by_step` 核对两行日志各出现一次；`tests/test_ladder_diagnostics.cpp`
-  解析这两行。阶梯记录把它们写进 `sieve_timings`，字段见
+  `retries` 与 manager 的 telemetry 一致，manager 关闭时为 0；`tests/test_lattice_sieve.cpp`
+  的 `test_sieve_step_timings_and_geometry` 核对桶筛 scatter 与逐行筛预填充数出同一批桶
+  条目、三段之和不越过所在筛的墙钟、几何与因子基一致；`tests/test_api.cpp` 的
+  `test_pipeline_step_by_step` 核对两行日志各出现一次，且几何等于配置的筛区；
+  `tests/test_ladder_diagnostics.cpp` 解析这两行，含新增的键与只到 `retries` 的旧格式行。
+  阶梯记录把它们写进 `sieve_timings`，字段见
   [testing-ci-policy.md](../testing-ci-policy.md)。
 
 ## Distributed Sieve Route (`GNFS_DISTRIBUTED_SIEVE_WORKERS`)
