@@ -582,9 +582,10 @@ JSON object fails the step or counts as a failed rung. The object carries:
   rejected each failed dependency, where each attempt spent its time, or that
   the pipeline logged no failure for it, how the polynomial factors modulo 2,
   and whether one dependency or an XOR pair produced the factors;
-- `sieve_timings` and `linalg_timings` (the step timings of the sieve stage
-  and of the linear algebra phase). They exist to show which step of each
-  stage takes the time.
+- `sieve_timings` and `linalg_timings` (the step timings of the sieve stage,
+  with the geometry of its sieve region, and the step timings of the linear
+  algebra phase). They exist to show which step of each stage takes the time
+  and how large the sieve sieved.
 `test_ladder_diagnostics` checks the helpers behind them on every pull
 request; the ladder itself asserts nothing about them.
 
@@ -632,7 +633,7 @@ reports zero, and an attempt that throws leaves no entry.
 
 ```text
 Sieve timings for <sq_count> special-q: generation=<s>s cofactor=<s>s
-Sieve thread-time: basis=<ms>ms lattice_params=<ms>ms init=<ms>ms small_primes=<ms>ms large_primes=<ms>ms collect=<ms>ms retries=<n>
+Sieve thread-time: basis=<ms>ms lattice_params=<ms>ms init=<ms>ms small_primes=<ms>ms large_primes=<ms>ms collect=<ms>ms retries=<n> bucket_phase0=<ms>ms bucket_scatter=<ms>ms bucket_apply=<ms>ms row_phase0=<ms>ms row_prefill=<ms>ms row_apply=<ms>ms region_i=<n> region_j=<n> small_primes=<n> large_primes=<n> bucket_entries=<n>
 ```
 
 The object holds `special_q` (the number of special-q that the stage processed)
@@ -651,6 +652,24 @@ the six `thread_*` sums are wall-clock times per worker added together, and
 they can exceed the `wall_seconds` of `sieve_collect`. A stage that sieved
 nothing reports zeros. The field is `null` when the run logged only one of
 the two lines or none.
+
+The same object splits the row sieve and the bucket sieve into three steps
+each, added over the batch workers in the same way:
+`thread_bucket_phase0_ms`, `thread_bucket_scatter_ms`, and
+`thread_bucket_apply_ms` for the global hits, the scatter, and the apply of
+the bucket sieve, and `thread_row_phase0_ms`, `thread_row_prefill_ms`, and
+`thread_row_apply_ms` for the global hits, the bucket prefill, and the row
+processing of the row sieve. Every step truncates to whole milliseconds on
+its own, so the three steps of a sieve never add up to more than the time of
+that sieve, and a step shorter than a millisecond reports zero. The object
+ends with the geometry of the sieve region: `region_i` and `region_j` for its
+width and height, `small_primes` and `large_primes` for the primes that the
+special-q sieved below the region width and at or above it, and
+`bucket_entries` for the entries that the sieve wrote into its buckets over
+every special-q. The four geometry keys hold the one geometry of the stage
+and are `null` when the log named none or more than one; `bucket_entries` is
+`null` when the log named none. A log of the earlier shape, which ends at
+`retries`, leaves the six step sums `null`.
 
 `linalg_timings` summarizes the latest solve of the linear algebra phase from
 the `Info` log that `Pipeline::matrix_phase` emits before it returns the
