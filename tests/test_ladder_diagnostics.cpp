@@ -38,6 +38,7 @@ namespace diag = gnfs::tests::support;
 namespace {
 
 using F2Polynomial = diag::F2Polynomial;
+using diag::F2Division;
 
 constexpr int kMaxDegree = 8;
 
@@ -380,10 +381,10 @@ void test_sqrt_failure_log_classification() {
     const auto late = diag::classify_sqrt_failure_log(late_entry, false);
     expect_match(late, {Cat::AlgebraicSqrtFailed, Cat::CouveignesFailed, Cat::HenselRelated});
 
-    // Other levels, other phases, and other texts of the square root stage
-    // are not failures.
+    // An Info entry and a Warn from another phase are not failures. A Warn of
+    // the square root stage that names no failure lands in the other bucket.
     const auto started = classify_warn("Starting factor extraction");
-    TEST_ASSERT(!started.any());
+    expect_match(started, {Cat::OtherSquareRoot});
     const LogEntry info_entry = make_log(LogLevel::Info, Phase::SquareRoot, negative_text);
     const auto info_level = diag::classify_sqrt_failure_log(info_entry, false);
     TEST_ASSERT(!info_level.any());
