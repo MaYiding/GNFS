@@ -6,8 +6,9 @@ whenToUse: When a wave of mutually independent directions is ready to build.
   Give the directions in a JSON file (tasksFile) or inline as JSON (tasks), plus
   a wave label. Each direction gets a worktree under .worktrees/ and flows
   through implementation, review, static self-checks and its pull request on its
-  own; a slow direction never delays the others. Remove each worktree once its
-  pull request closes.
+  own; a slow direction never delays the others. Passing the wave and slug of an
+  existing branch continues in that worktree. Remove each worktree once its pull
+  request closes.
 args:
   tasks:
     type: json
@@ -167,7 +168,7 @@ const STATIC =
   "step 'markdown links'                    python3 scripts/ci/check_markdown_links.py\n" +
   "[ -f scripts/ci/check_markdown_links.py ] && step 'link checker self-test' python3 scripts/ci/check_markdown_links.py --self-test\n" +
   "[ -f scripts/ci/check_env_flag_docs.py ] && step 'env flag docs' python3 scripts/ci/check_env_flag_docs.py\n" +
-  "[ -f scripts/ci/format_changed.sh ] && [ -x /tmp/gnfs-ops/cf18/bin/clang-format ] && "
+  "[ -f scripts/ci/format_changed.sh ] && [ -x /tmp/gnfs-ops/cf18/bin/clang-format ] && " +
     "step 'clang-format 18 (changed files)' sh scripts/ci/format_changed.sh origin/main /tmp/gnfs-ops/cf18/bin/clang-format\n" +
   "[ -f scripts/ci/check_test_asserts.py ] && step 'test asserts' python3 scripts/ci/check_test_asserts.py\n" +
   "step 'test catalog'                      zsh ./scripts/test.sh list\n" +
@@ -336,9 +337,14 @@ for (const task of tasks as Task[]) {
   usedSlugs.push(slug);
   const item: Item = { task, slug, branch: `codex/${slug}-${wave}`, wt: `${root}/.worktrees/${slug}` };
   // A rerun after an interruption finds the worktree already on the branch and reuses it.
-  const exists = listing.stdout.split("\n\n").some(
-    (block) => block.includes(`worktree ${item.wt}\n`) && block.includes(`branch refs/heads/${item.branch}\n`),
-  );
+  // Compare whole lines: the last block of the listing has no trailing newline.
+  const exists = listing.stdout
+    .split("\n\n")
+    .some(
+      (block) =>
+        block.split("\n").includes(`worktree ${item.wt}`) &&
+        block.split("\n").includes(`branch refs/heads/${item.branch}`),
+    );
   if (!exists) {
     const add = await world.run("git", ["worktree", "add", "-b", item.branch, item.wt, "origin/main"]);
     if (add.exitCode !== 0) {
