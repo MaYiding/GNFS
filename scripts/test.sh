@@ -384,6 +384,7 @@ ALL_TEST_BINARIES=(
     test_matrix_view_concept
     test_save_sparse_as_mmap
     test_linalg_mmap_policy
+    test_linalg_solver_choice
     test_metal_spmv
     test_spmv_simd
     test_linalg_launch_failure
@@ -766,6 +767,7 @@ TEST_TIMEOUT=(
     test_matrix_view_concept 10
     test_save_sparse_as_mmap 10
     test_linalg_mmap_policy  10
+    test_linalg_solver_choice 60
     test_metal_spmv          30
     test_spmv_simd           10
     test_linalg_launch_failure 60
@@ -1073,6 +1075,7 @@ TEST_TIER=(
     test_matrix_view_concept "instant"
     test_save_sparse_as_mmap "instant"
     test_linalg_mmap_policy  "instant"
+    test_linalg_solver_choice "instant"
     test_metal_spmv          "instant"
     test_spmv_simd           "instant"
     test_linalg_launch_failure "instant"

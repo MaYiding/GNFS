@@ -15,6 +15,7 @@
 #include <gnfs/linalg/relation_source.hpp>
 #include <gnfs/linalg/sge.hpp>
 #include <gnfs/linalg/sge_streaming.hpp>
+#include <gnfs/linalg/solver_choice.hpp>
 #include <gnfs/polynomial/poly_checkpoint.hpp>
 #include <gnfs/polynomial/selector_dispatch.hpp>
 #include <gnfs/relation/collector.hpp>
@@ -3921,17 +3922,28 @@ Pipeline::MatrixResult Pipeline::matrix_phase(relation::RelationReductionResult&
     }
     step_timings.sge_ms += elapsed_milliseconds(sge_started);
 
-    const bool sge_thin = sge_red.num_rows() <= sge_red.num_cols();
     std::vector<std::vector<bool>> dependencies;
 
+    // GNFS_LINALG_SOLVER decides which solver goes first; the other one still
+    // runs when the first returns no dependency. `auto` and `gauss` keep the
+    // dispatch the phase had before the variable existed: dense elimination
+    // for a matrix with more rows than columns, Block Wiedemann for a thin
+    // one (rows <= cols).
+    const linalg::LinalgSolver solver_choice = linalg::parse_linalg_solver_env();
+    const linalg::LinalgSolver leading_solver =
+        linalg::first_solver(solver_choice, sge_red.num_rows(), sge_red.num_cols());
+    const bool gaussian_first = leading_solver == linalg::LinalgSolver::Gaussian;
+    emit_log(LogLevel::Info, Phase::LinearAlgebra,
+             linalg::solver_choice_message(solver_choice, leading_solver));
+
     const auto block_lanczos_started = std::chrono::steady_clock::now();
-    if (!sge_thin) {
+    if (gaussian_first) {
         // Dense elimination on the packed augmented matrix. BlockLanczos keeps
         // its historical name; the Block Lanczos algorithm is no longer in it.
         emit_progress(Phase::LinearAlgebra, "Gaussian elimination");
         linalg::BlockLanczos bl_solver;
         dependencies = bl_solver.find_dependencies(sge_red);
-    } else {
+    } else if (solver_choice != linalg::LinalgSolver::Wiedemann) {
         emit_log(LogLevel::Warn, Phase::LinearAlgebra,
                  "SGE-reduced matrix is thin (" + std::to_string(sge_red.num_rows()) +
                      "<=" + std::to_string(sge_red.num_cols()) +
@@ -3939,11 +3951,12 @@ Pipeline::MatrixResult Pipeline::matrix_phase(relation::RelationReductionResult&
     }
     step_timings.block_lanczos_ms += elapsed_milliseconds(block_lanczos_started);
 
-    // If the dense elimination found no deps, or the matrix is thin, use
-    // streaming Block Wiedemann. BW works for any matrix size with O(m) memory.
+    // If the dense elimination found no deps, or Block Wiedemann goes first
+    // (GNFS_LINALG_SOLVER=wiedemann, or a thin matrix), run Block Wiedemann.
+    // BW works for any matrix size with O(m) memory.
     const auto block_wiedemann_started = std::chrono::steady_clock::now();
     if (dependencies.empty()) {
-        if (!sge_thin) {
+        if (gaussian_first) {
             emit_log(LogLevel::Warn, Phase::LinearAlgebra,
                      "Gaussian elimination returned 0 deps, trying Block Wiedemann");
         }

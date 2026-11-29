@@ -2940,6 +2940,15 @@ if(GNFS_BUILD_TESTS)
     add_test(NAME LinalgMmapPolicy COMMAND test_linalg_mmap_policy)
     set_tests_properties(LinalgMmapPolicy PROPERTIES LABELS "instant" TIMEOUT 10)
 
+    # GNFS_LINALG_SOLVER parser and dispatch, and both dependency solvers on
+    # one small matrix with v^T * M = 0 checked for every returned vector.
+    add_executable(test_linalg_solver_choice
+        tests/test_linalg_solver_choice.cpp
+    )
+    target_link_libraries(test_linalg_solver_choice PRIVATE gnfs_core Threads::Threads)
+    add_test(NAME LinalgSolverChoice COMMAND test_linalg_solver_choice)
+    set_tests_properties(LinalgSolverChoice PROPERTIES LABELS "instant" TIMEOUT 60)
+
     # Metal SpMV (correctness) — runs on every platform. The test itself
     # short-circuits the "Metal unavailable" path on non-Apple/Linux CI,
     # so the binary stays green either way. Tagged "instant" so it joins

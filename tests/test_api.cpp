@@ -4774,6 +4774,145 @@ bool test_mmap_solve_preserves_existing_scratch_entries() {
            std::distance(fs::directory_iterator(root), fs::directory_iterator{}) == 4;
 }
 
+// What one solve of Pipeline::matrix_phase announces about its solver
+// dispatch. GNFS_LINALG_SOLVER decides which solver runs first. The dense
+// elimination announces itself with the progress label "Gaussian elimination"
+// and Block Wiedemann with "Block Wiedemann".
+struct SolverDispatchObservation final {
+    std::vector<std::string> solver_logs;
+    std::vector<std::string> solver_warnings;
+    size_t gaussian_progress = 0;
+    size_t wiedemann_progress = 0;
+    size_t mmap_route_logs = 0;
+    bool mmap_fallback = false;
+};
+
+void observe_solver_dispatch(Pipeline& pipeline, SolverDispatchObservation& observation) {
+    pipeline.set_log_callback([&](const LogEntry& entry) {
+        if (entry.message.starts_with("Linear algebra solver: ")) {
+            observation.solver_logs.push_back(entry.message);
+        } else if (entry.message.starts_with("[linalg-mmap] fallback")) {
+            observation.mmap_fallback = true;
+        } else if (entry.message.starts_with("[linalg-mmap] policy=")) {
+            ++observation.mmap_route_logs;
+        }
+        // The two warnings that say the dense elimination gave way: it
+        // returned nothing, or a thin matrix made the phase skip it.
+        if (entry.level == LogLevel::Warn &&
+            (entry.message.find("returned 0 deps") != std::string::npos ||
+             entry.message.find("skip Gaussian elimination") != std::string::npos)) {
+            observation.solver_warnings.push_back(entry.message);
+        }
+    });
+    pipeline.set_progress_callback([&](const ProgressInfo& info) {
+        if (info.phase != Phase::LinearAlgebra) {
+            return;
+        }
+        if (info.message == "Gaussian elimination") {
+            ++observation.gaussian_progress;
+        } else if (info.message == "Block Wiedemann") {
+            ++observation.wiedemann_progress;
+        }
+    });
+}
+
+// The 143 solve of test_pipeline_step_by_step, on the in-memory route, under
+// one value of GNFS_LINALG_SOLVER. Returns false when no dependency was found.
+bool solve_143_under_solver(const char* solver_value, SolverDispatchObservation& observation) {
+    ScopedEnvironmentVariable streaming("GNFS_SGE_STREAMING", "off");
+    ScopedEnvironmentVariable mmap("GNFS_LINALG_MMAP", "off");
+    ScopedEnvironmentVariable solver("GNFS_LINALG_SOLVER", solver_value);
+    ScopedEnvironmentVariable thin_abort("GNFS_NO_THIN_SOLVE", std::nullopt);
+
+    Config cfg;
+    cfg.verbose = false;
+    cfg.set_max_local_sieve_threads(1);
+    Pipeline pipeline(Integer(143), cfg);
+    observe_solver_dispatch(pipeline, observation);
+    auto ctx = pipeline.select_polynomial();
+    auto fb = pipeline.build_factor_base(ctx);
+    auto reduction = pipeline.sieve_and_collect(ctx, fb);
+    reduction.stats.strategy = gnfs::relation::ReductionStrategy::Structured;
+    auto matrix_result = pipeline.solve_matrix(std::move(reduction), fb, ctx);
+    return !matrix_result.dependencies.empty();
+}
+
+bool test_matrix_phase_honors_solver_choice() {
+    const std::string wiedemann_by_request =
+        "Linear algebra solver: wiedemann (GNFS_LINALG_SOLVER=wiedemann)";
+    const std::string gaussian_by_request =
+        "Linear algebra solver: gaussian (GNFS_LINALG_SOLVER=gauss)";
+    const std::string wiedemann_under_gauss =
+        "Linear algebra solver: wiedemann (GNFS_LINALG_SOLVER=gauss)";
+
+    // wiedemann: the phase does not run the dense elimination, announces Block
+    // Wiedemann once, warns nothing about a fallback, and still finds the
+    // dependencies of the same matrix.
+    SolverDispatchObservation forced;
+    const bool forced_dependencies = solve_143_under_solver("wiedemann", forced);
+    if (!forced_dependencies || forced.solver_logs.size() != 1 ||
+        forced.solver_logs.front() != wiedemann_by_request || forced.gaussian_progress != 0 ||
+        forced.wiedemann_progress != 1 || !forced.solver_warnings.empty()) {
+        std::cout << "(GNFS_LINALG_SOLVER=wiedemann did not skip the dense elimination) ";
+        return false;
+    }
+
+    // gauss: the dispatch of auto, and the log echoes the value that was set.
+    // The shape of the 143 matrix decides which solver that is.
+    SolverDispatchObservation pinned;
+    const bool pinned_dependencies = solve_143_under_solver("gauss", pinned);
+    const bool pinned_dispatch_matches_log =
+        pinned.solver_logs.size() == 1 &&
+        ((pinned.solver_logs.front() == gaussian_by_request && pinned.gaussian_progress == 1) ||
+         (pinned.solver_logs.front() == wiedemann_under_gauss && pinned.gaussian_progress == 0 &&
+          pinned.wiedemann_progress == 1));
+    if (!pinned_dependencies || !pinned_dispatch_matches_log) {
+        std::cout << "(GNFS_LINALG_SOLVER=gauss changed the dispatch or misreported it) ";
+        return false;
+    }
+
+    // wiedemann on the mmap route of GNFS_LINALG_MMAP: the single-relation
+    // matrix of test_mmap_solve_preserves_existing_scratch_entries reaches the
+    // disk-resident Block Wiedemann without the dense elimination.
+    SolverDispatchObservation mapped;
+    {
+        ScopedEnvironmentVariable streaming("GNFS_SGE_STREAMING", "off");
+        ScopedEnvironmentVariable mmap("GNFS_LINALG_MMAP", "on");
+        ScopedEnvironmentVariable solver("GNFS_LINALG_SOLVER", "wiedemann");
+        ScopedEnvironmentVariable thin_abort("GNFS_NO_THIN_SOLVE", std::nullopt);
+
+        Config cfg;
+        cfg.rational_bound = 5;
+        cfg.algebraic_bound = 5;
+        cfg.large_prime_bound = 101;
+        cfg.verbose = false;
+        Pipeline pipeline(Integer(143), cfg);
+        observe_solver_dispatch(pipeline, mapped);
+        auto ctx = pipeline.select_polynomial();
+        auto fb = pipeline.build_factor_base(ctx);
+
+        std::vector<gnfs::core::Relation> relations;
+        relations.emplace_back(1'000, 1);
+        gnfs::relation::RelationReductionStats reduction_stats;
+        reduction_stats.strategy = gnfs::relation::ReductionStrategy::StandardV0;
+        reduction_stats.output_relations = relations.size();
+        RelationReductionResult reduction(783, std::move(relations), std::move(reduction_stats));
+        const auto matrix_result = pipeline.solve_matrix(std::move(reduction), fb, ctx);
+        if (matrix_result.matrix.num_rows() != 1) {
+            std::cout << "(single-relation matrix changed shape under the mmap route) ";
+            return false;
+        }
+    }
+    if (mapped.solver_logs.size() != 1 || mapped.solver_logs.front() != wiedemann_by_request ||
+        mapped.mmap_route_logs != 1 || mapped.mmap_fallback || mapped.gaussian_progress != 0 ||
+        mapped.wiedemann_progress != 1 || !mapped.solver_warnings.empty()) {
+        std::cout << "(GNFS_LINALG_SOLVER=wiedemann did not reach the mmap route of Block "
+                     "Wiedemann) ";
+        return false;
+    }
+    return true;
+}
+
 bool test_legacy_matrix_result_retains_vector() {
     ScopedEnvironmentVariable streaming("GNFS_SGE_STREAMING", "off");
     ScopedEnvironmentVariable mmap("GNFS_LINALG_MMAP", "off");
@@ -6162,6 +6301,7 @@ int main() {
 
     // Exercise the first scratch allocation after PID reuse.
     TEST(mmap_solve_preserves_existing_scratch_entries);
+    TEST(matrix_phase_honors_solver_choice);
 
     std::cout << "Config tests:\n";
     TEST(config_auto_detect);

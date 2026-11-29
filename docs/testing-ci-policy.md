@@ -689,7 +689,11 @@ the validation of the dependencies and their expansion to the rows of the
 built matrix. A step that the phase skipped reports zero: a matrix with
 little excess skips the trim, a thin SGE-reduced matrix skips the dense
 elimination, and dense elimination that finds dependencies skips Block
-Wiedemann. `sge_rows` and `sge_cols` are the dimensions of the
+Wiedemann. `GNFS_LINALG_SOLVER=wiedemann` puts Block Wiedemann first for every
+shape, so `block_lanczos_ms` is zero; a matrix with fewer than 5000 rows and
+fewer than 5000 columns then goes from the in-memory Block Wiedemann entry
+point back to the dense elimination, and that time lands in
+`block_wiedemann_ms`. `sge_rows` and `sge_cols` are the dimensions of the
 SGE-reduced matrix, while `matrix_rows` and `matrix_cols` are those of the
 matrix before SGE. The field is `null` when no solve logged the line.
 

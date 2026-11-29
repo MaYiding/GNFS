@@ -9,7 +9,7 @@
 | 模块 | 开关数 | 文档 | 主题 |
 |------|-------:|------|------|
 | relation | 14 | [relation.md](relation.md) | structured filter、filter merge (V0/V3)、OOC、LP key dedup、radix sort、3LP 接受 |
-| linalg | 23 | [linalg.md](linalg.md) | BW Krylov、SpMV/GF(2) SIMD、SGE、转置、进度遥测、算法选择与矩阵落盘 |
+| linalg | 24 | [linalg.md](linalg.md) | BW Krylov、SpMV/GF(2) SIMD、SGE、转置、进度遥测、算法与求解器选择、矩阵落盘 |
 | cofactor | 15 | [cofactor.md](cofactor.md) | batch trial、ECM stage 并行/cache、survival predictor、Brent rho、Brent-Suyama 扩展 |
 | polynomial | 13 | [polynomial.md](polynomial.md) | Karatsuba / NTT / HGCD / squaring / mod-p SIMD、选择器开关与 alpha 缓存 |
 | sieve | 21 | [sieve.md](sieve.md) | checkpoint、cache tile、prefetch、raw target multiplier、distributed route/watchdog、lattice SIMD、E-core QoS、格基约化 |
@@ -68,7 +68,7 @@ W7–W15 期间落地的一组 opt-in 并行 dispatcher,共享同一 ENV-gate + 
 
 下表是 2026-11-27 清点代码后补进模块页的开关：此前在 `include`、`src`、`apps` 的字符串
 字面量里能找到它们，本目录却没有任何记载。解析方式、默认值、对结果的影响、接入点与
-测试见链接指向的小节。
+测试见链接指向的小节。之后新增的开关也记在这张表里。
 
 `scripts/ci/check_env_flag_docs.py` 在 Script Checks 里守着这份台账：代码里新出现的
 `GNFS_*` 名字必须出现在本目录下，否则检查失败。确实不是运行时开关的名字写在该脚本的
@@ -97,6 +97,7 @@ W7–W15 期间落地的一组 opt-in 并行 dispatcher,共享同一 ENV-gate + 
 | `GNFS_LATTICE_SKEW` | 关闭 | skewness 不为 1 时把 LLL 升级为 SkewLLL | [sieve.md](sieve.md#skew-aware-lattice-reduction-gnfs_lattice_skew) |
 | `GNFS_LINALG_MMAP` | `off` | Block Wiedemann 的矩阵落盘：`on` 强制，`auto` 按大小；落盘后 `GNFS_BW_ALGORITHM` 失效 | [linalg.md](linalg.md#linear-algebra-matrix-mmap-policy-gnfs_linalg_mmap) |
 | `GNFS_LINALG_MMAP_THRESHOLD_BYTES` | `2147483648` | `auto` 模式的落盘阈值，单位字节 | [linalg.md](linalg.md#gnfs_linalg_mmap_threshold_bytes) |
+| `GNFS_LINALG_SOLVER` | `auto` | 线代阶段先调用哪个求解器：`gauss` 稠密消元，`wiedemann` 区块 Wiedemann；内存路线上小于 5000 × 5000 的矩阵仍由稠密消元求解 | [linalg.md](linalg.md#linear-algebra-solver-selection-gnfs_linalg_solver) |
 | `GNFS_METAL_SPMV` | 关闭 | macOS 上 Block Wiedemann 的 SpMV 优先用 Metal GPU | [linalg.md](linalg.md#metal-spmv-opt-in-gnfs_metal_spmv) |
 | `GNFS_NO_LINEAR_SHORTCUT` | 未设置 | 关闭首一一次多项式的 alpha 短路，用于基准对比 | [polynomial.md](polynomial.md#linear-polynomial-alpha-shortcut-gnfs_no_linear_shortcut) |
 | `GNFS_POLY_BAI_BRENT` | 关闭 | 次数不低于 5 时优先尝试非首一的 Bai-Brent 选择器 | [polynomial.md](polynomial.md#non-monic-bai-brent-selection-gnfs_poly_bai_brent) |
@@ -107,4 +108,4 @@ W7–W15 期间落地的一组 opt-in 并行 dispatcher,共享同一 ENV-gate + 
 
 ## 新增开关
 
-新增 `GNFS_*` 开关 / helper 时,**详细设计写到本目录对应模块文件**,并同步上方「模块导航」表中该模块的开关数（新模块加一行）。完整规范见 [AGENTS.md → Documentation Placement](../../AGENTS.md#documentation-placement)。
+新增 `GNFS_*` 开关 / helper 时,**详细设计写到本目录对应模块文件**,并同步上方「模块导航」表中该模块的开关数（新模块加一行），再在「补充台账速查表」里加一行。完整规范见 [AGENTS.md → Documentation Placement](../../AGENTS.md#documentation-placement)。
