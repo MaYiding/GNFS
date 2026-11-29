@@ -851,7 +851,7 @@ void test_sieve_timings_log_parsing() {
     TEST_ASSERT(!parse_sieve_thread_time(thread, LogLevel::Error).has_value());
     TEST_ASSERT(!parse_sieve_thread_time(thread, LogLevel::Debug).has_value());
     TEST_ASSERT(!parse_sieve_thread_time(current_head + geometry, LogLevel::Warn).has_value());
-    TEST_ASSERT(!parse_sieve_timings(stage).has_value());
+    TEST_ASSERT(!parse_sieve_thread_time(stage).has_value());
     TEST_ASSERT(!parse_sieve_timings(thread).has_value());
     // The two summaries are Info entries, so they are no failure of the square
     // root stage, and each reads whatever the phase of the entry is.
