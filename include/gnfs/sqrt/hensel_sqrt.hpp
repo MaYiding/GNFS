@@ -484,8 +484,11 @@ private:
             final_mod *= temp_buf;
         }
 
+        // The product is a balanced tree; under verbose it reports its time and levels.
+        bool verbose = false;
+        HENSEL_VERBOSE(verbose = true);
         auto P_final =
-            compute_product_mod_parallel(ab_pairs, f_int, d, final_mod, false, max_threads);
+            compute_product_mod_parallel(ab_pairs, f_int, d, final_mod, verbose, max_threads);
 
         // Multiply P by f'(x)^2
         auto f_prime_int = compute_f_derivative_int(f_int, d);
@@ -1391,56 +1394,147 @@ private:
         return f;
     }
 
-    /// Compute ∏(a_i - b_i·x) mod (f, modulus) using Integer polynomial arithmetic
-    [[nodiscard]] static std::vector<Integer>
-    compute_product_mod(const std::vector<std::pair<int64_t, uint64_t>>& ab_pairs,
-                        const std::vector<Integer>& f, uint32_t d, const Integer& modulus) {
+    /// Statistics of one product tree, reported under verbose.
+    struct ProductTreeStats {
+        size_t levels = 0; // number of pairwise-multiplication levels
+        long long ms = 0;  // wall-clock time of the whole tree
+    };
 
-        // Pre-compute f_lead_inv once (avoid recomputing per-factor)
+    /// Compute ∏(a_i - b_i·x) mod (f, modulus) with a bottom-up balanced product tree
+    ///
+    /// Leaf i is the factor (a_i, -b_i) as a ring element of Z[x]/(f, modulus).
+    /// Each level multiplies adjacent nodes with poly_mul_mod, which reduces
+    /// modulo f and the modulus. Pair i reads nodes 2i and 2i+1 of the current
+    /// level and writes node i of a fresh level, so the workers of one level
+    /// never read what another worker writes. An odd node count carries the
+    /// last node up unchanged. The node count halves per level, and only the
+    /// consumed level and the level being built exist at the same time.
+    ///
+    /// For d > 1 the leaves are not reduced modulo the modulus. Their
+    /// coefficients stay small and signed, so the lower levels multiply small
+    /// numbers instead of full-size residues. The former per-factor
+    /// accumulation paid one full-size multiplication for every factor once
+    /// its accumulator was full-size.
+    ///
+    /// poly_mul_mod accepts any integer representative, so intermediate nodes
+    /// may carry signed coefficients. Canonicalizing the root returns the same
+    /// representative as the sequential accumulation of canonical factors,
+    /// because the ring is commutative and associative. This relies on
+    /// f_lead_inv being a true inverse, which holds since the lift primes do
+    /// not divide f[d].
+    ///
+    /// @param num_threads upper bound on the workers of one level; the
+    ///        independent pairwise products are spread over them
+    [[nodiscard]] static std::vector<Integer>
+    compute_product_mod_tree(const std::vector<std::pair<int64_t, uint64_t>>& ab_pairs,
+                             const std::vector<Integer>& f, uint32_t d, const Integer& modulus,
+                             size_t num_threads, ProductTreeStats* stats = nullptr) {
+        const auto t0 = std::chrono::steady_clock::now();
+        const size_t n = ab_pairs.size();
+
+        if (n == 0) {
+            std::vector<Integer> identity(d);
+            identity[0] = int64_t(1); // mpz_set_si direct
+            return identity;
+        }
+
+        // Pre-compute f_lead_inv once (shared by every node multiplication)
         auto fli = compute_f_lead_inv(f, d, modulus);
         Integer linear_constant;
         if (d == 1) {
+            // x = -f[0]/f[1], so a-b*x is a scalar in the quotient.
             linear_constant = f[0] * fli;
             linear_constant %= modulus;
         }
         Integer b_value;
 
-        // Start with 1 (other coeffs default to 0 via Integer ctor)
-        std::vector<Integer> product(d);
-        product[0] = int64_t(1); // mpz_set_si direct
-
-        // v22: factor 移到 loop 外, mpz_set 覆写 factor[0]/[1], factor[i>=2] 保持 0
-        std::vector<Integer> factor(d);
-
-        for (const auto& [a, b] : ab_pairs) {
-            // Factor = a - b·x
-            factor[0] = a; // mpz_set_si direct
+        // Leaf i = a_i - b_i·x with d coefficients.
+        std::vector<std::vector<Integer>> nodes(n);
+        for (size_t i = 0; i < n; ++i) {
+            const auto& [a, b] = ab_pairs[i];
+            std::vector<Integer>& leaf = nodes[i];
+            leaf.resize(d);
+            leaf[0] = a; // mpz_set_si direct
             if (d == 1) {
-                // x = -f[0]/f[1], so a-b*x is a scalar in the quotient.
                 b_value = b;
-                mpz_addmul(factor[0].get_mpz(), b_value.get_mpz(), linear_constant.get_mpz());
+                mpz_addmul(leaf[0].get_mpz(), b_value.get_mpz(), linear_constant.get_mpz());
+                leaf[0] %= modulus;
+                if (leaf[0].is_negative())
+                    leaf[0] += modulus;
+            } else {
+                // Keep the small signed coefficients; leaf[i] for i>=2 stays 0.
+                leaf[1] = b;
+                leaf[1].negate();
             }
-            factor[0] %= modulus;
-            if (factor[0].is_negative())
-                factor[0] += modulus;
-
-            if (d > 1) {
-                factor[1] = b;
-                factor[1].negate();
-                factor[1] %= modulus;
-                if (factor[1].is_negative())
-                    factor[1] += modulus;
-            }
-            // factor[i] for i>=2 是 0 (init), poly_mul_mod 不改 input, 后续 iter 仍 0.
-
-            product = poly_mul_mod(product, factor, f, d, modulus, fli);
         }
 
+        std::vector<std::vector<Integer>> current = std::move(nodes);
+        size_t levels = 0;
+        while (current.size() > 1) {
+            const size_t count = current.size();
+            const size_t pairs = count / 2;
+            const size_t carried = count % 2;
+            ++levels;
+
+            // Pair i reads slots 2i and 2i+1 of the current level and writes
+            // slot i of the next level. No worker reads what another worker
+            // writes. Overwriting in place would race: slot i is also an
+            // operand of pair i / 2.
+            std::vector<std::vector<Integer>> next(pairs + carried);
+            const auto multiply_pair = [&](size_t i) {
+                next[i] = poly_mul_mod(current[2 * i], current[2 * i + 1], f, d, modulus, fli);
+            };
+            if (num_threads > 1 && pairs > 1) {
+                const size_t workers = std::min(num_threads, pairs);
+                // Join every worker before the level is replaced; a failed
+                // worker propagates after all workers join.
+                gnfs::util::run_joined_worker_group(workers, [&](size_t t) {
+                    for (size_t i = t; i < pairs; i += workers) {
+                        multiply_pair(i);
+                    }
+                });
+            } else {
+                for (size_t i = 0; i < pairs; ++i) {
+                    multiply_pair(i);
+                }
+            }
+            // An odd count carries the last node up unchanged. Replacing the
+            // consumed level releases it.
+            if (carried != 0) {
+                next[pairs] = std::move(current[count - 1]);
+            }
+            current = std::move(next);
+        }
+
+        // Intermediate nodes may carry signed representatives. The caller
+        // expects coefficients in [0, modulus), as the sequential accumulation
+        // of canonical factors returned them.
+        std::vector<Integer> product = std::move(current.front());
+        for (auto& coefficient : product) {
+            coefficient %= modulus;
+            if (coefficient.is_negative())
+                coefficient += modulus;
+        }
+
+        if (stats) {
+            stats->levels = levels;
+            stats->ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - t0)
+                            .count();
+        }
         return product;
     }
 
-    /// Parallel product computation: splits factors across threads
-    /// then combines partial products. Falls back to sequential for small n.
+    /// Compute ∏(a_i - b_i·x) mod (f, modulus) using Integer polynomial arithmetic
+    [[nodiscard]] static std::vector<Integer>
+    compute_product_mod(const std::vector<std::pair<int64_t, uint64_t>>& ab_pairs,
+                        const std::vector<Integer>& f, uint32_t d, const Integer& modulus) {
+        return compute_product_mod_tree(ab_pairs, f, d, modulus, 1);
+    }
+
+    /// Parallel product computation over the same balanced product tree: the
+    /// independent pairwise products of each level are spread over the workers.
+    /// Falls back to a single thread for small n.
     /// @param max_threads_hint: 0 = auto (hw_concurrency), >0 = limit threads
     [[nodiscard]] static std::vector<Integer>
     compute_product_mod_parallel(const std::vector<std::pair<int64_t, uint64_t>>& ab_pairs,
@@ -1457,77 +1551,16 @@ private:
         if (n < num_threads * 50)
             num_threads = 1; // lower threshold for better utilization
 
-        if (num_threads <= 1) {
-            return compute_product_mod(ab_pairs, f, d, modulus);
-        }
-
-        if (verbose) {
+        if (verbose && num_threads > 1) {
             std::cerr << "[Hensel] Parallel product: " << n << " factors, " << num_threads
                       << " threads\n";
         }
 
-        size_t chunk = (n + num_threads - 1) / num_threads;
-        size_t actual_threads = (n + chunk - 1) / chunk;
-
-        // Pre-compute f_lead_inv once (shared across all threads)
-        auto fli = compute_f_lead_inv(f, d, modulus);
-        Integer linear_constant;
-        if (d == 1) {
-            linear_constant = f[0] * fli;
-            linear_constant %= modulus;
-        }
-
-        std::vector<std::vector<Integer>> partials(actual_threads);
-        // Join every worker before propagating a launch or task exception.
-        // All captured operands remain alive through this synchronous call;
-        // a failed worker must never leave partially filled results to combine.
-        gnfs::util::run_joined_worker_group(actual_threads, [&](size_t t) {
-            const size_t start = t * chunk;
-            const size_t end = std::min(start + chunk, n);
-
-            std::vector<Integer> product(d);
-            product[0] = int64_t(1); // other coeffs already 0 from ctor
-
-            // v22: factor vector 移到 loop 外, 复用 d 个 Integer.
-            // factor[0], factor[1] 每 iter 用 mpz_set 覆写, factor[i>=2] 保持 0.
-            // 节省 ab_pairs.size() × d 次 mpz_init/clear 周期.
-            std::vector<Integer> factor(d);
-            Integer b_value;
-
-            for (size_t j = start; j < end; ++j) {
-                auto [a, b] = ab_pairs[j];
-
-                // a mod modulus (复用 factor[0] buffer via operator=(int64_t))
-                factor[0] = a; // mpz_set_si direct
-                if (d == 1) {
-                    b_value = b;
-                    mpz_addmul(factor[0].get_mpz(), b_value.get_mpz(), linear_constant.get_mpz());
-                }
-                factor[0] %= modulus;
-                if (factor[0].is_negative())
-                    factor[0] += modulus;
-
-                if (d > 1) {
-                    // -b mod modulus (复用 factor[1] buffer)
-                    factor[1] = b;
-                    factor[1].negate();
-                    factor[1] %= modulus;
-                    if (factor[1].is_negative())
-                        factor[1] += modulus;
-                }
-                // factor[i] for i>=2 是 0 (初始化时), poly_mul_mod 不改 input,
-                // 后续 iter 仍是 0, 无需重置.
-
-                product = poly_mul_mod(product, factor, f, d, modulus, fli);
-            }
-
-            partials[t] = std::move(product);
-        });
-
-        // Combine partial products sequentially
-        auto result = std::move(partials[0]);
-        for (size_t t = 1; t < actual_threads; ++t) {
-            result = poly_mul_mod(result, partials[t], f, d, modulus, fli);
+        ProductTreeStats stats;
+        auto result = compute_product_mod_tree(ab_pairs, f, d, modulus, num_threads, &stats);
+        if (verbose) {
+            std::cerr << "[Hensel] Product tree: " << n << " factors, " << stats.levels
+                      << " levels, " << num_threads << " threads, " << stats.ms << "ms\n";
         }
 
         return result;
