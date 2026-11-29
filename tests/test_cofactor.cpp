@@ -1140,11 +1140,12 @@ void test_special_q_root_identity_validation() {
 }
 
 // The step timings name the step that rejected each candidate. One fixture
-// reaches every rejection count but the two that the construction of the
-// relation can cause: f(x) = x^2 + 5 with N = 15 and m = 5, an empty factor
-// base, and a large-prime bound of 10 with one and two large primes allowed.
-// The rational value is a - 5b and the algebraic norm is a^2 + 5b^2, and the
-// empty factor base leaves both undivided.
+// reaches every rejection count but the three that the construction of the
+// relation causes, one of which test_special_q_valuation_chunks pins:
+// f(x) = x^2 + 5 with N = 15 and m = 5, an empty factor base, and a
+// large-prime bound of 10 with one and two large primes allowed. The rational
+// value is a - 5b and the algebraic norm is a^2 + 5b^2, and the empty factor
+// base leaves both undivided.
 void test_cofactorizer_step_rejection_counts() {
     std::cout << "Testing Cofactorizer step rejection counts..." << std::endl;
 
@@ -1200,7 +1201,11 @@ void test_special_q_valuation_chunks() {
     fb.add_algebraic(3, 2, 1);
     fb.set_sieve_algebraic_count_explicit(1);
 
-    const auto verify = [&](unsigned exponent, unsigned residual, bool allow_1lp, bool accepted) {
+    // `rejected_at_special_q` tells that the special-q prime divides the norm
+    // more often than a relation can store, which is the only rejection of
+    // this fixture before the algebraic trial division.
+    const auto verify = [&](unsigned exponent, unsigned residual, bool allow_1lp, bool accepted,
+                            bool rejected_at_special_q = false) {
         const core::Integer norm = core::pow(core::Integer(3), exponent) * core::Integer(residual);
         const core::Integer c = one + norm % core::Integer(6 * 91);
         core::PolynomialContext ctx(core::Integer(91), {norm + four - two * c, c - four, one}, one);
@@ -1223,6 +1228,7 @@ void test_special_q_valuation_chunks() {
         CHECK(step.total == stats.total_candidates && step.accepted == (accepted ? 1U : 0U));
         CHECK(step.gcd_rejects + step.rational_fast_rejects + step.rational_classify_rejects ==
               stats.rational_rejects);
+        CHECK(step.special_q_rejects == (rejected_at_special_q ? 1U : 0U));
         CHECK(step.special_q_rejects + step.algebraic_rejects == stats.algebraic_rejects);
         const unsigned odd_keys = exponent % 2 + (residual != 1);
         CHECK(stats.full_relations == (accepted && odd_keys == 0));
@@ -1255,15 +1261,21 @@ void test_special_q_valuation_chunks() {
 
     verify(255, 1, false, true);
     verify(256, 1, false, true);
+    // The residual 5 is a large prime that the configuration does not allow,
+    // so the classification rejects the candidate.
     verify(256, 5, false, false);
     verify(15 * 255, 5, true, true);
     verify(16 * 255, 1, false, true);
+    // Sixteen chunks fill the large primes of a relation, so the residual has
+    // no room while the relation is built.
     verify(16 * 255, 5, true, false);
-    verify(16 * 255 + 1, 1, true, false);
+    // 3^4081 holds one factor of 3 more than a relation can store.
+    verify(16 * 255 + 1, 1, true, false, true);
 
     fb.set_sieve_algebraic_count_explicit(0);
     verify(15 * 255, 5, true, true);
     verify(15 * 255 + 1, 1, false, true);
+    // Sixteen chunks again leave no room for the residual.
     verify(15 * 255 + 1, 5, true, false);
 }
 
