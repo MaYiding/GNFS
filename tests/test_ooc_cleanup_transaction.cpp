@@ -5077,6 +5077,13 @@ void check_empty_private_lease_recovery(
     // A completed recovery must not retain stale authority over a fresh
     // generation created at the same path.
     const auto stale_retry = OOCCleanupTransaction::recover_private_lease(base);
+    if (stale_retry.status != OOCCleanupStatus::Busy) {
+        std::cerr << "private lease stale retry for " << base
+                  << ": status=" << static_cast<int>(stale_retry.status)
+                  << " terminal=" << (stale_retry.transaction_terminal() ? 1 : 0)
+                  << " native_error=" << stale_retry.native_error.value() << " ("
+                  << stale_retry.native_error.message() << ")\n";
+    }
     CHECK(stale_retry.status == OOCCleanupStatus::Busy);
     CHECK(entry_exists_no_follow(paths.private_directory));
     CHECK(OOCCleanupTransaction::remove_private_lease(*fresh.ownership).completed());

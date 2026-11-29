@@ -115,7 +115,7 @@ GNFS_TEST_ALLOCATION_REPLACEMENT void operator delete[](void* pointer, size_t) n
 }
 #undef GNFS_TEST_ALLOCATION_REPLACEMENT
 
-int main() {
+int run() {
     using namespace gnfs::siqs;
     using namespace gnfs::siqs::siqs_factor_detail;
     using gnfs::tests::support::ScopedStderrCapture;
@@ -332,4 +332,18 @@ int main() {
     std::puts(
         "SIQS sieve budget admission: PASS (expired buffers, worker failures, shadow terminals, "
         "native control)");
+    return 0;
+}
+
+int main() {
+    // A failed GNFS_TEST_CHECK throws std::runtime_error. An exception out of
+    // main ends the process through std::terminate and leaves no output: MSVC
+    // reports it as exit code 0xc0000409. Catch it, so that the test log names
+    // the failed check.
+    try {
+        return run();
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "test_siqs_budget_admission: %s\n", error.what());
+        return 1;
+    }
 }
