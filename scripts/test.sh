@@ -371,6 +371,7 @@ ALL_TEST_BINARIES=(
     test_3lp_cofactor
     test_3lp_merge
     test_trial_wheel
+    test_trial_division_reciprocal
     test_batch_trial
     test_ecm_curve_pool
     test_sigma_seed_pool
@@ -743,6 +744,7 @@ TEST_TIMEOUT=(
     test_3lp_cofactor        30
     test_3lp_merge           10
     test_trial_wheel         10
+    test_trial_division_reciprocal 30
     test_batch_trial         20
     test_ecm_curve_pool      30
     test_sigma_seed_pool     60
@@ -1050,6 +1052,7 @@ TEST_TIER=(
     test_3lp_cofactor        "instant"
     test_3lp_merge           "instant"
     test_trial_wheel         "instant"
+    test_trial_division_reciprocal "instant"
     test_batch_trial         "instant"
     test_ecm_curve_pool      "instant"
     test_sigma_seed_pool     "instant"

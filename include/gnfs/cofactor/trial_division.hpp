@@ -3,11 +3,16 @@
 #include "../core/integer.hpp"
 #include "../core/types.hpp"
 #include "../factor_base/factor_base.hpp"
+#include "../util/reciprocal_mod.hpp"
+#include "../util/safe_math.hpp"
 #include "wheel235.hpp"
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
+#include <span>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -56,7 +61,24 @@ class TrialDivider {
 public:
     /// 构造函数
     /// @param fb 因子基
-    explicit TrialDivider(const FactorBase& fb) : fb_(fb) {}
+    ///
+    /// The factor base must be complete. The reciprocal of every prime is
+    /// computed here, once per entry and in the layout of fb.rational() and
+    /// fb.algebraic(); the divisions below read these tables instead of
+    /// dividing. The address of the entry storage is kept as well, so that a
+    /// division can tell whether the factor base still holds these entries.
+    explicit TrialDivider(const FactorBase& fb)
+        : fb_(fb), rational_storage_(storage_address(fb.rational())),
+          algebraic_storage_(storage_address(fb.algebraic())) {
+        rational_reciprocals_.reserve(fb_.rational().size());
+        for (const auto& prime : fb_.rational()) {
+            rational_reciprocals_.push_back(util::reciprocal_u32(prime.p));
+        }
+        algebraic_reciprocals_.reserve(fb_.algebraic().size());
+        for (const auto& prime : fb_.algebraic()) {
+            algebraic_reciprocals_.push_back(util::reciprocal_u32(prime.p));
+        }
+    }
 
     /// 对有理侧值进行试除
     /// @param value 有理侧值 |a - b*m|
@@ -220,9 +242,38 @@ public:
         }
 #endif
 
+        const std::vector<uint64_t>& reciprocals = algebraic_reciprocals();
+
         for (uint32_t idx = 0; idx < alg_limit; ++idx) {
             uint32_t p = algebraics[idx].p;
             uint32_t r = algebraics[idx].r;
+
+            // 检查 P | (a - bα):
+            // Normal root (99%+): P = (p, α - r), condition: a ≡ b*r (mod p)
+            // Projective root (rare): P = (p, ∞), condition: b ≡ 0 (mod p)
+            //
+            // The root condition comes first. It holds for a random (a, b)
+            // with probability 1/p, so the remainder of the norm below, a
+            // 128-bit or arbitrary-precision division, runs only for the few
+            // ideals that can divide (a - bα). The three remainders here
+            // reduce small values with the precomputed reciprocal, which
+            // multiplies instead of dividing. Both tests only read their
+            // inputs, so their order does not change which primes survive.
+            if (r != core::AlgebraicPrime::PROJECTIVE_ROOT) [[likely]] {
+                const uint64_t reciprocal = reciprocals[idx];
+                uint64_t b_mod = util::rem_u64(b, p, reciprocal);
+                uint64_t br_mod = util::rem_u64(b_mod * static_cast<uint64_t>(r), p, reciprocal);
+                uint64_t a_mod = util::rem_u64(util::safe_abs(a), p, reciprocal);
+                // The remainder of a negative a is lifted into [0, p), as the
+                // truncated remainder a % p of the previous check was.
+                if (a < 0 && a_mod != 0)
+                    a_mod = p - a_mod;
+                if (a_mod != br_mod)
+                    continue;
+            } else {
+                if (b % p != 0)
+                    continue;
+            }
 
             // Fast pre-check: skip primes that don't divide the norm.
             // Three-tier: uint64 % p, uint128 % p, or GMP mpz_divisible_ui_p.
@@ -236,23 +287,6 @@ public:
 #endif
             } else {
                 if (mpz_divisible_ui_p(norm.get_mpz(), p) == 0)
-                    continue;
-            }
-
-            // 检查 P | (a - bα):
-            // Normal root (99%+): P = (p, α - r), condition: a ≡ b*r (mod p)
-            // Projective root (rare): P = (p, ∞), condition: b ≡ 0 (mod p)
-            if (r != core::AlgebraicPrime::PROJECTIVE_ROOT) [[likely]] {
-                uint64_t p64 = p;
-                uint64_t b_mod = b % p64;
-                uint64_t br_mod = (b_mod * static_cast<uint64_t>(r)) % p64;
-                int64_t a_mod = a % static_cast<int64_t>(p);
-                if (a_mod < 0)
-                    a_mod += p;
-                if (static_cast<uint64_t>(a_mod) != br_mod)
-                    continue;
-            } else {
-                if (b % p != 0)
                     continue;
             }
 
@@ -375,6 +409,58 @@ public:
 
 private:
     const FactorBase& fb_;
+    /// The address of the rational entry storage at construction.
+    const std::uintptr_t rational_storage_;
+    /// The address of the algebraic entry storage at construction.
+    const std::uintptr_t algebraic_storage_;
+    /// floor(2^64 / p) of every rational factor-base prime, by entry index.
+    const std::vector<uint64_t> rational_reciprocals_;
+    /// floor(2^64 / p) of every algebraic factor-base prime, by entry index.
+    const std::vector<uint64_t> algebraic_reciprocals_;
+
+    /// The address of the storage of factor-base entries, as an integer, so
+    /// that a division can still compare it after that storage is gone.
+    template <typename Entry>
+    [[nodiscard]] static std::uintptr_t storage_address(std::span<const Entry> entries) noexcept {
+        return reinterpret_cast<std::uintptr_t>(entries.data());
+    }
+
+    /// Whether one side of the factor base still holds the entries that the
+    /// reciprocals were computed from. The public interface of a factor base
+    /// changes them in two ways: an appended entry changes the count, and a
+    /// move assignment from another factor base replaces the storage, even
+    /// when the count stays the same. No interface edits an entry in place:
+    /// FactorBase::load() fills a factor base that it has not returned yet.
+    /// A reserve() that reallocates the storage is rejected as well, so the
+    /// factor base is built and reserved before the divider is constructed.
+    template <typename Entry>
+    [[nodiscard]] static bool entries_unchanged(std::span<const Entry> entries,
+                                                size_t reciprocal_count,
+                                                std::uintptr_t storage) noexcept {
+        return entries.size() == reciprocal_count && storage_address(entries) == storage;
+    }
+
+    /// The reciprocals of the rational primes. A division refuses to run on
+    /// another rational factor base: it would reduce by the reciprocal of
+    /// another prime or read past the end of the table.
+    [[nodiscard]] const std::vector<uint64_t>& rational_reciprocals() const {
+        if (!entries_unchanged(fb_.rational(), rational_reciprocals_.size(), rational_storage_)) {
+            throw std::logic_error(
+                "TrialDivider: the rational factor base changed after construction");
+        }
+        return rational_reciprocals_;
+    }
+
+    /// The reciprocals of the algebraic primes, with the same contract as
+    /// rational_reciprocals().
+    [[nodiscard]] const std::vector<uint64_t>& algebraic_reciprocals() const {
+        if (!entries_unchanged(fb_.algebraic(), algebraic_reciprocals_.size(),
+                               algebraic_storage_)) {
+            throw std::logic_error(
+                "TrialDivider: the algebraic factor base changed after construction");
+        }
+        return algebraic_reciprocals_;
+    }
 
     /// 检查 value 是否被 p 整除
     [[nodiscard]] static bool divisible_by(const Integer& value, uint32_t p) {
@@ -425,6 +511,8 @@ private:
         // Reserve: typical relation has 8-15 distinct rat FB factors.
         result.factor_indices.reserve(16);
         result.exponents.reserve(16);
+
+        const std::vector<uint64_t>& reciprocals = rational_reciprocals();
 
         if (value == 0) {
             result.is_smooth = true;
@@ -479,10 +567,14 @@ private:
         for (uint32_t idx = idx_start; idx < rationals.size(); ++idx) {
             uint32_t p = rationals[idx].p;
 
+            // Reciprocal pre-check: a multiply pair decides divisibility, and
+            // the exact divisions run only for the primes that divide.
             uint8_t exp = 0;
-            while (value % p == 0 && exp < 255) {
-                value /= p;
-                ++exp;
+            if (util::rem_u64(value, p, reciprocals[idx]) == 0) {
+                while (value % p == 0 && exp < 255) {
+                    value /= p;
+                    ++exp;
+                }
             }
             if (exp > 0) {
                 result.factor_indices.push_back(idx);
