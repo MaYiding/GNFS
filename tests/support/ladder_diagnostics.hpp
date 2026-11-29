@@ -257,6 +257,11 @@ struct F2PolynomialType final {
 // and ends with the reason that the square root code returned.
 constexpr std::string_view kAlgebraicSqrtFailedPrefix = "Algebraic sqrt failed";
 constexpr std::string_view kRationalSqrtFailedPrefix = "Rational sqrt failed";
+// Both square roots succeeded, but gcd(X - Y, N) and gcd(X + Y, N) returned
+// 1 or N, with X the rational and Y the algebraic square root, so the attempt
+// found no factor. The pipeline logs this outcome of a valid dependency as a
+// Warn that names the attempt.
+constexpr std::string_view kGcdTrivialPrefix = "Square roots succeeded but both gcds are trivial";
 // The parity pre-check of the algebraic square root runs before Hensel
 // lifting and rejects the dependency without either square root algorithm.
 constexpr std::string_view kIdealParityReason = "Algebraic ideal powers parity check failed";
@@ -278,8 +283,9 @@ constexpr std::string_view kXorDependencyMessagePrefix = "Trying XOR dependency 
 // emits, and of the attempts that end without one. One message can fall into
 // several categories: an algebraic failure also counts under its reason, and
 // a Couveignes failure counts as a Hensel failure as well unless the process
-// forces the Couveignes path. No log falls into UnloggedFailure;
-// SqrtAttemptTracker derives it from the sequence of attempts.
+// forces the Couveignes path. The GcdTrivial message matches no other
+// category. No log falls into UnloggedFailure; SqrtAttemptTracker derives it
+// from the sequence of attempts.
 enum class SqrtFailureCategory : uint8_t {
     AlgebraicSqrtFailed,
     RationalSqrtFailed,
@@ -287,6 +293,7 @@ enum class SqrtFailureCategory : uint8_t {
     RationalParityFailed,
     CouveignesFailed,
     HenselRelated,
+    GcdTrivial,
     OtherSquareRoot,
     UnloggedFailure,
     Count
@@ -308,6 +315,8 @@ sqrt_failure_category_name(SqrtFailureCategory category) noexcept {
         return "couveignes_failed";
     case SqrtFailureCategory::HenselRelated:
         return "hensel_related";
+    case SqrtFailureCategory::GcdTrivial:
+        return "gcd_trivial";
     case SqrtFailureCategory::OtherSquareRoot:
         return "other_square_root";
     case SqrtFailureCategory::UnloggedFailure:
@@ -341,10 +350,11 @@ struct SqrtFailureMatch final {
 };
 
 // Classifies one log entry of the pipeline. Only a Warn or an Error of the
-// square root stage counts. `force_couveignes` is set when
-// GNFS_FORCE_COUVEIGNES=1 makes the algebraic square root skip Hensel
-// lifting, because a Couveignes failure then no longer implies that Hensel
-// returned no root.
+// square root stage counts, and so does a Warn or an Error that starts with
+// one of the three message texts of Pipeline::extract_factors, whatever its
+// phase. `force_couveignes` is set when GNFS_FORCE_COUVEIGNES=1 makes the
+// algebraic square root skip Hensel lifting, because a Couveignes failure
+// then no longer implies that Hensel returned no root.
 [[nodiscard]] inline SqrtFailureMatch classify_sqrt_failure_log(const gnfs::api::LogEntry& entry,
                                                                 bool force_couveignes) {
     SqrtFailureMatch match;
@@ -354,7 +364,8 @@ struct SqrtFailureMatch final {
     const std::string_view message = entry.message;
     const bool algebraic = message.starts_with(kAlgebraicSqrtFailedPrefix);
     const bool rational = message.starts_with(kRationalSqrtFailedPrefix);
-    if (entry.phase != gnfs::api::Phase::SquareRoot && !algebraic && !rational) {
+    const bool gcd_trivial = message.starts_with(kGcdTrivialPrefix);
+    if (entry.phase != gnfs::api::Phase::SquareRoot && !algebraic && !rational && !gcd_trivial) {
         return match;
     }
 
@@ -367,6 +378,9 @@ struct SqrtFailureMatch final {
     }
     if (rational) {
         count(SqrtFailureCategory::RationalSqrtFailed);
+    }
+    if (gcd_trivial) {
+        count(SqrtFailureCategory::GcdTrivial);
     }
     if (message.find(kIdealParityReason) != std::string_view::npos) {
         count(SqrtFailureCategory::IdealParityPrecheckFailed);
@@ -389,10 +403,11 @@ struct SqrtFailureMatch final {
 
 // Tracks the attempts of the factor extraction and counts the failures among
 // them that leave no log. Pipeline::extract_factors logs a failed square
-// root, but it logs nothing when both square roots succeed and every GCD is
-// trivial or when a dependency fails its verification first. Such an attempt
-// is known only because the next attempt, or the end of a run without
-// factors, follows it without a failure log in between.
+// root, and it logs a dependency whose square roots both succeed but whose
+// GCDs are all trivial. It logs nothing when a dependency fails its
+// verification first. Such an attempt is known only because the next
+// attempt, or the end of a run without factors, follows it without a failure
+// log in between.
 class SqrtAttemptTracker final {
 public:
     // Feeds one progress message of the pipeline.

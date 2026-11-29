@@ -38,10 +38,12 @@
 //
 // The log callback keeps the failure evidence of the square root stage. It
 // counts the Warn and Error messages of that stage by category and stores up
-// to 20 distinct message texts. The pipeline logs nothing for an attempt
-// whose square roots both succeed but whose GCDs are all trivial, so the
-// progress events of the attempts count those as unlogged failures. Together
-// the two account for every dependency before the successful one.
+// to 20 distinct message texts. The pipeline logs a dependency whose square
+// roots both succeed but whose GCDs are all trivial as one of those Warn
+// messages, and it logs nothing for a dependency that fails its
+// verification, so the progress events of the attempts count the latter as
+// unlogged failures. Together the two account for every dependency before
+// the successful one.
 //
 // The record also names the type of the selected polynomial modulo 2. Before
 // the measured run, a second Pipeline with the same Config selects the

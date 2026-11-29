@@ -342,6 +342,12 @@ void expect_match(const diag::SqrtFailureMatch& match,
     TEST_ASSERT(matched_count(match) == expected.size());
 }
 
+// The Warn that the pipeline logs for `label`, such as "dependency 3/5",
+// when both square roots succeed but both GCDs are trivial.
+[[nodiscard]] std::string gcd_trivial_log(std::string_view label) {
+    return "Square roots succeeded but both gcds are trivial for " + std::string(label);
+}
+
 void test_sqrt_failure_log_classification() {
     // A short name keeps the expected category lists on one line.
     using Cat = diag::SqrtFailureCategory;
@@ -372,22 +378,37 @@ void test_sqrt_failure_log_classification() {
     const auto negative = classify_warn(negative_text);
     expect_match(negative, {Cat::RationalSqrtFailed});
 
+    // Both square roots succeeded, but no GCD returned a proper factor of N.
+    // The pipeline logs this outcome as a Warn that names the attempt, and it
+    // falls into its own category only, for a single dependency and for an
+    // XOR pair alike.
+    expect_match(classify_warn(gcd_trivial_log("dependency 3/5")), {Cat::GcdTrivial});
+    expect_match(classify_warn(gcd_trivial_log("XOR dependency 7")), {Cat::GcdTrivial});
+
     // A square-root Warn or Error that names no failure falls into the other
-    // bucket, and the two failure signatures count in any phase.
+    // bucket, and the three failure signatures count in any phase.
     const std::string none = "No dependencies to try";
     const LogEntry none_entry = make_log(LogLevel::Error, Phase::SquareRoot, none);
     expect_match(diag::classify_sqrt_failure_log(none_entry, false), {Cat::OtherSquareRoot});
     const LogEntry late_entry = make_log(LogLevel::Warn, Phase::FactorExtraction, couveignes_text);
     const auto late = diag::classify_sqrt_failure_log(late_entry, false);
     expect_match(late, {Cat::AlgebraicSqrtFailed, Cat::CouveignesFailed, Cat::HenselRelated});
+    const LogEntry late_trivial_entry =
+        make_log(LogLevel::Warn, Phase::FactorExtraction, gcd_trivial_log("dependency 3/5"));
+    expect_match(diag::classify_sqrt_failure_log(late_trivial_entry, false), {Cat::GcdTrivial});
 
-    // An Info entry and a Warn from another phase are not failures. A Warn of
-    // the square root stage that names no failure lands in the other bucket.
+    // An Info entry and a Warn from another phase are not failures. The
+    // trivial-GCD outcome counts only because the pipeline logs it as a Warn.
+    // A Warn of the square root stage that names no failure lands in the
+    // other bucket.
     const auto started = classify_warn("Starting factor extraction");
     expect_match(started, {Cat::OtherSquareRoot});
     const LogEntry info_entry = make_log(LogLevel::Info, Phase::SquareRoot, negative_text);
     const auto info_level = diag::classify_sqrt_failure_log(info_entry, false);
     TEST_ASSERT(!info_level.any());
+    const LogEntry info_trivial_entry =
+        make_log(LogLevel::Info, Phase::SquareRoot, gcd_trivial_log("dependency 3/5"));
+    TEST_ASSERT(!diag::classify_sqrt_failure_log(info_trivial_entry, false).any());
     const std::string no_factor = "No non-trivial factor found";
     const LogEntry outcome_entry = make_log(LogLevel::Warn, Phase::FactorExtraction, no_factor);
     const auto outcome = diag::classify_sqrt_failure_log(outcome_entry, false);
@@ -408,6 +429,8 @@ void test_sqrt_failure_category_names() {
         TEST_ASSERT(std::find(names.begin(), names.end(), name) == names.end());
         names.push_back(name);
     }
+    TEST_ASSERT(diag::sqrt_failure_category_name(diag::SqrtFailureCategory::GcdTrivial) ==
+                "gcd_trivial");
     TEST_ASSERT(diag::sqrt_failure_category_name(diag::SqrtFailureCategory::UnloggedFailure) ==
                 "unlogged_failure");
     std::cout << "  Square-root failure category names: PASS" << std::endl;
@@ -425,6 +448,11 @@ void test_sqrt_failure_category_names() {
     return "Trying XOR dependency " + std::to_string(number);
 }
 
+// The label of the single dependency `index`, as the pipeline names it.
+[[nodiscard]] std::string dependency_label(int index) {
+    return "dependency " + std::to_string(index) + "/5";
+}
+
 void test_attempt_tracker() {
     using Tracker = diag::SqrtAttemptTracker;
 
@@ -440,6 +468,30 @@ void test_attempt_tracker() {
         TEST_ASSERT(tracker.single_dependencies_tried() == 2);
         TEST_ASSERT(!tracker.pairwise_xor_attempted());
         TEST_ASSERT(tracker.pairwise_xor_dependencies_tried() == 0);
+    }
+    // Four dependencies in a row whose square roots succeed but whose GCDs
+    // are trivial, then a success on the fifth dependency. Each of the four
+    // leaves the Warn of the pipeline, so the evidence counts them under
+    // gcd_trivial and none as an unlogged failure.
+    {
+        Tracker tracker;
+        size_t gcd_trivial = 0;
+        for (int index = 1; index <= 4; ++index) {
+            tracker.observe_progress(single_dependency(index));
+            const auto match = classify_warn(gcd_trivial_log(dependency_label(index)));
+            if (match.any()) {
+                tracker.note_failure_log();
+            }
+            if (match.has(diag::SqrtFailureCategory::GcdTrivial)) {
+                ++gcd_trivial;
+            }
+        }
+        tracker.observe_progress(single_dependency(5));
+        tracker.finish(true);
+        TEST_ASSERT(tracker.unlogged_failures() == 0);
+        TEST_ASSERT(gcd_trivial == 4);
+        TEST_ASSERT(tracker.single_dependencies_tried() == 5);
+        TEST_ASSERT(!tracker.pairwise_xor_attempted());
     }
     // Four logged failures, then a success on the fifth dependency.
     {
