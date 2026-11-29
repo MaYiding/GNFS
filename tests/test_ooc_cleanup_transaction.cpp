@@ -5401,7 +5401,8 @@ struct DeferredPublicationPermitHookContext final {
         } catch (const std::logic_error&) {
             context.reentrant_publication_rejected = true;
         }
-        context.before_action = capture_namespace_tree(context.snapshot_root);
+        context.before_action =
+            capture_namespace_tree_while_lock_held(context.snapshot_root, context.paths.lock_path);
         switch (context.action) {
         case DeferredPublicationPermitHookAction::Interrupt:
             break;
@@ -5418,7 +5419,8 @@ struct DeferredPublicationPermitHookContext final {
                 replace_private_control_leaf_same_bytes(context.paths.lease_owned_path);
             break;
         }
-        context.after_action = capture_namespace_tree(context.snapshot_root);
+        context.after_action =
+            capture_namespace_tree_while_lock_held(context.snapshot_root, context.paths.lock_path);
     } catch (...) {
         context.hook_failed = true;
     }
@@ -5465,7 +5467,8 @@ void test_deferred_publication_revalidates_lease_generation() {
     CHECK(context.lease_take_rejected);
     CHECK(context.after_action.has_value());
     if (context.after_action) {
-        CHECK(capture_namespace_tree(temp.path()) == *context.after_action);
+        CHECK(capture_namespace_tree_while_lock_held(temp.path(), paths.lock_path) ==
+              *context.after_action);
     }
     CHECK(writer.has_cleanup_ownership_receipt());
     CHECK(reservation.ownership->spent());
@@ -5524,7 +5527,8 @@ void write_valid_staged_from_intent_pending(const OOCCleanupPaths& paths,
         } else if (context.action == DeferredPublicationPendingHookAction::InsertStaged) {
             write_valid_staged_from_intent_pending(context.paths, context.paths.staged_path);
         }
-        context.after_action = capture_namespace_tree(context.snapshot_root);
+        context.after_action =
+            capture_namespace_tree_while_lock_held(context.snapshot_root, context.paths.lock_path);
     } catch (...) {
         context.hook_failed = true;
     }
@@ -5575,7 +5579,8 @@ struct DeferredPublicationOperationHookContext final {
                 entry_exists_no_follow(context.paths.intent_pending_path);
             break;
         }
-        context.after_action = capture_namespace_tree(context.snapshot_root);
+        context.after_action =
+            capture_namespace_tree_while_lock_held(context.snapshot_root, context.paths.lock_path);
     } catch (...) {
         context.hook_failed = true;
     }
@@ -5585,6 +5590,7 @@ struct DeferredPublicationOperationHookContext final {
 struct DeferredPublicationFailureSnapshotContext final {
     OOCCleanupTestOperation target = OOCCleanupTestOperation::MarkerPendingUnlink;
     std::filesystem::path snapshot_root;
+    std::filesystem::path lock_path;
     std::optional<NamespaceTreeSnapshot> before_failure;
     bool invoked = false;
     bool hook_failed = false;
@@ -5599,7 +5605,8 @@ fail_deferred_publication_operation_with_snapshot(OOCCleanupTestOperation operat
     }
     context.invoked = true;
     try {
-        context.before_failure = capture_namespace_tree(context.snapshot_root);
+        context.before_failure =
+            capture_namespace_tree_while_lock_held(context.snapshot_root, context.lock_path);
     } catch (...) {
         context.hook_failed = true;
     }
@@ -5610,6 +5617,7 @@ struct DeferredPublicationCanonicalHookContext final {
     OOCRelationWriter* writer = nullptr;
     OOCPrivateLeaseOwnershipReceipt* lease = nullptr;
     std::filesystem::path snapshot_root;
+    std::filesystem::path lock_path;
     std::optional<NamespaceTreeSnapshot> snapshot;
     bool invoked = false;
     bool pair_escrowed = false;
@@ -5631,7 +5639,8 @@ struct DeferredPublicationCanonicalHookContext final {
         context.writer_lease_owned =
             context.writer != nullptr && context.writer->has_deferred_private_lease_ownership();
         context.external_lease_spent = context.lease != nullptr && context.lease->spent();
-        context.snapshot = capture_namespace_tree(context.snapshot_root);
+        context.snapshot =
+            capture_namespace_tree_while_lock_held(context.snapshot_root, context.lock_path);
     } catch (...) {
         context.hook_failed = true;
     }
@@ -5679,7 +5688,8 @@ void test_deferred_publication_permit_interrupt_and_retry() {
     CHECK(context.reentrant_publication_rejected);
     CHECK(context.after_action.has_value());
     if (context.after_action) {
-        CHECK(capture_namespace_tree(temp.path()) == *context.after_action);
+        CHECK(capture_namespace_tree_while_lock_held(temp.path(), paths.lock_path) ==
+              *context.after_action);
     }
     CHECK(writer.has_cleanup_ownership_receipt());
     CHECK(reservation.ownership->spent());
@@ -5736,7 +5746,8 @@ void test_deferred_publication_permit_revalidates_handoff_insertion() {
     CHECK(context.reentrant_publication_rejected);
     CHECK(context.after_action.has_value());
     if (context.after_action) {
-        CHECK(capture_namespace_tree(temp.path()) == *context.after_action);
+        CHECK(capture_namespace_tree_while_lock_held(temp.path(), paths.lock_path) ==
+              *context.after_action);
     }
     CHECK(writer.has_cleanup_ownership_receipt());
     CHECK(reservation.ownership->spent());
@@ -5966,7 +5977,8 @@ void test_deferred_publication_pending_phase_and_receipt_escrow() {
         CHECK(context.external_lease_spent);
         CHECK(context.after_action.has_value());
         if (context.after_action) {
-            CHECK(capture_namespace_tree(temp.path()) == *context.after_action);
+            CHECK(capture_namespace_tree_while_lock_held(temp.path(), paths.lock_path) ==
+                  *context.after_action);
         }
         CHECK(writer.has_cleanup_ownership_receipt());
         CHECK(entry_exists_no_follow(paths.intent_pending_path));
@@ -6011,7 +6023,8 @@ void test_deferred_publication_pending_phase_and_receipt_escrow() {
         CHECK(context.external_lease_spent);
         CHECK(context.after_action.has_value());
         if (context.after_action) {
-            CHECK(capture_namespace_tree(temp.path()) == *context.after_action);
+            CHECK(capture_namespace_tree_while_lock_held(temp.path(), paths.lock_path) ==
+                  *context.after_action);
         }
         CHECK(writer.has_cleanup_ownership_receipt());
         CHECK(entry_exists_no_follow(paths.intent_pending_path));
@@ -6057,7 +6070,8 @@ void test_deferred_publication_pending_phase_and_receipt_escrow() {
         CHECK(context.external_lease_spent);
         CHECK(context.after_action.has_value());
         if (context.after_action) {
-            CHECK(capture_namespace_tree(temp.path()) == *context.after_action);
+            CHECK(capture_namespace_tree_while_lock_held(temp.path(), paths.lock_path) ==
+                  *context.after_action);
         }
         CHECK(writer.has_cleanup_ownership_receipt());
         CHECK(entry_exists_no_follow(paths.intent_pending_path));
@@ -6115,7 +6129,8 @@ void test_deferred_publication_phase_gate_rejects_allowed_slot_and_inode_drift()
         CHECK(!context.hook_failed);
         CHECK(context.after_action.has_value());
         if (context.after_action) {
-            CHECK(capture_namespace_tree(temp.path()) == *context.after_action);
+            CHECK(capture_namespace_tree_while_lock_held(temp.path(), paths.lock_path) ==
+                  *context.after_action);
         }
         CHECK(writer.has_cleanup_ownership_receipt());
         CHECK(reservation.ownership->spent());
@@ -6223,6 +6238,7 @@ void test_deferred_publication_canonical_commit_survives_pending_cleanup_failure
         DeferredPublicationFailureSnapshotContext failure{
             .target = operations[index],
             .snapshot_root = temp.path(),
+            .lock_path = paths.lock_path,
         };
         bool rejected = false;
         try {
@@ -6238,7 +6254,8 @@ void test_deferred_publication_canonical_commit_survives_pending_cleanup_failure
         CHECK(!failure.hook_failed);
         CHECK(failure.before_failure.has_value());
         if (failure.before_failure) {
-            CHECK(capture_namespace_tree(temp.path()) == *failure.before_failure);
+            CHECK(capture_namespace_tree_while_lock_held(temp.path(), paths.lock_path) ==
+                  *failure.before_failure);
         }
         CHECK(!writer.has_cleanup_ownership_receipt());
         CHECK(reservation.ownership->spent());
@@ -6292,7 +6309,8 @@ void test_deferred_publication_pending_unlink_rejects_hook_replacement() {
     CHECK(context.identity_replaced);
     CHECK(context.after_action.has_value());
     if (context.after_action) {
-        CHECK(capture_namespace_tree(temp.path()) == *context.after_action);
+        CHECK(capture_namespace_tree_while_lock_held(temp.path(), paths.lock_path) ==
+              *context.after_action);
     }
     CHECK(!writer.has_cleanup_ownership_receipt());
     CHECK(reservation.ownership->spent());
@@ -6317,6 +6335,7 @@ void test_deferred_publication_commits_receipt_before_canonical_hook() {
         .writer = &writer,
         .lease = &*reservation.ownership,
         .snapshot_root = temp.path(),
+        .lock_path = paths.lock_path,
     };
     bool interrupted = false;
     try {
@@ -6335,7 +6354,8 @@ void test_deferred_publication_commits_receipt_before_canonical_hook() {
     CHECK(context.external_lease_spent);
     CHECK(context.snapshot.has_value());
     if (context.snapshot) {
-        CHECK(capture_namespace_tree(temp.path()) == *context.snapshot);
+        CHECK(capture_namespace_tree_while_lock_held(temp.path(), paths.lock_path) ==
+              *context.snapshot);
     }
     CHECK(!writer.has_cleanup_ownership_receipt());
     CHECK(entry_exists_no_follow(paths.intent_path));
@@ -6850,6 +6870,7 @@ inject_handoff_after_private_cleanup_permit_acquired(OOCPrivateLeaseFaultPoint p
 struct LegacyCleanupPermitInjectionContext final {
     std::filesystem::path handoff_path;
     std::filesystem::path snapshot_root;
+    std::filesystem::path lock_path;
     std::optional<NamespaceTreeSnapshot> expected_after_hook;
     bool invoked = false;
     bool created = false;
@@ -6865,7 +6886,8 @@ struct LegacyCleanupPermitInjectionContext final {
     try {
         write_test_leaf(context.handoff_path, "post-permit foreign handoff");
         context.created = true;
-        context.expected_after_hook = capture_namespace_tree(context.snapshot_root);
+        context.expected_after_hook =
+            capture_namespace_tree_while_lock_held(context.snapshot_root, context.lock_path);
     } catch (...) {
         context.created = false;
         context.expected_after_hook.reset();
@@ -6877,6 +6899,7 @@ struct LegacyCleanupOperationInjectionContext final {
     OOCCleanupTestOperation target = OOCCleanupTestOperation::IndexRename;
     std::filesystem::path handoff_path;
     std::filesystem::path snapshot_root;
+    std::filesystem::path lock_path;
     std::optional<NamespaceTreeSnapshot> expected_after_hook;
     bool invoked = false;
     bool created = false;
@@ -6892,7 +6915,8 @@ struct LegacyCleanupOperationInjectionContext final {
     try {
         write_test_leaf(context.handoff_path, "pre-operation foreign handoff");
         context.created = true;
-        context.expected_after_hook = capture_namespace_tree(context.snapshot_root);
+        context.expected_after_hook =
+            capture_namespace_tree_while_lock_held(context.snapshot_root, context.lock_path);
     } catch (...) {
         context.created = false;
         context.expected_after_hook.reset();
@@ -6967,6 +6991,7 @@ void test_legacy_cleanup_permit_revalidates_new_handoff() {
         LegacyCleanupPermitInjectionContext injection{
             .handoff_path = paths.private_handoff_pending_path,
             .snapshot_root = temp.path(),
+            .lock_path = paths.lock_path,
         };
         const OOCCleanupTestHooks hooks{
             .stop_after = inject_handoff_after_legacy_cleanup_permit,
@@ -6981,7 +7006,8 @@ void test_legacy_cleanup_permit_revalidates_new_handoff() {
         CHECK(rejected.status == OOCCleanupStatus::ForeignReplacementPreserved);
         CHECK(rejected.stage == OOCCleanupStage::None);
         if (injection.expected_after_hook) {
-            CHECK(capture_namespace_tree(temp.path()) == *injection.expected_after_hook);
+            CHECK(capture_namespace_tree_while_lock_held(temp.path(), paths.lock_path) ==
+                  *injection.expected_after_hook);
         }
         CHECK(entry_exists_no_follow(paths.intent_path));
         CHECK(entry_exists_no_follow(paths.index_path));
@@ -7002,6 +7028,7 @@ void test_legacy_cleanup_permit_revalidates_new_handoff() {
         LegacyCleanupPermitInjectionContext injection{
             .handoff_path = paths.private_handoff_pending_path,
             .snapshot_root = temp.path(),
+            .lock_path = paths.lock_path,
         };
         const OOCCleanupTestHooks hooks{
             .stop_after = inject_handoff_after_legacy_cleanup_permit,
@@ -7018,7 +7045,8 @@ void test_legacy_cleanup_permit_revalidates_new_handoff() {
         CHECK(rejected.stage == OOCCleanupStage::None);
         CHECK(!prepared.pair_ownership.spent());
         if (injection.expected_after_hook) {
-            CHECK(capture_namespace_tree(temp.path()) == *injection.expected_after_hook);
+            CHECK(capture_namespace_tree_while_lock_held(temp.path(), paths.lock_path) ==
+                  *injection.expected_after_hook);
         }
         CHECK(!entry_exists_no_follow(paths.intent_path));
         CHECK(!entry_exists_no_follow(paths.intent_pending_path));
@@ -7039,6 +7067,7 @@ void test_legacy_cleanup_mutation_gate_runs_after_operation_hook() {
     LegacyCleanupOperationInjectionContext injection{
         .handoff_path = paths.private_handoff_pending_path,
         .snapshot_root = temp.path(),
+        .lock_path = paths.lock_path,
     };
     const auto rejected = OOCCleanupTransaction::resume(
         base, OOCCleanupTestHooks{
@@ -7053,7 +7082,8 @@ void test_legacy_cleanup_mutation_gate_runs_after_operation_hook() {
     CHECK(rejected.status == OOCCleanupStatus::ForeignReplacementPreserved);
     CHECK(rejected.stage == OOCCleanupStage::None);
     if (injection.expected_after_hook) {
-        CHECK(capture_namespace_tree(temp.path()) == *injection.expected_after_hook);
+        CHECK(capture_namespace_tree_while_lock_held(temp.path(), paths.lock_path) ==
+              *injection.expected_after_hook);
     }
     CHECK(entry_exists_no_follow(paths.intent_path));
     CHECK(entry_exists_no_follow(paths.index_path));
@@ -7083,6 +7113,7 @@ void test_legacy_cleanup_mutation_gate_covers_resumed_tails() {
             .target = OOCCleanupTestOperation::DataUnlink,
             .handoff_path = paths.private_handoff_pending_path,
             .snapshot_root = temp.path(),
+            .lock_path = paths.lock_path,
         };
         const auto rejected = OOCCleanupTransaction::resume(
             base, OOCCleanupTestHooks{
@@ -7096,7 +7127,8 @@ void test_legacy_cleanup_mutation_gate_covers_resumed_tails() {
         CHECK(injection.expected_after_hook.has_value());
         CHECK(rejected.status == OOCCleanupStatus::ForeignReplacementPreserved);
         if (injection.expected_after_hook) {
-            CHECK(capture_namespace_tree(temp.path()) == *injection.expected_after_hook);
+            CHECK(capture_namespace_tree_while_lock_held(temp.path(), paths.lock_path) ==
+                  *injection.expected_after_hook);
         }
         CHECK(entry_exists_no_follow(paths.quarantine_data_path));
         CHECK(entry_exists_no_follow(paths.quarantine_index_path));
@@ -7122,6 +7154,7 @@ void test_legacy_cleanup_mutation_gate_covers_resumed_tails() {
             .target = OOCCleanupTestOperation::StagedUnlink,
             .handoff_path = paths.private_handoff_pending_path,
             .snapshot_root = temp.path(),
+            .lock_path = paths.lock_path,
         };
         const auto rejected = OOCCleanupTransaction::resume(
             base, OOCCleanupTestHooks{
@@ -7135,7 +7168,8 @@ void test_legacy_cleanup_mutation_gate_covers_resumed_tails() {
         CHECK(injection.expected_after_hook.has_value());
         CHECK(rejected.status == OOCCleanupStatus::ForeignReplacementPreserved);
         if (injection.expected_after_hook) {
-            CHECK(capture_namespace_tree(temp.path()) == *injection.expected_after_hook);
+            CHECK(capture_namespace_tree_while_lock_held(temp.path(), paths.lock_path) ==
+                  *injection.expected_after_hook);
         }
         CHECK(!entry_exists_no_follow(paths.intent_path));
         CHECK(entry_exists_no_follow(paths.staged_path));
@@ -7221,6 +7255,7 @@ void test_legacy_cleanup_mutation_gate_defers_for_exact_pending() {
             .target = OOCCleanupTestOperation::MarkerRename,
             .handoff_path = paths.private_handoff_pending_path,
             .snapshot_root = temp.path(),
+            .lock_path = paths.lock_path,
         };
         const auto rejected = OOCCleanupTransaction::begin_or_resume(
             prepared.pair_ownership, exact,
@@ -7236,7 +7271,8 @@ void test_legacy_cleanup_mutation_gate_defers_for_exact_pending() {
         CHECK(rejected.status == OOCCleanupStatus::ForeignReplacementPreserved);
         CHECK(!prepared.pair_ownership.spent());
         if (injection.expected_after_hook) {
-            CHECK(capture_namespace_tree(temp.path()) == *injection.expected_after_hook);
+            CHECK(capture_namespace_tree_while_lock_held(temp.path(), paths.lock_path) ==
+                  *injection.expected_after_hook);
         }
         CHECK(entry_exists_no_follow(paths.intent_pending_path));
         CHECK(!entry_exists_no_follow(paths.intent_path));
@@ -7272,6 +7308,7 @@ void test_legacy_cleanup_mutation_gate_defers_for_exact_pending() {
             .target = OOCCleanupTestOperation::MarkerRename,
             .handoff_path = paths.private_handoff_pending_path,
             .snapshot_root = temp.path(),
+            .lock_path = paths.lock_path,
         };
         const auto rejected = OOCCleanupTransaction::resume(
             base, OOCCleanupTestHooks{
@@ -7285,7 +7322,8 @@ void test_legacy_cleanup_mutation_gate_defers_for_exact_pending() {
         CHECK(injection.expected_after_hook.has_value());
         CHECK(rejected.status == OOCCleanupStatus::ForeignReplacementPreserved);
         if (injection.expected_after_hook) {
-            CHECK(capture_namespace_tree(temp.path()) == *injection.expected_after_hook);
+            CHECK(capture_namespace_tree_while_lock_held(temp.path(), paths.lock_path) ==
+                  *injection.expected_after_hook);
         }
         CHECK(entry_exists_no_follow(paths.staged_pending_path));
         CHECK(!entry_exists_no_follow(paths.staged_path));
@@ -7343,7 +7381,7 @@ void test_private_fresh_writer_permit_interrupt_is_non_mutating_and_retryable() 
         return;
     }
 
-    const auto before = capture_namespace_tree(temp.path());
+    const auto before = capture_namespace_tree_while_lock_held(temp.path(), paths.lock_path);
     PrivateLeaseStopOnceContext interruption{
         .target = OOCPrivateLeaseFaultPoint::FreshWriterPermitAcquired,
     };
@@ -7362,7 +7400,7 @@ void test_private_fresh_writer_permit_interrupt_is_non_mutating_and_retryable() 
     CHECK(rejected);
     CHECK(!writer.has_value());
     CHECK(!reservation.ownership->spent());
-    CHECK(capture_namespace_tree(temp.path()) == before);
+    CHECK(capture_namespace_tree_while_lock_held(temp.path(), paths.lock_path) == before);
     CHECK(!entry_exists_no_follow(paths.index_path));
     CHECK(!entry_exists_no_follow(paths.data_path));
     if (!rejected) {
@@ -7897,7 +7935,7 @@ void test_deferred_writer_live_lease_is_unreachable() {
                              OOCRelationWriter::PrivateLeaseMode::DeferCleanupHandoff);
     CHECK(reservation.ownership->spent());
     CHECK(writer.has_deferred_private_lease_ownership());
-    const auto before_take = capture_namespace_tree(temp.path());
+    const auto before_take = capture_namespace_tree_while_lock_held(temp.path(), paths.lock_path);
     bool live_take_rejected = false;
     try {
         (void)writer.take_deferred_private_lease_ownership();
@@ -7905,12 +7943,12 @@ void test_deferred_writer_live_lease_is_unreachable() {
         live_take_rejected = true;
     }
     CHECK(live_take_rejected);
-    CHECK(capture_namespace_tree(temp.path()) == before_take);
+    CHECK(capture_namespace_tree_while_lock_held(temp.path(), paths.lock_path) == before_take);
 
     const auto moved_from_remove =
         OOCCleanupTransaction::remove_private_lease(*reservation.ownership);
     CHECK(moved_from_remove.status == OOCCleanupStatus::InvalidRequest);
-    CHECK(capture_namespace_tree(temp.path()) == before_take);
+    CHECK(capture_namespace_tree_while_lock_held(temp.path(), paths.lock_path) == before_take);
 
     writer.abort();
     restore_deferred_private_lease(reservation, writer);
@@ -7947,6 +7985,7 @@ struct FreshWriterSameInodeSizeDriftContext final {
     OOCPrivateLeaseFaultPoint target = OOCPrivateLeaseFaultPoint::FreshIndexReserved;
     std::filesystem::path mutation_path;
     std::filesystem::path snapshot_root;
+    std::filesystem::path lock_path;
     std::optional<std::array<std::uint64_t, 3>> identity_before;
     std::optional<std::array<std::uint64_t, 3>> identity_after;
     std::optional<NamespaceTreeSnapshot> expected_failure_scene;
@@ -7998,7 +8037,8 @@ struct FreshWriterSameInodeSizeDriftContext final {
         context.appended = context.identity_before == context.identity_after &&
                            context.size_before < (std::numeric_limits<std::uint64_t>::max)() &&
                            context.size_after == context.size_before + 1;
-        context.expected_failure_scene = capture_namespace_tree(context.snapshot_root);
+        context.expected_failure_scene =
+            capture_namespace_tree_while_lock_held(context.snapshot_root, context.lock_path);
     } catch (...) {
         context.injection_failed = true;
         context.expected_failure_scene.reset();
@@ -8034,6 +8074,7 @@ void test_private_fresh_writer_authorized_gate_rejects_same_inode_size_drift() {
             .target = TARGETS[index],
             .mutation_path = mutation_path,
             .snapshot_root = temp.path(),
+            .lock_path = paths.lock_path,
         };
         bool rejected = false;
         std::optional<OOCRelationWriter> writer;
@@ -8059,7 +8100,8 @@ void test_private_fresh_writer_authorized_gate_rejects_same_inode_size_drift() {
         CHECK(!writer.has_value());
         CHECK(!reservation.ownership->spent());
         if (injection.expected_failure_scene) {
-            CHECK(capture_namespace_tree(temp.path()) == *injection.expected_failure_scene);
+            CHECK(capture_namespace_tree_while_lock_held(temp.path(), paths.lock_path) ==
+                  *injection.expected_failure_scene);
         }
         CHECK(entry_exists_no_follow(paths.lease_reserved_path));
         CHECK(entry_exists_no_follow(paths.lease_owned_path));
