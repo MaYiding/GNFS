@@ -69,16 +69,9 @@ public:
     /// division can tell whether the factor base still holds these entries.
     explicit TrialDivider(const FactorBase& fb)
         : fb_(fb), rational_storage_(storage_address(fb.rational())),
-          algebraic_storage_(storage_address(fb.algebraic())) {
-        rational_reciprocals_.reserve(fb_.rational().size());
-        for (const auto& prime : fb_.rational()) {
-            rational_reciprocals_.push_back(util::reciprocal_u32(prime.p));
-        }
-        algebraic_reciprocals_.reserve(fb_.algebraic().size());
-        for (const auto& prime : fb_.algebraic()) {
-            algebraic_reciprocals_.push_back(util::reciprocal_u32(prime.p));
-        }
-    }
+          algebraic_storage_(storage_address(fb.algebraic())),
+          rational_reciprocals_(reciprocals_of(fb.rational())),
+          algebraic_reciprocals_(reciprocals_of(fb.algebraic())) {}
 
     /// 对有理侧值进行试除
     /// @param value 有理侧值 |a - b*m|
@@ -423,6 +416,18 @@ private:
     template <typename Entry>
     [[nodiscard]] static std::uintptr_t storage_address(std::span<const Entry> entries) noexcept {
         return reinterpret_cast<std::uintptr_t>(entries.data());
+    }
+
+    /// floor(2^64 / p) of every entry, by entry index. The tables are const
+    /// members, so they are built here and not in the body of the constructor.
+    template <typename Entry>
+    [[nodiscard]] static std::vector<uint64_t> reciprocals_of(std::span<const Entry> entries) {
+        std::vector<uint64_t> reciprocals;
+        reciprocals.reserve(entries.size());
+        for (const auto& entry : entries) {
+            reciprocals.push_back(util::reciprocal_u32(entry.p));
+        }
+        return reciprocals;
     }
 
     /// Whether one side of the factor base still holds the entries that the
