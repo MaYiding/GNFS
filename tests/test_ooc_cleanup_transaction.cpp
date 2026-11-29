@@ -5396,29 +5396,35 @@ struct DeferredPublicationPermitHookContext final {
         return false;
     }
     context.invoked = true;
+    const char* step = "writer state";
     try {
         context.pair_escrowed =
             context.writer != nullptr && !context.writer->has_cleanup_ownership_receipt();
         context.writer_lease_owned =
             context.writer != nullptr && context.writer->has_deferred_private_lease_ownership();
         context.external_lease_spent = context.lease != nullptr && context.lease->spent();
+        step = "take cleanup ownership receipt";
         try {
             (void)context.writer->take_cleanup_ownership_receipt();
         } catch (const std::logic_error&) {
             context.take_rejected = true;
         }
+        step = "take deferred private lease ownership";
         try {
             (void)context.writer->take_deferred_private_lease_ownership();
         } catch (const std::logic_error&) {
             context.lease_take_rejected = true;
         }
+        step = "reentrant publication";
         try {
             (void)context.writer->finalize_and_publish_cleanup_handoff();
         } catch (const std::logic_error&) {
             context.reentrant_publication_rejected = true;
         }
+        step = "snapshot before the action";
         context.before_action =
             capture_namespace_tree_with_private_lease_lock(context.snapshot_root, context.paths);
+        step = "action";
         switch (context.action) {
         case DeferredPublicationPermitHookAction::Interrupt:
             break;
@@ -5435,9 +5441,16 @@ struct DeferredPublicationPermitHookContext final {
                 replace_private_control_leaf_same_bytes(context.paths.lease_owned_path);
             break;
         }
+        step = "snapshot after the action";
         context.after_action =
             capture_namespace_tree_with_private_lease_lock(context.snapshot_root, context.paths);
+    } catch (const std::exception& error) {
+        std::cerr << "deferred publication permit hook failed at " << step << ": " << error.what()
+                  << '\n';
+        context.hook_failed = true;
     } catch (...) {
+        std::cerr << "deferred publication permit hook failed at " << step
+                  << " with an exception that is not a std::exception\n";
         context.hook_failed = true;
     }
     return context.action == DeferredPublicationPermitHookAction::Interrupt;
