@@ -1289,3 +1289,40 @@ Auto 模式的落盘阈值，单位是字节，默认 $2^{31}$（2 GiB，约合 
   `tests/test_structured_filter_pipeline_120bit.cpp` 与
   `tests/test_candidate_batch_50d_sweep.cpp` 把变量钉为 `off` 以隔离各自的路由断言。
   没有测试通过 ENV 打开该开关。
+
+---
+
+## Linear Algebra Step Timings (Linear algebra timings)
+
+`Pipeline::matrix_phase()` 用 `std::chrono::steady_clock` 给 `solve_matrix()` 的六个步骤
+各量一次墙钟时间，在返回依赖之前发一行 `Info` 日志。它不是 `GNFS_*` 开关，也不改变任何
+计算：计时只在两个步骤之间读一次时钟。
+
+```text
+Linear algebra timings: build=<ms>ms trim=<ms>ms sge=<ms>ms block_lanczos=<ms>ms block_wiedemann=<ms>ms expand=<ms>ms rows=<n> cols=<n>
+```
+
+- **步骤**（`src/api/pipeline.cpp`，整型毫秒，向下取整）：
+  - `build`：建矩阵，从 `MatrixBuilderConfig` 起到
+    `emit_schirokauer_precision_fallbacks("")` 止。流式构建、structured 构建与向量构建
+    都算在内，建完后的统计与诊断输出（`matrix:`、`qc zero legendre count`、
+    `[mat-diag]`、Schirokauer 的两行）也计入。
+  - `trim`：行数超过列数的 1.3 倍时，从 `Trimming excess` 日志起，重建矩阵并输出裁剪
+    后的诊断；不需要裁剪时为 0。
+  - `sge`：`SGE::preprocess()` 及其后的 `SGE:` 与 `[mat-diag post-sge]` 诊断。
+  - `block_lanczos`：`BlockLanczos::find_dependencies()`。SGE 约简矩阵是薄矩阵，即行数
+    不大于列数时跳过，为 0。
+  - `block_wiedemann`：`BlockWiedemann` 的内存路线，或 `GNFS_LINALG_MMAP` 的落盘路线；
+    Block Lanczos 已经返回依赖时为 0。
+  - `expand`：依赖的校验与展开，`expand_solver_dependencies_checked()` 与
+    `retain_verified_dependencies()`。
+  - `rows`、`cols`：SGE 约简矩阵的行列数，即 Block Lanczos 与 Block Wiedemann 实际收到
+    的矩阵。`FactorStats` 的 `matrix_rows` 与 `matrix_cols` 是裁剪后、SGE 之前的矩阵。
+- **没走到的步骤**记 0。只有 `solve_matrix()` 走到阶段末尾才发这一行：
+  `build_matrix()` 在裁剪后返回，`GNFS_NO_THIN_SOLVE=1` 且矩阵没有 excess 时在更早处
+  返回，两者都不发。
+- **接入点**：`src/api/pipeline.cpp` 的 `Pipeline::matrix_phase()`，在 `deps=` 行之后、
+  `Linear algebra complete` 进度事件之前。
+- **测试**：`tests/test_api.cpp` 的 `test_pipeline_step_by_step` 核对这行日志出现一次；
+  `tests/test_ladder_diagnostics.cpp` 解析它。阶梯记录把它写进 `linalg_timings`，字段见
+  [testing-ci-policy.md](../testing-ci-policy.md)。
