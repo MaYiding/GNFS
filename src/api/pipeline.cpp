@@ -55,11 +55,14 @@
 #include <cstring> // strlen for SGE-OOC ENV string checks
 #include <exception>
 #include <filesystem>
+#include <iomanip>
 #include <limits>
+#include <locale>
 #include <memory>
 #include <numeric>
 #include <optional>
 #include <random>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -569,6 +572,21 @@ size_t scale_by_tenths_floor(size_t value, size_t tenths) noexcept {
     const auto elapsed =
         std::chrono::duration_cast<std::chrono::microseconds>(finish - start).count();
     return elapsed > 0 ? static_cast<uint64_t>(elapsed) : 0;
+}
+
+// Whole milliseconds between `start` and now.
+[[nodiscard]] long long elapsed_milliseconds(std::chrono::steady_clock::time_point start) noexcept {
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    return std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
+}
+
+// `seconds` with three decimals. The stream runs in the classic locale, so the
+// text keeps its ASCII decimal point under every process locale.
+[[nodiscard]] std::string fixed_seconds_text(double seconds) {
+    std::ostringstream os;
+    os.imbue(std::locale::classic());
+    os << std::fixed << std::setprecision(3) << seconds;
+    return os.str();
 }
 
 [[nodiscard]] uint64_t checked_add_u64(uint64_t lhs, uint64_t rhs) {
@@ -1924,6 +1942,36 @@ FactorBase Pipeline::build_factor_base_impl(const PolynomialContext& ctx,
 // Phase 3: Sieving and Relation Collection
 // ============================================================
 
+namespace {
+
+// The two summary logs that end the local sieve route of
+// Pipeline::sieve_and_collect_impl. The ladder test parses both
+// (tests/support/ladder_diagnostics.hpp), so their shapes are fixed:
+//   Sieve timings for <sq_count> special-q: generation=<s>s cofactor=<s>s
+//   Sieve thread-time: basis=<ms>ms lattice_params=<ms>ms init=<ms>ms
+//   small_primes=<ms>ms large_primes=<ms>ms collect=<ms>ms retries=<n>
+// The first line carries the wall-clock time of the two halves of every batch.
+// The second carries the lattice sieve steps of every batch worker added
+// together (sieve::SieveTimings), which is no wall-clock time of the stage.
+[[nodiscard]] std::string sieve_timings_message(size_t special_q_count, double generation_s,
+                                                double cofactor_s) {
+    return "Sieve timings for " + std::to_string(special_q_count) +
+           " special-q: generation=" + fixed_seconds_text(generation_s) +
+           "s cofactor=" + fixed_seconds_text(cofactor_s) + "s";
+}
+
+[[nodiscard]] std::string sieve_thread_time_message(const sieve::SieveTimings& timings) {
+    return "Sieve thread-time: basis=" + std::to_string(timings.basis_ms) +
+           "ms lattice_params=" + std::to_string(timings.lattice_params_ms) +
+           "ms init=" + std::to_string(timings.init_ms) +
+           "ms small_primes=" + std::to_string(timings.small_primes_ms) +
+           "ms large_primes=" + std::to_string(timings.large_primes_ms) +
+           "ms collect=" + std::to_string(timings.collect_ms) +
+           "ms retries=" + std::to_string(timings.retries);
+}
+
+} // namespace
+
 relation::RelationReductionResult Pipeline::sieve_and_collect(const PolynomialContext& ctx,
                                                               const FactorBase& fb,
                                                               SieveCollectionOptions options) {
@@ -2644,6 +2692,12 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
     stats_.special_q_batch_worker_limit =
         std::min(local_sieve_thread_budget, configured_batch_workers);
 
+    // The lattice sieve steps of every special-q of the local route, summed
+    // over all batch workers and all rounds. Each worker measures its own
+    // steps, so the sum is a wall-clock time per worker added together, not
+    // the wall-clock time of the stage; the summary log at the end reports it.
+    sieve::SieveTimings sieve_thread_time;
+
     int last_reduction_round = round_start;
     for (int round = round_start; round < adaptive_round_limit; ++round) {
         last_reduction_round = round;
@@ -2721,6 +2775,9 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
                     std::chrono::duration<double>(std::chrono::high_resolution_clock::now() -
                                                   candidate_generation_started)
                         .count();
+                for (const auto& sieve_result : batch_sieve_results) {
+                    sieve_thread_time.accumulate(sieve_result.timings);
+                }
 
                 size_t generated_candidates = 0;
                 for (const auto& sieve_result : batch_sieve_results) {
@@ -3056,6 +3113,12 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
                  " (full=" + std::to_string(coll_stats.full_relations) +
                  " 1lp=" + std::to_string(coll_stats.partial_1lp) +
                  " 2lp=" + std::to_string(coll_stats.partial_2lp) + ")");
+    // The summary of the stage: the wall-clock time of its two halves, then
+    // the lattice sieve steps summed over the batch workers.
+    emit_log(LogLevel::Info, Phase::Sieving,
+             sieve_timings_message(sq_count, stats_.timings.candidate_generation_s,
+                                   stats_.timings.candidate_cofactor_s));
+    emit_log(LogLevel::Info, Phase::Sieving, sieve_thread_time_message(sieve_thread_time));
 
     // Emit BrentPollardRho stats when the ENV-gated path is enabled.
     // `tried==0` if either ENV is unset or every candidate took the SQUFOF
@@ -3377,6 +3440,42 @@ Pipeline::MatrixResult Pipeline::solve_matrix(relation::RelationReductionResult&
     return matrix_phase(reduction, fb, ctx, true);
 }
 
+namespace {
+
+// Wall-clock time of the steps of one solve of Pipeline::matrix_phase, in
+// whole milliseconds. The steps follow the order of the phase: the matrix
+// build with its diagnostics, the trim of the excess rows, the structured
+// Gaussian elimination (SGE), Block Lanczos, Block Wiedemann, and the
+// validation and expansion of the dependencies. A step that the phase skipped
+// stays at zero.
+struct LinalgStepTimings final {
+    long long build_ms = 0;
+    long long trim_ms = 0;
+    long long sge_ms = 0;
+    long long block_lanczos_ms = 0;
+    long long block_wiedemann_ms = 0;
+    long long expand_ms = 0;
+};
+
+// The summary that Pipeline::matrix_phase logs before a solve returns. The
+// ladder test parses the text (tests/support/ladder_diagnostics.hpp), so its
+// shape is fixed:
+//   Linear algebra timings: build=<ms>ms trim=<ms>ms sge=<ms>ms
+//   block_lanczos=<ms>ms block_wiedemann=<ms>ms expand=<ms>ms rows=<n> cols=<n>
+// `rows` and `cols` count the SGE-reduced matrix that the solvers received.
+[[nodiscard]] std::string linalg_timings_message(const LinalgStepTimings& timings,
+                                                 size_t reduced_rows, size_t reduced_cols) {
+    return "Linear algebra timings: build=" + std::to_string(timings.build_ms) +
+           "ms trim=" + std::to_string(timings.trim_ms) +
+           "ms sge=" + std::to_string(timings.sge_ms) +
+           "ms block_lanczos=" + std::to_string(timings.block_lanczos_ms) +
+           "ms block_wiedemann=" + std::to_string(timings.block_wiedemann_ms) +
+           "ms expand=" + std::to_string(timings.expand_ms) +
+           "ms rows=" + std::to_string(reduced_rows) + " cols=" + std::to_string(reduced_cols);
+}
+
+} // namespace
+
 Pipeline::MatrixResult Pipeline::matrix_phase(relation::RelationReductionResult& reduction,
                                               const FactorBase& fb, const PolynomialContext& ctx,
                                               bool solve_dependencies) {
@@ -3450,6 +3549,11 @@ Pipeline::MatrixResult Pipeline::matrix_phase(relation::RelationReductionResult&
         structured_route ? nullptr : &reduction.corpus.borrow_in_memory();
     std::vector<size_t> legacy_trim_order;
     std::vector<Relation> legacy_result_slots;
+
+    // The wall-clock time of each step of the phase, for the summary log that
+    // ends a solve. A build without dependencies returns before that log.
+    LinalgStepTimings step_timings;
+    const auto build_started = std::chrono::steady_clock::now();
 
     // Matrix builder config
     linalg::MatrixBuilderConfig mb_config;
@@ -3625,6 +3729,7 @@ Pipeline::MatrixResult Pipeline::matrix_phase(relation::RelationReductionResult&
         }
     };
     emit_schirokauer_precision_fallbacks("");
+    step_timings.build_ms += elapsed_milliseconds(build_started);
 
     if (solve_dependencies && !matrix_stats.has_excess()) {
         // BACKLOG #80 step 7 (2026-05-17): thin matrix (m ≤ n) now solved by
@@ -3651,6 +3756,7 @@ Pipeline::MatrixResult Pipeline::matrix_phase(relation::RelationReductionResult&
     // causes orthogonality breakdown); (2) SGE ineffectiveness (avg column weight
     // is too high for w1/w2 elimination).
     // Target: 1.1× cols for optimal SGE + BL. CADO-NFS typically uses 5-10% excess.
+    const auto trim_started = std::chrono::steady_clock::now();
     if (matrix_stats.num_rows > scale_by_tenths_floor(matrix_stats.num_cols, 13)) {
         const size_t target_rows = scale_by_tenths_floor(matrix_stats.num_cols, 11);
         emit_log(LogLevel::Info, Phase::LinearAlgebra,
@@ -3743,6 +3849,7 @@ Pipeline::MatrixResult Pipeline::matrix_phase(relation::RelationReductionResult&
         // the one that describes the rows the solver sees.
         emit_schirokauer_precision_fallbacks(" post-trim");
     }
+    step_timings.trim_ms += elapsed_milliseconds(trim_started);
 
     // This is the final full matrix handed to SGE and retained in
     // MatrixResult. Emit after deterministic trimming so the stable record is
@@ -3761,6 +3868,7 @@ Pipeline::MatrixResult Pipeline::matrix_phase(relation::RelationReductionResult&
         return finish_matrix_result({});
     }
 
+    const auto sge_started = std::chrono::steady_clock::now();
     // SGE preprocessing
     emit_progress(Phase::LinearAlgebra, "SGE preprocessing");
     linalg::SGEConfig sge_config;
@@ -3808,10 +3916,12 @@ Pipeline::MatrixResult Pipeline::matrix_phase(relation::RelationReductionResult&
         emit_log(LogLevel::Info, Phase::LinearAlgebra, std::string(buf));
         std::fprintf(stderr, "%s\n", buf);
     }
+    step_timings.sge_ms += elapsed_milliseconds(sge_started);
 
     const bool sge_thin = sge_red.num_rows() <= sge_red.num_cols();
     std::vector<std::vector<bool>> dependencies;
 
+    const auto block_lanczos_started = std::chrono::steady_clock::now();
     if (!sge_thin) {
         // Block Lanczos (primary solver)
         emit_progress(Phase::LinearAlgebra, "Block Lanczos");
@@ -3822,9 +3932,11 @@ Pipeline::MatrixResult Pipeline::matrix_phase(relation::RelationReductionResult&
                  "SGE-reduced matrix is thin (" + std::to_string(sge_red.num_rows()) +
                      "<=" + std::to_string(sge_red.num_cols()) + ") — skip BL, try BW directly");
     }
+    step_timings.block_lanczos_ms += elapsed_milliseconds(block_lanczos_started);
 
     // If BL didn't find deps, or matrix is thin, use streaming Block Wiedemann.
     // BW works for any matrix size with O(m) memory.
+    const auto block_wiedemann_started = std::chrono::steady_clock::now();
     if (dependencies.empty()) {
         if (!sge_thin) {
             emit_log(LogLevel::Warn, Phase::LinearAlgebra,
@@ -3881,7 +3993,9 @@ Pipeline::MatrixResult Pipeline::matrix_phase(relation::RelationReductionResult&
             dependencies = bw_solver.find_dependencies(sge_red);
         }
     }
+    step_timings.block_wiedemann_ms += elapsed_milliseconds(block_wiedemann_started);
 
+    const auto expand_started = std::chrono::steady_clock::now();
     // Expand all dependencies back to original matrix after validating the
     // complete SGE provenance transform exactly once for this solver batch.
     dependencies = detail::expand_solver_dependencies_checked(sge_result, dependencies,
@@ -3895,6 +4009,7 @@ Pipeline::MatrixResult Pipeline::matrix_phase(relation::RelationReductionResult&
         [this](LogLevel level, Phase phase, const std::string& message) {
             emit_log(level, phase, message);
         });
+    step_timings.expand_ms += elapsed_milliseconds(expand_started);
 
     stats_.dependencies_found = dependencies.size();
 
@@ -3904,6 +4019,8 @@ Pipeline::MatrixResult Pipeline::matrix_phase(relation::RelationReductionResult&
     emit_log(LogLevel::Info, Phase::LinearAlgebra,
              "deps=" + std::to_string(dependencies.size()) +
                  " time=" + std::to_string(stats_.timings.linalg_s) + "s");
+    emit_log(LogLevel::Info, Phase::LinearAlgebra,
+             linalg_timings_message(step_timings, sge_red.num_rows(), sge_red.num_cols()));
     emit_progress(Phase::LinearAlgebra, "Linear algebra complete", 1.0);
 
     return finish_matrix_result(std::move(dependencies));
@@ -3939,12 +4056,6 @@ struct SqrtAttemptTimings final {
     long long algebraic_ms = 0;
     long long gcd_ms = 0;
 };
-
-// Whole milliseconds between `start` and now.
-[[nodiscard]] long long elapsed_milliseconds(std::chrono::steady_clock::time_point start) noexcept {
-    const auto elapsed = std::chrono::steady_clock::now() - start;
-    return std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
-}
 
 // The timing record that Pipeline::extract_factors logs once a dependency
 // attempt ended, whether or not it yielded factors. The ladder test parses the

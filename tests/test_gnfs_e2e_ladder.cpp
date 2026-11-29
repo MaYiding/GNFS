@@ -54,6 +54,16 @@
 // sqrt_attempt_timings, so the time of the square root stage splits by
 // dependency and by step.
 //
+// The same callback keeps the timings of the sieve stage and of the linear
+// algebra phase. The local sieve route ends with two Info logs: the
+// wall-clock time of candidate generation and of candidate cofactorization
+// over every batch, and the lattice sieve steps of every batch worker added
+// together, which is a sum of wall-clock times and no wall-clock time of the
+// stage. A solve ends with one Info log of the wall-clock time of its steps
+// and of the dimensions of the SGE-reduced matrix. The record keeps the
+// latest of each as sieve_timings and linalg_timings, so the time of both
+// stages splits by step.
+//
 // A heartbeat thread prints one line on stderr per minute while run() is in
 // progress:
 //
@@ -326,9 +336,10 @@ private:
 }
 
 // Counts the structured-route records that the log callback observes, keeps
-// the failure evidence and the step timings of the square root stage,
-// remembers the root of the polynomial that run() selected, and tracks the
-// attempts of the factor extraction from the progress callback.
+// the failure evidence and the step timings of the square root stage, keeps
+// the timings of the sieve stage and of the linear algebra phase, remembers
+// the root of the polynomial that run() selected, and tracks the attempts of
+// the factor extraction from the progress callback.
 class RouteEvidence final {
 public:
     // `force_couveignes` is set when GNFS_FORCE_COUVEIGNES=1 makes the
@@ -346,6 +357,8 @@ public:
         observe_polynomial_root(entry);
         observe_sqrt_failure(entry);
         observe_sqrt_timings(entry);
+        observe_sieve_timings(entry);
+        observe_linalg_timings(entry);
     }
 
     void observe(const ProgressInfo& info) {
@@ -407,6 +420,27 @@ public:
         return sqrt_attempt_timings_;
     }
 
+    // The timings of the two halves of the sieve stage, from the latest
+    // summary that the pipeline logged. Disengaged when it logged none.
+    [[nodiscard]] std::optional<diag::SieveStageTimings> sieve_stage_timings() const {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        return sieve_stage_timings_;
+    }
+
+    // The lattice sieve steps of the latest summary of the sieve stage, summed
+    // over the batch workers. Disengaged when the pipeline logged none.
+    [[nodiscard]] std::optional<diag::SieveThreadTime> sieve_thread_time() const {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        return sieve_thread_time_;
+    }
+
+    // The timings of the latest solve of the linear algebra phase. Disengaged
+    // when the pipeline logged none.
+    [[nodiscard]] std::optional<diag::LinalgTimings> linalg_timings() const {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        return linalg_timings_;
+    }
+
 private:
     // Keeps the root of the "m=<root> time=..." line. The caller holds the
     // mutex.
@@ -459,6 +493,30 @@ private:
         }
     }
 
+    // Keeps the two summary logs of the sieve stage, each in the latest form
+    // that the pipeline logged it. Any other log stays unrecorded. The caller
+    // holds the mutex.
+    void observe_sieve_timings(const LogEntry& entry) {
+        const auto stage = diag::parse_sieve_timings_log(entry);
+        if (stage.has_value()) {
+            sieve_stage_timings_ = *stage;
+            return;
+        }
+        const auto thread = diag::parse_sieve_thread_time_log(entry);
+        if (thread.has_value()) {
+            sieve_thread_time_ = *thread;
+        }
+    }
+
+    // Keeps the summary log of the latest solve of the linear algebra phase.
+    // Any other log stays unrecorded. The caller holds the mutex.
+    void observe_linalg_timings(const LogEntry& entry) {
+        const auto timings = diag::parse_linalg_timings_log(entry);
+        if (timings.has_value()) {
+            linalg_timings_ = *timings;
+        }
+    }
+
     mutable std::mutex mutex_;
     size_t structured_filter_records_ = 0;
     size_t structured_matrix_records_ = 0;
@@ -466,6 +524,9 @@ private:
     std::array<size_t, diag::kSqrtFailureCategoryCount> sqrt_failure_counts_{};
     std::vector<std::string> sqrt_failure_samples_;
     std::vector<diag::SqrtAttemptTimings> sqrt_attempt_timings_;
+    std::optional<diag::SieveStageTimings> sieve_stage_timings_;
+    std::optional<diag::SieveThreadTime> sieve_thread_time_;
+    std::optional<diag::LinalgTimings> linalg_timings_;
     diag::SqrtAttemptTracker tracker_;
     bool force_couveignes_ = false;
 };
@@ -621,6 +682,12 @@ struct LadderRecord final {
     // The step timings of each attempt of the factor extraction, in the order
     // in which the attempts ended.
     std::vector<diag::SqrtAttemptTimings> sqrt_attempt_timings;
+    // The two summary logs of the latest sieve stage, disengaged when the run
+    // logged none, and the summary log of the latest solve of the linear
+    // algebra phase.
+    std::optional<diag::SieveStageTimings> sieve_stage_timings;
+    std::optional<diag::SieveThreadTime> sieve_thread_time;
+    std::optional<diag::LinalgTimings> linalg_timings;
     PolynomialMod2Evidence polynomial_mod2;
     // The XOR-pair fallback of the factor extraction started, and how many
     // pairs it tried. dependencies_succeeded_before_pairwise_xor is true when
@@ -643,6 +710,9 @@ void capture_measurements(LadderRecord& record, const StageRecorder& recorder,
     record.sqrt_failure_counts = evidence.sqrt_failure_counts();
     record.sqrt_failure_samples = evidence.sqrt_failure_samples();
     record.sqrt_attempt_timings = evidence.sqrt_attempt_timings();
+    record.sieve_stage_timings = evidence.sieve_stage_timings();
+    record.sieve_thread_time = evidence.sieve_thread_time();
+    record.linalg_timings = evidence.linalg_timings();
     record.pairwise_xor_attempted = evidence.pairwise_xor_attempted();
     record.pairwise_xor_dependencies_tried = evidence.pairwise_xor_dependencies_tried();
     record.peak_rss_bytes = gnfs::util::process_memory_snapshot().lifetime_peak_rss_bytes;
@@ -851,7 +921,8 @@ void verify_fixture(const CliOptions& options) {
 
 // Runs the forced-GNFS factorization and fills the measurement part of the
 // record. A pipeline exception still leaves the stage timings, the
-// structured-route counts, the square-root evidence, and the peak RSS in the
+// structured-route counts, the square-root evidence, the sieve and linear
+// algebra summaries that the pipeline logged so far, and the peak RSS in the
 // record.
 FactorResult run_ladder(const CliOptions& options, LadderRecord& record) {
     const Integer n(options.fixture->n);
@@ -1058,6 +1129,41 @@ void append_sqrt_attempt_timings(std::ostream& os,
     os << ']';
 }
 
+// Appends the timings of the sieve stage as one object, or null when the run
+// logged only one of its two summary logs or none. The seconds keep the three
+// decimals of the log; the lattice sieve steps are the sums over the batch
+// workers, in milliseconds.
+void append_sieve_timings(std::ostream& os, const std::optional<diag::SieveStageTimings>& stage,
+                          const std::optional<diag::SieveThreadTime>& thread) {
+    if (!stage.has_value() || !thread.has_value()) {
+        os << "null";
+        return;
+    }
+    os << "{\"generation_s\":" << seconds_text(stage->generation_s)
+       << ",\"cofactor_s\":" << seconds_text(stage->cofactor_s)
+       << ",\"thread_basis_ms\":" << thread->basis_ms
+       << ",\"thread_lattice_params_ms\":" << thread->lattice_params_ms
+       << ",\"thread_init_ms\":" << thread->init_ms
+       << ",\"thread_small_primes_ms\":" << thread->small_primes_ms
+       << ",\"thread_large_primes_ms\":" << thread->large_primes_ms
+       << ",\"thread_collect_ms\":" << thread->collect_ms << ",\"retries\":" << thread->retries
+       << ",\"special_q\":" << stage->special_q << '}';
+}
+
+// Appends the timings of the linear algebra phase as one object, or null when
+// the run logged no solve. Every time is in milliseconds.
+void append_linalg_timings(std::ostream& os, const std::optional<diag::LinalgTimings>& timings) {
+    if (!timings.has_value()) {
+        os << "null";
+        return;
+    }
+    os << "{\"build_ms\":" << timings->build_ms << ",\"trim_ms\":" << timings->trim_ms
+       << ",\"sge_ms\":" << timings->sge_ms << ",\"block_lanczos_ms\":" << timings->block_lanczos_ms
+       << ",\"block_wiedemann_ms\":" << timings->block_wiedemann_ms
+       << ",\"expand_ms\":" << timings->expand_ms << ",\"sge_rows\":" << timings->sge_rows
+       << ",\"sge_cols\":" << timings->sge_cols << '}';
+}
+
 // Appends the polynomial evidence as one object. A property that the
 // evidence could not determine appears as null.
 void append_polynomial_mod2(std::ostream& os, const PolynomialMod2Evidence& evidence) {
@@ -1169,6 +1275,10 @@ void emit_record(std::ostream& os, const LadderRecord& record) {
     append_text_array(os, record.sqrt_failure_samples);
     os << ",\"sqrt_attempt_timings\":";
     append_sqrt_attempt_timings(os, record.sqrt_attempt_timings);
+    os << ",\"sieve_timings\":";
+    append_sieve_timings(os, record.sieve_stage_timings, record.sieve_thread_time);
+    os << ",\"linalg_timings\":";
+    append_linalg_timings(os, record.linalg_timings);
     os << ",\"polynomial_mod2\":";
     append_polynomial_mod2(os, record.polynomial_mod2);
     os << ",\"pairwise_xor_attempted\":" << (record.pairwise_xor_attempted ? "true" : "false")

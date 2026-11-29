@@ -822,6 +822,7 @@ void test_integration_smoke() {
 //   - ON ≥ 0.95 × OFF total candidates (no degradation)
 //   - No duplicate (a, b) pairs within any one special-Q result
 //   - When ON: rescue rate > 0 on at least one SQ (telemetry sanity)
+//   - SieveResult::timings counts every retry, and none with the manager off
 
 void test_lattice_sieve_integration() {
     std::cout << "test_lattice_sieve_integration ... ";
@@ -865,6 +866,7 @@ void test_lattice_sieve_integration() {
     // ── Baseline: adaptive OFF ────────────────────────────────────────
     clear_env();
     size_t off_total = 0;
+    SieveTimings off_timings{};
     {
         sieve::LatticeSieve sieve(ctx, fb, sieve_params);
         sieve.set_region(region);
@@ -878,8 +880,12 @@ void test_lattice_sieve_integration() {
                 break;
             auto r = sieve.sieve_special_q(*sq);
             off_total += r.candidates.size();
+            off_timings.accumulate(r.timings);
         }
     }
+    // The step timings of every special-q add up, and a disabled manager
+    // never retries.
+    TEST_ASSERT(off_timings.retries == 0);
 
     // ── Adaptive ON: tuned threshold so most SQs trigger AND at least
     //    one rescue lands.  Sieve average density on this fixture is
@@ -891,6 +897,7 @@ void test_lattice_sieve_integration() {
     setenv("GNFS_ADAPTIVE_LATTICE_MAX_RETRIES", "2", 1);
 
     size_t on_total = 0;
+    SieveTimings on_timings{};
     sieve::AdaptiveLatticeStats::Snapshot on_snap{};
     {
         sieve::LatticeSieve sieve(ctx, fb, sieve_params);
@@ -905,6 +912,7 @@ void test_lattice_sieve_integration() {
                 break;
             auto r = sieve.sieve_special_q(*sq);
             on_total += r.candidates.size();
+            on_timings.accumulate(r.timings);
             std::set<std::pair<int64_t, uint64_t>> sq_pairs;
             for (auto& c : r.candidates) {
                 // (a, b) pair invariant: gcd=1, b>0 (also checked inside collect_candidates)
@@ -926,6 +934,9 @@ void test_lattice_sieve_integration() {
     // intentionally per-SQ above because different SQ lattices may overlap.
     TEST_ASSERT(on_snap.special_qs_processed == NUM_SQ);
     TEST_ASSERT(on_snap.retries_attempted > 0); // threshold is so low retries will fire
+    // Every retry sieved the region again, so the results count it, whether or
+    // not the retry replaced the first pass.
+    TEST_ASSERT(on_timings.retries == on_snap.retries_attempted);
 
     std::cout << "PASS (off=" << off_total << " on=" << on_total
               << " sqs=" << on_snap.special_qs_processed << " retries=" << on_snap.retries_attempted
