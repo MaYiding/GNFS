@@ -340,15 +340,16 @@ The PR CI intentionally has three layers:
      directory to the linker and saves it with `actions/cache`, because the
      ThinLTO links of the 279 executables still take about seven and a half
      minutes when ccache answers every compile.
-   - Windows Release runs `instant` plus the targeted fast
-     `BWKrylovMmapIntegration` contract. This required end-to-end witness
-     exercises the real Win32 raw-mapping and compressed positioned-I/O paths
-     through Block Wiedemann.
+   - Windows Release runs `instant` and `fast`. The fast tier includes the
+     targeted fast `BWKrylovMmapIntegration` contract. This required end-to-end
+     witness exercises the real Win32 raw-mapping and compressed positioned-I/O
+     paths through Block Wiedemann.
    - Windows Release also runs `scripts/release_smoke.py` on the `gnfs.exe`
      it builds, with the same three cases as Release Readiness below. With
      MSVC, `gnfs.exe` is the only executable linked with `/LTCG`, because the
-     tests link plain objects, and the `instant` tier holds none of the tests
-     that keep LTO with GCC and Clang. The `instant` CLI contract launches
+     tests link plain objects. Among the tests that keep LTO with GCC and
+     Clang, the `instant` and `fast` tiers hold only `test_gnfs_progressive`.
+     The `instant` CLI contract launches
      `gnfs.exe` only with small inputs for protocol checks, so the smoke
      step is the only CI run that takes the MSVC product binary through SIQS
      and GNFS.
@@ -409,7 +410,7 @@ not run during the launch. Linux deterministically forces the `/proc/self/fd`
 fallback and separately proves that an unavailable close-all mechanism fails
 closed before exec. Windows 10 / Server 2016 and newer use the atomic Job-list
 creation attribute; unsupported systems fail before starting a child. Required
-Windows MSVC runs the `instant` contract, and release readiness separately
+Windows MSVC runs the `instant` and `fast` contracts, and release readiness separately
 builds and runs it with the pinned MSYS2 UCRT64 MinGW toolchain. The `fast`
 `HarnessProcessTreeTimeout` contract adds the POSIX zsh integration witness for
 both generic wrapper modes and for HUP, INT, and TERM cancellation after

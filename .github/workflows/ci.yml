@@ -76,12 +76,12 @@ jobs:
             ctest_parallel: 2
             timeout_minutes: 45
             experimental: true
-          # ── Windows MSVC (required instant coverage; vcpkg-based GMP) ──
+          # ── Windows MSVC (required instant and fast coverage; vcpkg-based GMP) ──
           - os: windows-latest
             platform_label: Windows x86_64 (msvc, Release)
             build_type: Release
             cxx_compiler: ''
-            test_labels: 'instant'
+            test_labels: 'instant|fast'
             ctest_parallel: 2
             build_parallel: 4
             timeout_minutes: 75
