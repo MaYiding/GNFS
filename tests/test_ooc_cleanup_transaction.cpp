@@ -2260,19 +2260,42 @@ void check_entries_equivalent(const std::filesystem::path& first,
                               const std::filesystem::path& second) {
     std::error_code error;
     bool equivalent = false;
+    bool compared = false;
 #ifdef _WIN32
     // std::filesystem::equivalent opens both entries without backup semantics,
-    // which Windows denies for a directory or for a symlink to one. Two
-    // directories are compared by the identity the library reads itself; that
-    // reader rejects a regular entry, so it is used for directories only.
-    if (std::filesystem::is_directory(first) && std::filesystem::is_directory(second)) {
-        const auto first_directory =
-            gnfs::relation::ooc_cleanup_detail::inspect_directory_identity_locked(first);
-        const auto second_directory =
-            gnfs::relation::ooc_cleanup_detail::inspect_directory_identity_locked(second);
-        equivalent = first_directory.has_value() && second_directory.has_value() &&
-                     *first_directory == *second_directory;
-    } else
+    // which Windows denies for a directory and for a symlink to one; even the
+    // status of such a symlink is denied. A symlink is therefore compared by
+    // the target it stores, without resolving it. Two directories are compared
+    // by the identity the library reads itself; that reader rejects a regular
+    // entry, so it is used for directories only, and a failed read falls back
+    // to std::filesystem::equivalent.
+    std::error_code probe;
+    const bool first_link =
+        std::filesystem::is_symlink(std::filesystem::symlink_status(first, probe));
+    const bool second_link =
+        !probe && std::filesystem::is_symlink(std::filesystem::symlink_status(second, probe));
+    if (!probe && (first_link || second_link)) {
+        const auto& link = first_link ? first : second;
+        const auto& other = first_link ? second : first;
+        const auto stored = std::filesystem::read_symlink(link, probe);
+        equivalent = !probe && stored.lexically_normal() == other.lexically_normal();
+        compared = true;
+    } else if (!probe && std::filesystem::is_directory(first, probe) &&
+               std::filesystem::is_directory(second, probe)) {
+        try {
+            const auto first_directory =
+                gnfs::relation::ooc_cleanup_detail::inspect_directory_identity_locked(first);
+            const auto second_directory =
+                gnfs::relation::ooc_cleanup_detail::inspect_directory_identity_locked(second);
+            equivalent = first_directory.has_value() && second_directory.has_value() &&
+                         *first_directory == *second_directory;
+            compared = true;
+        } catch (const std::exception& failure) {
+            std::cerr << "directory identity unavailable for " << first << " and " << second << ": "
+                      << failure.what() << "; comparing with std::filesystem::equivalent\n";
+        }
+    }
+    if (!compared)
 #endif
     {
         equivalent = std::filesystem::equivalent(first, second, error);
