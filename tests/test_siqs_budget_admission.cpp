@@ -19,6 +19,8 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
+#include <vector>
 
 namespace {
 std::atomic<bool> observing{false};
@@ -54,7 +56,7 @@ std::array<std::thread::id, max_recorded> worker_threads{};
 size_t worker_thread_count = 0;
 size_t worker_threads_beyond_limit = 0;
 
-// The three functions below run with record_mutex held.
+// Call the next two functions with record_mutex held.
 void record_request(RequestSizes& sizes, size_t bytes) {
     for (size_t i = 0; i < sizes.distinct; ++i) {
         if (sizes.bytes[i] == bytes) {
@@ -149,6 +151,49 @@ public:
     ScopedObserver(const ScopedObserver&) = delete;
     ScopedObserver& operator=(const ScopedObserver&) = delete;
 };
+
+// Byte size of the single request that one statement makes on the calling
+// thread. The statement receives a sink that keeps its allocation observable,
+// so that no optimizer drops the allocation.
+template <class Statement> size_t sole_request_bytes(Statement&& statement) {
+    const size_t saved_caller_bytes = caller_bytes;
+    const auto saved_pause = pause_caller_until;
+    caller_bytes = 0;
+    pause_caller_until = {};
+    void* volatile sink = nullptr;
+    size_t bytes = 0;
+    {
+        // The default observer records and never fails.
+        ScopedObserver observer;
+        std::forward<Statement>(statement)(sink);
+        const std::lock_guard<std::mutex> lock(record_mutex);
+        const RequestSizes& recorded = caller_sizes;
+        GNFS_TEST_CHECK(recorded.distinct == 1);
+        GNFS_TEST_CHECK(recorded.requests[0] == 1 && recorded.beyond_limit == 0);
+        bytes = recorded.bytes[0];
+    }
+    static_cast<void>(sink);
+    pause_caller_until = saved_pause;
+    caller_bytes = saved_caller_bytes;
+    return bytes;
+}
+
+// Byte size that std::vector<T>::reserve(count) requests.
+template <class T> size_t reserve_bytes(size_t count) {
+    return sole_request_bytes([&](void* volatile& sink) {
+        std::vector<T> probe;
+        probe.reserve(count);
+        sink = probe.data();
+    });
+}
+
+// Byte size that std::vector<T>(count, T()) requests.
+template <class T> size_t fill_bytes(size_t count) {
+    return sole_request_bytes([&](void* volatile& sink) {
+        std::vector<T> probe(count, T{});
+        sink = probe.data();
+    });
+}
 
 size_t occurrences(std::string_view text, std::string_view token) {
     size_t count = 0;
@@ -271,6 +316,28 @@ int run() {
     }
     GNFS_TEST_CHECK(caller_requests.load() == 1);
 
+    // A fault targets the byte size that the standard allocator requests for
+    // one statement of the product. That size is measured, never computed as
+    // count * sizeof(T): the allocator may request more, and MSVC's does. On
+    // x64 it pads a request of 4096 bytes or more to 32-byte alignment (STL
+    // <xmemory>: _Big_allocation_threshold, then _Allocate_manually_vector_aligned
+    // adds sizeof(void*) + 32 - 1 bytes). Each probe below repeats a product
+    // statement with its element type and count.
+    const size_t fb_size = static_cast<size_t>(params.fb_size) + 1;
+    const size_t target_usable = fb_size + 50;
+    // fb.reserve(count + 1) in build_factor_base_until.
+    const size_t factor_base_bytes = reserve_bytes<FBPrime>(fb_size);
+    // all_relations.reserve(target_usable * 10) in factor_once_impl.
+    const size_t corpus_bytes = reserve_bytes<SIQSRelation>(target_usable * 10);
+    // local_relations.reserve(target_usable) in the sieve worker.
+    const size_t local_relation_bytes = reserve_bytes<SIQSRelation>(target_usable);
+    // exp_buf(params.fb_size + 100, 0) in the sieve worker.
+    const size_t exponent_bytes = fill_bytes<uint8_t>(static_cast<size_t>(params.fb_size) + 100);
+    // sieve_buf.reserve(params.sieve_half * 2) in the sieve worker.
+    worker_bytes = reserve_bytes<uint8_t>(static_cast<size_t>(params.sieve_half) * 2);
+    // factor_base_primes.reserve(fb.size()) in the shadow proof.
+    const size_t shadow_prime_bytes = reserve_bytes<uint32_t>(fb_size);
+
     using Stop = MultiplierPortfolioStop;
     constexpr struct {
         int elapsed_seconds;
@@ -311,13 +378,11 @@ int run() {
     }
 
     // A worker failure still takes precedence if its join crosses the deadline.
-    const size_t fb_size = static_cast<size_t>(params.fb_size) + 1;
-    worker_bytes = static_cast<size_t>(params.sieve_half) * 2;
     for (const bool fail_caller : {true, false}) {
         const FactorAttemptContext context{Clock::now(), 1, false, 3, params};
         if (!fail_caller)
             pause_failure_until = context.started + std::chrono::seconds(context.max_seconds);
-        const size_t target_bytes = fail_caller ? fb_size * sizeof(FBPrime) : worker_bytes;
+        const size_t target_bytes = fail_caller ? factor_base_bytes : worker_bytes;
         const auto outcome = [&] {
             ScopedObserver observer(target_bytes, fail_caller);
             return factor_multiplier_portfolio(n, SIQSShadowProofMode::off, context, 3);
@@ -326,7 +391,7 @@ int run() {
         // Leave the requests in the log before the check throws.
         if (!allocation_failure_triggered.load())
             report_untriggered_failure("worker failure precedence", fail_caller, target_bytes,
-                                       fb_size + 50, fb_size * sizeof(FBPrime));
+                                       target_usable, fb_size * sizeof(FBPrime));
         GNFS_TEST_CHECK(allocation_failure_triggered.load());
         GNFS_TEST_CHECK(outcome.attempts_started == 1 && outcome.stop == Stop::attempt_exception &&
                         !outcome.result && outcome.failure && !outcome.attempts[0].terminal);
@@ -345,11 +410,9 @@ int run() {
         size_t allocation;
         FactorAttemptTerminal terminal;
         bool observe_committed;
-    } stages[] = {
-        {fb_size * sizeof(FBPrime), FactorAttemptTerminal::factor_base_budget_exhausted, false},
-        {(fb_size + 50) * 10 * sizeof(SIQSRelation), FactorAttemptTerminal::sieve_budget_exhausted,
-         false},
-        {fb_size * sizeof(uint32_t), FactorAttemptTerminal::shadow_budget_exhausted, true}};
+    } stages[] = {{factor_base_bytes, FactorAttemptTerminal::factor_base_budget_exhausted, false},
+                  {corpus_bytes, FactorAttemptTerminal::sieve_budget_exhausted, false},
+                  {shadow_prime_bytes, FactorAttemptTerminal::shadow_budget_exhausted, true}};
     for (const auto& stage : stages) {
         caller_bytes = stage.allocation;
         ScopedStderrCapture capture;
@@ -373,7 +436,7 @@ int run() {
 
     // Match the native initial relation reserve and each worker's sieve buffer.
     // The unexpired native control below verifies both observations still fire.
-    caller_bytes = (fb_size + 50) * 10 * sizeof(SIQSRelation);
+    caller_bytes = corpus_bytes;
     {
         ScopedObserver observer;
         void* memory = ::operator new(caller_bytes);
@@ -431,10 +494,9 @@ int run() {
 
     // The independent test process must catch actual native worker allocation
     // failures before any observe/prefer terminal record is committed. Each
-    // size is derived from the fixture; no hardware worker count is assumed.
-    for (const size_t failure_bytes :
-         {(static_cast<size_t>(params.fb_size) + 1 + 50) * sizeof(SIQSRelation), worker_bytes,
-          static_cast<size_t>(params.fb_size) + 100}) {
+    // size is the request of one worker statement; no hardware worker count is
+    // assumed.
+    for (const size_t failure_bytes : {local_relation_bytes, worker_bytes, exponent_bytes}) {
         for (const auto mode : {SIQSShadowProofMode::off, SIQSShadowProofMode::observe,
                                 SIQSShadowProofMode::prefer}) {
             const FactorAttemptContext context{Clock::now(), 30, false, 3, params};
@@ -449,6 +511,10 @@ int run() {
                 }
             }
             const auto record = capture.finish();
+            // Leave the requests in the log before the check throws.
+            if (!allocation_failure_triggered.load())
+                report_untriggered_failure("native worker failure", false, failure_bytes,
+                                           target_usable, fb_size * sizeof(FBPrime));
             GNFS_TEST_CHECK(caught && allocation_failure_triggered.load());
             GNFS_TEST_CHECK(occurrences(record, SIQS_SHADOW_PROOF_OBSERVE_PREFIX) == 0);
             GNFS_TEST_CHECK(occurrences(record, SIQS_SHADOW_PROOF_PREFER_DECISION_PREFIX) == 0);
