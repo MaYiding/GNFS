@@ -25,6 +25,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <iostream>
 #include <limits>
 #include <numeric>
 #include <optional>
@@ -1297,6 +1298,14 @@ private:
                                                ? requested_kernel
                                                : BucketScatterKernel::Scalar;
         const size_t group_lanes = bucket_scatter_lanes(kernel);
+
+        // Reported once per process: the ladder logs and a verbose run show
+        // which kernel the host runs, and a measurement can tell the lanes apart.
+        static std::atomic<bool> kernel_reported{false};
+        if (!kernel_reported.exchange(true, std::memory_order_relaxed)) {
+            std::cerr << "[sieve] bucket scatter kernel: " << bucket_scatter_kernel_name(kernel)
+                      << " (" << group_lanes << " lanes)\n";
+        }
 
         // Scatter: each thread handles a chunk of primes
         {

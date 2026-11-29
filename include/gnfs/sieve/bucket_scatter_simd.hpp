@@ -57,6 +57,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 #include <vector>
 
 #if defined(_MSC_VER)
@@ -400,6 +401,22 @@ inline void scatter_rows_neon(const BucketScatterGroup& group, const BucketScatt
         return bucket_scatter_kernel_compiled(kernel);
     }
     return false;
+}
+
+/// The name of a kernel for the one report that the sieve prints per process.
+[[nodiscard]] constexpr std::string_view
+bucket_scatter_kernel_name(BucketScatterKernel kernel) noexcept {
+    switch (kernel) {
+    case BucketScatterKernel::Avx2:
+        return "avx2";
+    case BucketScatterKernel::Sse2:
+        return "sse2";
+    case BucketScatterKernel::Neon:
+        return "neon";
+    case BucketScatterKernel::Scalar:
+        break;
+    }
+    return "scalar";
 }
 
 /// The kernel that the scatter uses by default: AVX2 when the host runs it,
