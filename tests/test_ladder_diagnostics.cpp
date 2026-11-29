@@ -1,5 +1,5 @@
 // test_ladder_diagnostics.cpp — Checks for the pure helpers behind the
-// diagnostics of the GNFS evidence ladder record
+// diagnostics of the GNFS evidence ladder record, and for its heartbeat thread
 //
 // tests/test_gnfs_e2e_ladder.cpp runs only nightly and asserts nothing about
 // the diagnostics it writes, so a regression in them would change the nightly
@@ -16,24 +16,33 @@
 //     the UTF-8 cut of a message sample.
 //   * The heartbeat line that the ladder prints on stderr, and the one-line
 //     summary of the log message it carries.
+//
+// It also checks the thread in tests/support/ladder_heartbeat.hpp: it prints
+// the stored state per interval, an event during the run reaches the later
+// lines, and a stop wakes the thread and joins it.
 
 #include "support/ladder_diagnostics.hpp"
+#include "support/ladder_heartbeat.hpp"
+#include "support/scoped_environment_stderr.hpp"
 
 #include "support/test_assert.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <initializer_list>
 #include <iostream>
 #include <limits>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
 using gnfs::api::LogEntry;
 using gnfs::api::LogLevel;
 using gnfs::api::Phase;
+using gnfs::tests::support::ScopedStderrCapture;
 
 // The helpers under test.
 namespace diag = gnfs::tests::support;
@@ -624,6 +633,89 @@ void test_heartbeat_log_summary() {
     std::cout << "  Heartbeat log summary: PASS" << std::endl;
 }
 
+// Waits until the heartbeat printed `count` lines. A heartbeat that prints
+// nothing makes the caller fail its assertion instead of hanging.
+void wait_for_heartbeat_lines(const diag::LadderHeartbeat& heartbeat, unsigned long long count) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (heartbeat.lines_printed() < count && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+
+void test_heartbeat_thread() {
+    // The state that the line carries after "elapsed=<seconds>", before the
+    // first event and after the event of the run.
+    constexpr std::string_view kBeforeEvent =
+        " phase=sieve_collect progress=50% last_log=round 1: usable=9/10";
+    constexpr std::string_view kDuringEvent =
+        " phase=linear_algebra progress=- last_log=round 1: usable=9/10";
+
+    // One line every 5 milliseconds, printed on stderr from the state that
+    // the callbacks stored. The capture reads stderr back once the thread
+    // stopped.
+    diag::LadderHeartbeat heartbeat(std::chrono::milliseconds(5));
+    std::string text;
+    {
+        ScopedStderrCapture capture;
+        heartbeat.observe_progress("sieve_collect", 0.5);
+        heartbeat.observe_log("round 1: usable=9/10");
+        heartbeat.start();
+        wait_for_heartbeat_lines(heartbeat, 1);
+        // An event during the run reaches the later lines. The count is read
+        // after the event. Only the line that was in flight at that moment can
+        // still carry the old state, so two more lines guarantee the new one.
+        heartbeat.observe_progress("linear_algebra", -1.0);
+        const unsigned long long counted = heartbeat.lines_printed();
+        wait_for_heartbeat_lines(heartbeat, counted + 2);
+        heartbeat.stop();
+        text = capture.finish();
+    }
+    // stop() joined the thread, so the count is final and counts the lines.
+    const unsigned long long lines = heartbeat.lines_printed();
+    const auto newlines =
+        static_cast<unsigned long long>(std::count(text.begin(), text.end(), '\n'));
+    TEST_ASSERT(lines >= 3);
+    TEST_ASSERT(newlines == lines);
+    // Every line is complete. The first one carries the state from before
+    // start(), and the last one the event from during the run.
+    std::string_view remaining(text);
+    std::string_view last_state;
+    for (unsigned long long index = 0; index < lines; ++index) {
+        const size_t end = remaining.find('\n');
+        TEST_ASSERT(end != std::string_view::npos);
+        const std::string_view line = remaining.substr(0, end);
+        const size_t state = line.find(" phase=");
+        TEST_ASSERT(line.starts_with("GNFS_E2E_HEARTBEAT elapsed="));
+        TEST_ASSERT(state != std::string_view::npos);
+        last_state = line.substr(state);
+        TEST_ASSERT(last_state == kBeforeEvent || last_state == kDuringEvent);
+        if (index == 0) {
+            TEST_ASSERT(last_state == kBeforeEvent);
+        }
+        remaining = remaining.substr(end + 1);
+    }
+    TEST_ASSERT(remaining.empty());
+    TEST_ASSERT(last_state == kDuringEvent);
+
+    // A stop wakes the thread at once and joins it. The interval here
+    // outlasts the CTest timeout, so a stop that waited for the next line
+    // would fail the test. A second stop, and the destructor of a started
+    // heartbeat, behave the same way.
+    diag::LadderHeartbeat patient(diag::kLadderHeartbeatInterval);
+    patient.start();
+    patient.stop();
+    patient.stop();
+    TEST_ASSERT(patient.lines_printed() == 0);
+    {
+        diag::LadderHeartbeat scoped(diag::kLadderHeartbeatInterval);
+        scoped.start();
+    }
+    // A heartbeat that never started stops as well.
+    diag::LadderHeartbeat idle(diag::kLadderHeartbeatInterval);
+    idle.stop();
+    std::cout << "  Heartbeat thread: PASS" << std::endl;
+}
+
 } // namespace
 
 int main() {
@@ -640,6 +732,7 @@ int main() {
     failed += !gnfs::test::run_case(test_truncate_utf8);
     failed += !gnfs::test::run_case(test_heartbeat_line);
     failed += !gnfs::test::run_case(test_heartbeat_log_summary);
+    failed += !gnfs::test::run_case(test_heartbeat_thread);
 
     if (failed != 0) {
         std::cout << failed << " test case(s) failed" << std::endl;
