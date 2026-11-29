@@ -123,16 +123,18 @@ struct CofactorizerStats {
 };
 
 /// Wall-clock time of the steps of Cofactorizer::verify() on one instance, in
-/// whole milliseconds, with the number of candidates that each step rejected.
+/// nanoseconds, with the number of candidates that each step rejected.
 ///
 /// Cofactorizer measures every step on the thread that calls verify(), with
-/// std::chrono::steady_clock, and accumulates nanoseconds, because one
-/// candidate spends microseconds in a step. The times therefore add up over
-/// the candidates that the instance verified. The candidate workers of the
+/// std::chrono::steady_clock. One candidate spends microseconds in a step, so
+/// the times stay in nanoseconds while they add up over the candidates of an
+/// instance, the workers of a batch, and the batches of a stage; whoever
+/// reports a sum converts it to whole milliseconds once, and no step of a
+/// worker in a batch rounds away before that. The candidate workers of the
 /// pipeline each own a Cofactorizer, and accumulate() adds the counters of
-/// the workers of a batch, so a sum over a batch is the sum of per-worker
-/// wall-clock times, which can exceed the wall-clock time of the stage. The
-/// counters never enter any verify() decision.
+/// the workers, so a sum over a batch is the sum of per-worker wall-clock
+/// times, which can exceed the wall-clock time of the stage. The counters
+/// never enter any verify() decision.
 ///
 /// Every candidate counts once in total and once in accepted or in one of
 /// the five rejection counts, except a candidate whose (a, b) pair is invalid
@@ -142,21 +144,21 @@ struct CofactorizerStats {
 /// CofactorizerStats.
 struct CofactorStepTimings final {
     /// The rational norm, with the gcd of it and N.
-    uint64_t rational_norm_ms = 0;
+    uint64_t rational_norm_ns = 0;
     /// The rational trial division.
-    uint64_t rational_division_ms = 0;
+    uint64_t rational_division_ns = 0;
     /// The size-based fast rejection of the rational cofactor and its
     /// classification, added together.
-    uint64_t rational_classify_ms = 0;
+    uint64_t rational_classify_ns = 0;
     /// The algebraic norm, with the pre-division by the special-q prime.
-    uint64_t algebraic_norm_ms = 0;
+    uint64_t algebraic_norm_ns = 0;
     /// The algebraic trial division.
-    uint64_t algebraic_division_ms = 0;
+    uint64_t algebraic_division_ns = 0;
     /// The size-based fast rejection of the algebraic cofactor and its
     /// classification, added together.
-    uint64_t algebraic_classify_ms = 0;
+    uint64_t algebraic_classify_ns = 0;
     /// The construction of the relation.
-    uint64_t build_ms = 0;
+    uint64_t build_ns = 0;
     /// Every candidate that the instance received, rejected or not.
     uint64_t total = 0;
     /// Candidates whose rational norm shares a factor with N.
@@ -182,13 +184,13 @@ struct CofactorStepTimings final {
     /// Adds the counters of `other` to these, so that one value can hold the
     /// time of every candidate worker of a batch.
     void accumulate(const CofactorStepTimings& other) noexcept {
-        rational_norm_ms += other.rational_norm_ms;
-        rational_division_ms += other.rational_division_ms;
-        rational_classify_ms += other.rational_classify_ms;
-        algebraic_norm_ms += other.algebraic_norm_ms;
-        algebraic_division_ms += other.algebraic_division_ms;
-        algebraic_classify_ms += other.algebraic_classify_ms;
-        build_ms += other.build_ms;
+        rational_norm_ns += other.rational_norm_ns;
+        rational_division_ns += other.rational_division_ns;
+        rational_classify_ns += other.rational_classify_ns;
+        algebraic_norm_ns += other.algebraic_norm_ns;
+        algebraic_division_ns += other.algebraic_division_ns;
+        algebraic_classify_ns += other.algebraic_classify_ns;
+        build_ns += other.build_ns;
         total += other.total;
         gcd_rejects += other.gcd_rejects;
         special_q_rejects += other.special_q_rejects;
@@ -268,53 +270,6 @@ public:
 private:
     // The clock of the step timings.
     using StepClock = std::chrono::steady_clock;
-
-    // The step timings of this instance, before the conversion to
-    // milliseconds. One worker thread owns the instance and verify_impl() is
-    // the only writer, so every counter is a plain integer and the hot path
-    // has no atomic operation; the owner reads them once that thread ended.
-    // The times accumulate in nanoseconds because one candidate spends
-    // microseconds in a step, which a whole millisecond would round away.
-    struct StepAccount final {
-        std::uint64_t rational_norm_ns = 0;
-        std::uint64_t rational_division_ns = 0;
-        std::uint64_t rational_classify_ns = 0;
-        std::uint64_t algebraic_norm_ns = 0;
-        std::uint64_t algebraic_division_ns = 0;
-        std::uint64_t algebraic_classify_ns = 0;
-        std::uint64_t build_ns = 0;
-        std::uint64_t total = 0;
-        std::uint64_t gcd_rejects = 0;
-        std::uint64_t special_q_rejects = 0;
-        std::uint64_t rational_fast_rejects = 0;
-        std::uint64_t rational_classify_rejects = 0;
-        std::uint64_t algebraic_rejects = 0;
-        std::uint64_t accepted = 0;
-
-        /// The counters in whole milliseconds, rounded down.
-        [[nodiscard]] CofactorStepTimings timings() const noexcept {
-            CofactorStepTimings result;
-            result.rational_norm_ms = milliseconds(rational_norm_ns);
-            result.rational_division_ms = milliseconds(rational_division_ns);
-            result.rational_classify_ms = milliseconds(rational_classify_ns);
-            result.algebraic_norm_ms = milliseconds(algebraic_norm_ns);
-            result.algebraic_division_ms = milliseconds(algebraic_division_ns);
-            result.algebraic_classify_ms = milliseconds(algebraic_classify_ns);
-            result.build_ms = milliseconds(build_ns);
-            result.total = total;
-            result.gcd_rejects = gcd_rejects;
-            result.special_q_rejects = special_q_rejects;
-            result.rational_fast_rejects = rational_fast_rejects;
-            result.rational_classify_rejects = rational_classify_rejects;
-            result.algebraic_rejects = algebraic_rejects;
-            result.accepted = accepted;
-            return result;
-        }
-
-        [[nodiscard]] static std::uint64_t milliseconds(std::uint64_t nanoseconds) noexcept {
-            return nanoseconds / 1000000U;
-        }
-    };
 
     /// Nanoseconds from `start` to `end`.
     [[nodiscard]] static std::uint64_t elapsed_nanoseconds(StepClock::time_point start,
@@ -675,11 +630,11 @@ public:
         return stats_.snapshot();
     }
 
-    /// The step timings of this instance, in whole milliseconds. The counters
-    /// are plain integers, so the caller reads them after the thread that
-    /// called verify() ended.
+    /// The step timings of this instance, in nanoseconds. The counters are
+    /// plain integers, so the caller reads them after the thread that called
+    /// verify() ended.
     [[nodiscard]] CofactorStepTimings step_timings() const noexcept {
-        return step_.timings();
+        return step_;
     }
 
     /// 重置统计
@@ -695,8 +650,11 @@ private:
     uint64_t large_prime_bound_;
     std::vector<Integer> coeffs_;
     CofactorizerStats stats_;
-    // The step timings, separate from the atomic stats_ above.
-    StepAccount step_;
+    // The step timings, separate from the atomic stats_ above. One worker
+    // thread owns the instance and verify_impl() is the only writer, so the
+    // counters are plain integers and the hot path has no atomic operation;
+    // the owner reads them once that thread ended.
+    CofactorStepTimings step_;
 
     // The relation stores one column per occurrence. The usual short trial
     // result fits even if every exponent is the largest possible byte.

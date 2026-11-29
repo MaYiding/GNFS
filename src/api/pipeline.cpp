@@ -1979,22 +1979,25 @@ namespace {
 //   rejects=gcd:<n>,special_q:<n>,rational_fast:<n>,rational_classify:<n>,algebraic:<n>
 //   accepted=<n> fb_rational=<n> fb_algebraic=<n> lp_bound=<n>
 // The seven times are the steps of Cofactorizer::verify() added over every
-// candidate worker of every batch (cofactor::CofactorStepTimings), which is no
-// wall-clock time of the stage. The rejection counts split the candidates that
-// did not return a relation by the step that turned them down. The last three
-// fields name the factor base and the large-prime bound that the workers
-// verified against.
+// candidate worker of every batch (cofactor::CofactorStepTimings), in whole
+// milliseconds that this function takes from the nanosecond sums once, so no
+// step of a worker in a batch rounds away before the sum. They are sums of
+// per-worker wall-clock times and no wall-clock time of the stage. The
+// rejection counts split the candidates that did not return a relation by
+// the step that turned them down. The last three fields name the factor base
+// and the large-prime bound that the workers verified against.
 [[nodiscard]] std::string cofactor_timings_message(const cofactor::CofactorStepTimings& timings,
                                                    size_t rational_count, size_t algebraic_count,
                                                    uint64_t large_prime_bound) {
+    const auto ms = [](uint64_t nanoseconds) { return std::to_string(nanoseconds / 1000000U); };
     return "Cofactor timings for " + std::to_string(timings.total) +
-           " candidates: rational_norm=" + std::to_string(timings.rational_norm_ms) +
-           "ms rational_division=" + std::to_string(timings.rational_division_ms) +
-           "ms rational_classify=" + std::to_string(timings.rational_classify_ms) +
-           "ms algebraic_norm=" + std::to_string(timings.algebraic_norm_ms) +
-           "ms algebraic_division=" + std::to_string(timings.algebraic_division_ms) +
-           "ms algebraic_classify=" + std::to_string(timings.algebraic_classify_ms) +
-           "ms build=" + std::to_string(timings.build_ms) +
+           " candidates: rational_norm=" + ms(timings.rational_norm_ns) +
+           "ms rational_division=" + ms(timings.rational_division_ns) +
+           "ms rational_classify=" + ms(timings.rational_classify_ns) +
+           "ms algebraic_norm=" + ms(timings.algebraic_norm_ns) +
+           "ms algebraic_division=" + ms(timings.algebraic_division_ns) +
+           "ms algebraic_classify=" + ms(timings.algebraic_classify_ns) +
+           "ms build=" + ms(timings.build_ns) +
            "ms rejects=gcd:" + std::to_string(timings.gcd_rejects) +
            ",special_q:" + std::to_string(timings.special_q_rejects) +
            ",rational_fast:" + std::to_string(timings.rational_fast_rejects) +
@@ -2735,9 +2738,10 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
     sieve::SieveTimings sieve_thread_time;
 
     // The cofactorization steps of every candidate of the local route, summed
-    // over all candidate workers and all rounds. As above, each worker
-    // measures its own steps, so the sum is no wall-clock time of the stage;
-    // the summary log at the end reports it.
+    // over all candidate workers and all rounds, in nanoseconds until the
+    // summary log converts them. As above, each worker measures its own
+    // steps, so the sum is no wall-clock time of the stage; the summary log
+    // at the end reports it.
     cofactor::CofactorStepTimings cofactor_timings;
 
     int last_reduction_round = round_start;

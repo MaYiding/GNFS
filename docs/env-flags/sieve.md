@@ -269,10 +269,10 @@ RSS 采样策略为 `first_max_candidates`。Pipeline 只在当前批次候选�
 ## Cofactor Step Timings (`Cofactor timings`)
 
 `Cofactorizer` 在 `verify_impl()` 的各步边界读一次 `std::chrono::steady_clock`，按实例累加成
-`cofactor::CofactorStepTimings`，对外是整型毫秒。它不是 `GNFS_*` 开关，也不改变任何计算、
-拒绝规则或随机种子的使用：计数器不进入任何判断。计数器是普通整数，没有原子操作；每个候选
-工作线程各有一个 `Cofactorizer`，映射结束后才读取。原有的原子统计 `CofactorizerStats`
-保持不变。
+`cofactor::CofactorStepTimings`，单位是纳秒，汇总日志里才换成整型毫秒。它不是 `GNFS_*`
+开关，也不改变任何计算、拒绝规则或随机种子的使用：计数器不进入任何判断。计数器是普通整数，
+没有原子操作；每个候选工作线程各有一个 `Cofactorizer`，映射结束后才读取。原有的原子统计
+`CofactorizerStats` 保持不变。
 
 - **计时点**（`include/gnfs/cofactor/cofactorizer.hpp`）：
   - `rational_norm`：有理范数，连同它与 $N$ 的 gcd，uint64 快路径与 GMP 回退都在内。
@@ -289,7 +289,9 @@ RSS 采样策略为 `first_max_candidates`。Pipeline 只在当前批次候选�
   `rational_classify` 或 `algebraic`，与 `CofactorizerStats` 的划分一致。(a, b) 无效或
   special-q 根不匹配的候选在第一步之前就返回，只计入 `total`。
 - **开销**：走到构造关系的候选读 8 次时钟，被拒绝的候选更少，每次几十纳秒，相对每候选
-  几十微秒可以忽略。时间先按纳秒累加，汇总时才换成毫秒，单个候选的微秒不会被舍掉。
+  几十微秒可以忽略。时间一路按纳秒累加，跨工作线程、跨批次、跨轮次求和之后，流水线打这行
+  日志时才一次换成整型毫秒，所以单个候选的微秒、单个工作线程在单个批次里不到一毫秒的
+  一步，都不会在求和之前被舍掉。
 - **各工作线程墙钟之和**：`verify_candidate_batch()` 为每个工作线程建一个 `Cofactorizer`，
   映射结束后把各实例的计数器相加，放进 `CandidateBatchResult::timings`，流水线再跨批次、
   跨轮次累加。汇总值是各工作线程墙钟之和，可以大于阶段的真实墙钟；余因子分解半程的墙钟
