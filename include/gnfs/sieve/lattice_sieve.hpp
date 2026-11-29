@@ -11,6 +11,7 @@
 #include "../util/safe_math.hpp"
 #include "adaptive_lattice.hpp"
 #include "bucket_prefetch.hpp"
+#include "bucket_scatter_simd.hpp"
 #include "ecore_qos.hpp"
 #include "lattice_basis.hpp"
 #include "special_q.hpp"
@@ -24,9 +25,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <iostream>
 #include <limits>
 #include <numeric>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <system_error>
 #include <thread>
@@ -449,6 +452,38 @@ public:
     /// This models a std::thread construction failure.
     void set_sieve_parallel_launch_failure_after_for_testing(size_t successful_launches) noexcept {
         sieve_parallel_launch_failure_after_for_testing_ = successful_launches;
+    }
+
+    /// Test hook: run the row loop of the bucket sieve scatter with one
+    /// kernel, the scalar loop or a prime-grouped SIMD kernel. The default is
+    /// the kernel that the host runs (bucket_scatter_auto_kernel()). A kernel
+    /// that this build does not contain, or that the host cannot run, falls
+    /// back to the scalar loop. Production code keeps the default.
+    void set_bucket_scatter_kernel_for_testing(BucketScatterKernel kernel) noexcept {
+        bucket_scatter_kernel_for_testing_ = kernel;
+    }
+
+    /// Test hook: the scores of the sieve array after the last sieve pass, one
+    /// entry per cell of the region.
+    [[nodiscard]] std::span<const uint16_t> sieve_array_for_testing() const noexcept {
+        return sieve_array_;
+    }
+
+    /// Test hook: the bucket entries of every region after the last bucket
+    /// sieve pass on this sieve, the scatter threads summed. The index is the
+    /// region. Empty when no bucket sieve has run.
+    [[nodiscard]] std::vector<uint64_t> bucket_region_entry_counts_for_testing() const {
+        std::vector<uint64_t> counts;
+        if (thread_buckets_.empty()) {
+            return counts;
+        }
+        counts.resize(thread_buckets_.front().per_region.size());
+        for (const auto& tb : thread_buckets_) {
+            for (size_t region = 0; region < tb.per_region.size(); ++region) {
+                counts[region] += static_cast<uint64_t>(tb.per_region[region].size());
+            }
+        }
+        return counts;
     }
 
     /// 设置关系回调
@@ -1152,13 +1187,6 @@ private:
     // CADO-NFS-style: divide sieve area into L1-friendly regions,
     // scatter all prime hits in one pass, apply per-region.
 
-    /// Bucket region entry: 4 bytes (offset within region + log_p)
-    /// With 64K regions, offset fits uint16_t. log_p fits uint16_t (SIEVE_LOG_SCALE).
-    struct BucketRegionEntry {
-        uint16_t offset; // Position within region (0..region_size-1)
-        uint16_t log_p;  // Log contribution
-    };
-
     /// Compact bucket entry: 3 bytes (offset:16 + log_p:8)
     /// Saves 25% memory vs BucketRegionEntry for 80+ digit where bucket arrays are huge.
     /// log_p stored as uint8_t (max 255 after >>8 from uint16_t — suitable for SIEVE_LOG_SCALE ≤
@@ -1169,16 +1197,38 @@ private:
     };
 
     /// Log2 of bucket region size. 2^16 = 65536 positions × 2B = 128KB ≈ L1 cache.
-    static constexpr uint32_t LOG_BUCKET_REGION = 16;
-    static constexpr uint32_t BUCKET_REGION_SIZE = 1u << LOG_BUCKET_REGION;
+    /// The size, the 4-byte BucketRegionEntry and the row loop of the scatter are
+    /// defined in bucket_scatter_simd.hpp.
+    static constexpr uint32_t LOG_BUCKET_REGION = kBucketScatterLogRegion;
+    static constexpr uint32_t BUCKET_REGION_SIZE = kBucketScatterRegionSize;
 
     /// Minimum total FB size to use bucket region sieve (below this, row-major is fine)
     static constexpr size_t BUCKET_REGION_FB_THRESHOLD = 5000;
+
+    /// The per-region bucket vectors of one scatter thread.
+    struct ThreadBuckets {
+        std::vector<std::vector<BucketRegionEntry>> per_region;
+    };
+
+    // Scratch of the bucket sieve. Both vectors keep their capacity between the
+    // special-q's of this sieve: the scatter refills the indices and resets the
+    // lengths of the entry vectors at the start of every pass.
+    std::vector<ThreadBuckets> thread_buckets_;
+    std::vector<size_t> medium_prime_indices_;
+    // Test hook: empty selects the kernel of the scatter at run time.
+    std::optional<BucketScatterKernel> bucket_scatter_kernel_for_testing_;
 
     /// Bucket region sieve: scatter-then-apply for all primes.
     /// Phase 1 (scatter): iterate all primes once, compute hit positions, scatter to region
     /// buckets. Phase 2 (apply): for each region, apply all accumulated hits. Complexity:
     /// O(total_hits) instead of O(height × small_primes).
+    ///
+    /// The row loop of the scatter is prime-grouped where a kernel runs
+    /// (bucket_scatter_simd.hpp): it walks the rows of a group of primes at once and
+    /// writes the same hits as the scalar loop, in another order. The sieve array is a
+    /// saturating sum over the entries, which does not depend on their order, so the
+    /// sieve array, the entries per region and the candidates are the same as with the
+    /// scalar loop. That loop runs where no kernel is available.
     ///
     /// The three steps add their wall-clock time on the calling thread to
     /// `timings`, and a step that starts worker threads runs until they end.
@@ -1212,34 +1262,55 @@ private:
 
         constexpr uint32_t TINY_THRESHOLD = 256;
 
-        // Collect medium+large prime indices for scatter
-        std::vector<size_t> medium_prime_indices;
-        medium_prime_indices.reserve(primes.size());
+        // Collect medium+large prime indices for scatter. The vector keeps its
+        // capacity from the last pass, so the reserve is an allocation once.
+        medium_prime_indices_.clear();
+        medium_prime_indices_.reserve(primes.size());
         for (size_t pi = 0; pi < primes.size(); ++pi) {
             if (primes[pi].flags == 0 && primes[pi].p >= TINY_THRESHOLD)
-                medium_prime_indices.push_back(pi);
+                medium_prime_indices_.push_back(pi);
         }
 
         size_t scatter_threads = resolve_internal_thread_count_();
-        if (medium_prime_indices.size() < 100) {
+        if (medium_prime_indices_.size() < 100) {
             scatter_threads = 1;
         } else {
-            scatter_threads = std::min(scatter_threads, medium_prime_indices.size());
+            scatter_threads = std::min(scatter_threads, medium_prime_indices_.size());
         }
 
-        // Thread-local per-region bucket vectors (used by both serial and parallel paths)
-        struct ThreadBuckets {
-            std::vector<std::vector<BucketRegionEntry>> per_region;
-        };
-        std::vector<ThreadBuckets> thread_buckets(scatter_threads);
-        for (auto& tb : thread_buckets) {
+        // Per-thread per-region bucket vectors (used by both serial and parallel paths).
+        // They keep their capacity between the special-q's of this sieve: every pass
+        // resets their length, and another thread count or region count resizes the
+        // outer vectors.
+        thread_buckets_.resize(scatter_threads);
+        for (auto& tb : thread_buckets_) {
             tb.per_region.resize(num_regions);
+            for (auto& region_bucket : tb.per_region)
+                region_bucket.clear();
+        }
+
+        // The kernel of the row loop: the one a test pinned, otherwise the one
+        // the host runs. A kernel that this build does not contain, or that the
+        // host cannot run, leaves the scalar loop.
+        const BucketScatterKernel requested_kernel =
+            bucket_scatter_kernel_for_testing_.value_or(bucket_scatter_auto_kernel());
+        const BucketScatterKernel kernel = bucket_scatter_kernel_runnable(requested_kernel)
+                                               ? requested_kernel
+                                               : BucketScatterKernel::Scalar;
+        const size_t group_lanes = bucket_scatter_lanes(kernel);
+
+        // Reported once per process: the ladder logs and a verbose run show
+        // which kernel the host runs, and a measurement can tell the lanes apart.
+        static std::atomic<bool> kernel_reported{false};
+        if (!kernel_reported.exchange(true, std::memory_order_relaxed)) {
+            std::cerr << "[sieve] bucket scatter kernel: " << bucket_scatter_kernel_name(kernel)
+                      << " (" << group_lanes << " lanes)\n";
         }
 
         // Scatter: each thread handles a chunk of primes
         {
-            const size_t base_primes = medium_prime_indices.size() / scatter_threads;
-            const size_t extra_primes = medium_prime_indices.size() % scatter_threads;
+            const size_t base_primes = medium_prime_indices_.size() / scatter_threads;
+            const size_t extra_primes = medium_prime_indices_.size() % scatter_threads;
 
             // BACKLOG #4: optional E-core threads via GNFS_SIEVE_ECORE_THREADS=N.
             // Balanced scatter gives every launched worker a non-empty range.
@@ -1255,15 +1326,21 @@ private:
                 if (scatter_threads > 1) {
                     gnfs::util::set_current_thread_qos(qos);
                 }
-                auto& local = thread_buckets[t].per_region;
                 // Resolve the prefetch gate once outside the inner loops:
                 // it never changes mid-scatter and we want the inner
-                // bodies to branch on a stack-local boolean rather than
+                // bodies to branch on a local boolean rather than
                 // re-issuing an atomic load per iteration.
-                const bool prefetch_on = bucket_prefetch_enabled_();
-                const size_t prefetch_step = kBucketPrefetchDistance;
-                for (size_t pi_idx = start; pi_idx < end_idx; ++pi_idx) {
-                    const auto& pe = primes[medium_prime_indices[pi_idx]];
+                BucketScatterTarget scatter_target;
+                scatter_target.height = height;
+                scatter_target.width = static_cast<int32_t>(w);
+                scatter_target.per_region = &thread_buckets_[t].per_region;
+                scatter_target.num_regions = num_regions;
+                scatter_target.prefetch_on = bucket_prefetch_enabled_();
+
+                // One prime over every row: the scalar loop, the reference of
+                // the kernels.
+                const auto scatter_prime = [&](size_t pi_idx) {
+                    const auto& pe = primes[medium_prime_indices_[pi_idx]];
                     int32_t p32 = static_cast<int32_t>(pe.p);
                     int32_t i_mod = pe.i_mod_init;
                     int32_t imin_mod = pe.i_min_mod;
@@ -1272,39 +1349,42 @@ private:
                         if (offset < 0)
                             offset += p32;
                         size_t row_base = static_cast<size_t>(row_offset) * w;
-                        const size_t stride = static_cast<size_t>(pe.p);
-                        const size_t row_end = row_base + w;
-                        for (size_t pos = row_base + static_cast<size_t>(offset); pos < row_end;
-                             pos += stride) {
-                            size_t region_idx = pos >> LOG_BUCKET_REGION;
-                            // Speculatively touch the destination region
-                            // vector's metadata for an iteration far
-                            // enough ahead that the L1 fill should land
-                            // before we issue the next push_back. The
-                            // prefetch is a hint — the output is bit-for
-                            // -bit identical with or without it.
-                            if (prefetch_on) {
-                                const size_t look_pos = pos + prefetch_step * stride;
-                                if (look_pos < row_end) {
-                                    const size_t look_region = look_pos >> LOG_BUCKET_REGION;
-                                    if (look_region < num_regions) {
-                                        prefetch_bucket_write(
-                                            static_cast<const void*>(&local[look_region]));
-                                    }
-                                }
-                            }
-                            if (region_idx < num_regions) {
-                                local[region_idx].push_back(
-                                    {static_cast<uint16_t>(pos & (BUCKET_REGION_SIZE - 1)),
-                                     pe.log_p});
-                            }
-                        }
+                        bucket_scatter_detail::emit_hits(pe.p, pe.log_p, row_base, offset,
+                                                         scatter_target);
                         int64_t next_i_mod = static_cast<int64_t>(i_mod) + pe.delta;
                         if (next_i_mod >= p32)
                             next_i_mod -= p32;
                         i_mod = static_cast<int32_t>(next_i_mod);
                     }
+                };
+
+                if (group_lanes <= 1) {
+                    for (size_t pi_idx = start; pi_idx < end_idx; ++pi_idx)
+                        scatter_prime(pi_idx);
+                    return;
                 }
+
+                // Whole groups walk their rows together; the primes of the last,
+                // incomplete group keep the scalar loop.
+                size_t pi_idx = start;
+                for (; pi_idx + group_lanes <= end_idx; pi_idx += group_lanes) {
+                    BucketScatterGroup prime_group;
+                    for (size_t lane = 0; lane < group_lanes; ++lane) {
+                        const auto& pe = primes[medium_prime_indices_[pi_idx + lane]];
+                        prime_group.p[lane] = static_cast<int32_t>(pe.p);
+                        prime_group.log_p[lane] = pe.log_p;
+                        prime_group.delta[lane] = pe.delta;
+                        prime_group.i_min_mod[lane] = pe.i_min_mod;
+                        prime_group.i_mod[lane] = pe.i_mod_init;
+                    }
+                    if (bucket_scatter_prime_group(kernel, prime_group, scatter_target)) {
+                        continue;
+                    }
+                    for (size_t lane = 0; lane < group_lanes; ++lane)
+                        scatter_prime(pi_idx + lane);
+                }
+                for (; pi_idx < end_idx; ++pi_idx)
+                    scatter_prime(pi_idx);
             };
 
             if (scatter_threads <= 1) {
@@ -1315,10 +1395,10 @@ private:
         }
 
         // The clock of the scatter comes first, the count of its entries
-        // after it. Every per-region vector only grew, so their sizes add up
-        // to the entries that the scatter wrote.
+        // after it. Every per-region vector started empty and only grew, so
+        // their sizes add up to the entries that the scatter wrote.
         timings.bucket_scatter_ms += elapsed_milliseconds_(scatter_started);
-        for (const auto& tb : thread_buckets) {
+        for (const auto& tb : thread_buckets_) {
             for (const auto& region_bucket : tb.per_region) {
                 timings.bucket_entries += static_cast<uint64_t>(region_bucket.size());
             }
@@ -1362,7 +1442,7 @@ private:
             const bool prefetch_on = bucket_prefetch_enabled_();
             const bool tiny_simd_on = tiny_simd_enabled_();
             for (size_t t = 0; t < scatter_threads; ++t) {
-                const auto& vec = thread_buckets[t].per_region[r];
+                const auto& vec = thread_buckets_[t].per_region[r];
                 const size_t n_entries = vec.size();
                 for (size_t ei = 0; ei < n_entries; ++ei) {
                     if (prefetch_on) {

@@ -548,6 +548,58 @@ unset GNFS_BUCKET_PREFETCH             # 同 auto
 
 ---
 
+## Bucket Sieve Prime-Grouped Scatter
+
+`sieve_bucket_region()` 的 Phase 1（scatter）按素数分组走行循环，默认启用，没有 ENV 开关
+(2026-11-30 实施)。
+
+**问题**：scatter 原来对每个素数走完筛区的每一行：用 `i_mod += delta` 推进行起点，判断命中是否落在
+行宽 $w$ 内，落进内层循环按步长 $p$ 写条目。行迭代数是 scatter 的素数个数乘行数，而每个大素数在一行
+最多命中一次。分段计时在 Nightly 46310673370（4 核，CI 关闭原生架构）上量到：35 位筛区
+2048 x 1024、13,996 个大素数，每个 special-q 约 1,430 万次行迭代只写出 157 万条条目，桶筛线程时间
+70.2 秒里 scatter 占 64.3 秒；40 位 scatter 157.1 秒、apply 17.6 秒。
+
+**做法**（`include/gnfs/sieve/bucket_scatter_simd.hpp`）：一次推进 $K$ 个素数，每个素数占一个 32 位
+通道，x86 AVX2 取 $K = 8$，SSE2 与 ARM NEON 取 $K = 4$。每行对 $K$ 个素数同时做 `i_mod += delta`
+与条件减 $p$，算出 `offset` 并与行宽比较，得到命中掩码。掩码为零就进下一行，非零则对置位的通道执行
+原来的标量内层循环。每个 scatter 线程仍分到同一段素数，线程内的素数按 $K$ 个一组走完所有行，不满
+一组的尾部素数走标量循环。各组之间互不依赖。
+
+**逐位合同**：每个素数在每一行得到的 `offset` 与标量循环完全相同，所以写出的条目集合相同，只是
+同一个 scatter 线程、同一个桶区域向量里的条目顺序从（素数，行）变成（组，行，通道）。筛数组是对这些
+条目的饱和加法累加，即 $\min(a + b, 65535)$，与顺序无关，所以筛数组逐字节相同，每个区域的条目数
+相同，候选列表相同，`bucket_entries` 相同。apply 阶段照旧按向量顺序累加。`p`、`i_mod`、`delta`、
+`i_min_mod` 都在 `int32_t` 范围内，`i_mod + delta` 小于 $2p$，所以 32 位通道里的加法与无符号比较
+等于标量循环的 `int64_t` 比较。
+
+**分派**：
+
+- AVX2：`__builtin_cpu_supports("avx2")` 运行期判断。命令行没有启用 AVX 的构建（CI 的 Release 行，不带
+  `-march=native`）里，kernel 带函数级 `target("avx2")` 属性，所以也含有它。命令行已经启用 AVX2 时
+  不加属性。命令行只有 AVX 而没有 AVX2 时不编译 AVX2 kernel，走 SSE2，例如在带 AVX 不带 AVX2 的
+  机器上开 `GNFS_ENABLE_NATIVE_ARCH`：那种命令行下 GCC 的 AVX intrinsic 头文件不带 target
+  pragma，无法内联进带函数级属性的 kernel。
+- SSE2：x86-64 的基线指令集，不需要属性和运行期判断。MSVC x64 只有这一条 SIMD 路径。
+- NEON：ARM64 的基线指令集，同样不需要判断。
+- 三者都没有的平台走原来的标量循环。
+
+默认在本构建含有的 kernel 里依次选 AVX2、SSE2、NEON。`GNFS_ENABLE_NATIVE_ARCH` 决定命令行指令集，
+也就决定了 AVX2 kernel 是否存在。
+
+**容量保留**：每线程、每区域的桶向量与 scatter 的素数下标改为 `LatticeSieve` 的成员，同一个对象
+处理各 special-q 时保留容量，每次 scatter 开始时只清长度；线程数或区域数变化时重设外层向量。
+
+**测试**：`tests/test_lattice_sieve.cpp` 的 `test_bucket_scatter_prime_groups_match_scalar` 用
+`set_bucket_scatter_kernel_for_testing()` 强制走标量循环，再对本构建含有且本机能跑的每个 kernel
+强制走分组路径，核对 `sieve_array_for_testing()` 逐字节相同、
+`bucket_region_entry_counts_for_testing()` 的每个区域条目数相同、候选列表相同。用例有三个：两侧
+因子基的 2000 x 200 两级路径（7 个区域，2 个 scatter 线程）、101 个大素数的 256 x 300 两级路径
+（1 个与 2 个线程，组的尾部走标量循环），以及 70,000 x 40 的宽筛区路径（一个素数在一行多次命中）。
+
+**性能**：加速比以分支推送后的 Nightly 阶梯为准，对比 `Sieve thread-time` 行的 `bucket_scatter`。
+
+---
+
 ## Sieve region tile bits (GNFS_SIEVE_REGION_TILE_BITS)
 
 **ENV `GNFS_SIEVE_REGION_TILE_BITS=N`** (2026-05-22 实施, range [0, 8], default 0):

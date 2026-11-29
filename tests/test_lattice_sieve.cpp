@@ -14,6 +14,7 @@
 #include <limits>
 #include <numeric>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -1572,6 +1573,239 @@ void test_sieve_step_timings_and_geometry() {
               << " bucket_entries=" << bucket_timings.bucket_entries << ")" << std::endl;
 }
 
+// The row loop of the bucket sieve scatter has its scalar form and
+// prime-grouped SIMD kernels (bucket_scatter_simd.hpp). A kernel writes the
+// hits of the same primes in the same rows as the scalar loop, only in another
+// order inside a scatter thread, and the sieve array is a saturating sum over
+// the entries. For a few small regions and prime sets, every kernel that this
+// build contains and the host runs therefore leaves the same sieve array, the
+// same number of entries in every bucket region, and the same candidates as the
+// scalar loop.
+void test_bucket_scatter_prime_groups_match_scalar() {
+    std::cout << "Testing bucket scatter prime groups against the scalar loop..." << std::endl;
+
+    const auto kernel_name = [](BucketScatterKernel kernel) {
+        switch (kernel) {
+        case BucketScatterKernel::Avx2:
+            return "avx2";
+        case BucketScatterKernel::Sse2:
+            return "sse2";
+        case BucketScatterKernel::Neon:
+            return "neon";
+        case BucketScatterKernel::Scalar:
+            break;
+        }
+        return "scalar";
+    };
+
+    // The kernels under test: every one that this build contains and the host
+    // runs. Whenever the build contains one, the default kernel is one of them.
+    const std::array<BucketScatterKernel, 3> simd_kernels{{
+        BucketScatterKernel::Avx2,
+        BucketScatterKernel::Sse2,
+        BucketScatterKernel::Neon,
+    }};
+    std::vector<BucketScatterKernel> kernels;
+    bool any_compiled = false;
+    for (const BucketScatterKernel kernel : simd_kernels) {
+        any_compiled = any_compiled || bucket_scatter_kernel_compiled(kernel);
+        if (bucket_scatter_kernel_runnable(kernel)) {
+            kernels.push_back(kernel);
+            GNFS_TEST_CHECK(bucket_scatter_lanes(kernel) > 1);
+        }
+    }
+    const BucketScatterKernel auto_kernel = bucket_scatter_auto_kernel();
+    GNFS_TEST_CHECK(any_compiled == (auto_kernel != BucketScatterKernel::Scalar));
+
+    // One sieve pass and what the comparison reads back.
+    struct ScatterPass {
+        SieveResult result;
+        std::vector<uint16_t> scores;
+        std::vector<uint64_t> region_entries;
+    };
+
+    // One region with its primes: the sieve of every pass differs in nothing
+    // but the kernel of the scatter.
+    struct Fixture {
+        const PolynomialContext* ctx;
+        const FactorBase* factor_base;
+        SieveParams params;
+        SieveRegion region;
+        SpecialQ sq;
+    };
+
+    const auto run_pass = [&](const Fixture& fixture, size_t threads, BucketScatterKernel kernel) {
+        LatticeSieveExecutionConfig config{};
+        config.fallback_thread_count = threads;
+        config.enable_tiny_simd = false;
+        config.enable_bucket_prefetch = false;
+
+        LatticeSieve sieve(*fixture.ctx, *fixture.factor_base, fixture.params, config);
+        sieve.set_region(fixture.region);
+        sieve.set_bucket_scatter_kernel_for_testing(kernel);
+
+        ScatterPass pass;
+        pass.result = sieve.sieve_special_q(fixture.sq);
+        const std::span<const uint16_t> scores = sieve.sieve_array_for_testing();
+        pass.scores.assign(scores.begin(), scores.end());
+        pass.region_entries = sieve.bucket_region_entry_counts_for_testing();
+        return pass;
+    };
+
+    constexpr size_t bucket_region_size = size_t{1} << 16;
+
+    // The scalar loop is the reference. Every kernel repeats it: the same
+    // candidates, the same sieve array cell for cell, and the same number of
+    // entries in every bucket region.
+    const auto check_fixture = [&](const char* name, const Fixture& fixture, size_t threads,
+                                   bool expect_candidates) {
+        const ScatterPass reference = run_pass(fixture, threads, BucketScatterKernel::Scalar);
+        const SieveRegion& region = fixture.region;
+        GNFS_TEST_CHECK(reference.result.sieved_positions == region.size());
+        GNFS_TEST_CHECK(reference.scores.size() == region.size());
+
+        // The pass went through the bucket sieve, and its regions all received
+        // entries, so the counts per region are observable.
+        const size_t region_count =
+            region.size() / bucket_region_size +
+            (region.size() % bucket_region_size != 0 ? size_t{1} : size_t{0});
+        GNFS_TEST_CHECK(region_count >= 2);
+        GNFS_TEST_CHECK(reference.region_entries.size() == region_count);
+        uint64_t entries = 0;
+        for (const uint64_t count : reference.region_entries) {
+            GNFS_TEST_CHECK(count > 0);
+            entries += count;
+        }
+        GNFS_TEST_CHECK(entries > 0);
+        if (expect_candidates) {
+            GNFS_TEST_CHECK(!reference.result.candidates.empty());
+        }
+
+        std::string compared;
+        for (const BucketScatterKernel kernel : kernels) {
+            const ScatterPass actual = run_pass(fixture, threads, kernel);
+            GNFS_TEST_CHECK(sieve_results_equal(reference.result, actual.result));
+            GNFS_TEST_CHECK(actual.scores == reference.scores);
+            GNFS_TEST_CHECK(actual.region_entries == reference.region_entries);
+            GNFS_TEST_CHECK(actual.result.timings.bucket_entries ==
+                            reference.result.timings.bucket_entries);
+            compared += compared.empty() ? "" : ",";
+            compared += kernel_name(kernel);
+        }
+
+        std::cout << "  " << name << " (" << threads << " thread(s)): entries=" << entries
+                  << " regions=" << region_count
+                  << " candidates=" << reference.result.candidates.size() << " kernels=["
+                  << compared << "]" << std::endl;
+    };
+
+    // Two-level path with a factor base from both sides: the primes below the
+    // width go to the row sieve, several hundred primes above it to the bucket
+    // sieve, over seven regions and two scatter threads.
+    {
+        Integer n(test_n);
+        const auto selection = BaseMSelector::select(n, 3);
+        GNFS_TEST_CHECK(selection.success);
+        const auto ctx = BaseMSelector::create_context(n, selection);
+
+        FactorBaseBuilder::Options fb_opts;
+        fb_opts.rational_bound = 5000;
+        fb_opts.algebraic_bound = 5000;
+        fb_opts.log_scale = 16;
+        fb_opts.parallel = false;
+        const auto fb = FactorBaseBuilder::build(ctx, fb_opts);
+
+        SpecialQRange sq_range;
+        sq_range.min_q = 1000;
+        sq_range.max_q = 3000;
+        SpecialQGenerator generator(fb, sq_range);
+        const auto sq = generator.next();
+        GNFS_TEST_CHECK(sq.has_value());
+
+        SieveParams params;
+        params.log_scale = 16;
+        params.rational_threshold = 500;
+        params.algebraic_threshold = 500;
+        const Fixture fixture{&ctx, &fb, params, SieveRegion{-1000, 999, 1, 200}, *sq};
+        GNFS_TEST_CHECK(fixture.region.i_width() == 2000);
+        check_fixture("two-level factor base", fixture, 2, false);
+    }
+
+    // Hand-built prime sets on f(x) = x^3 + 812 with m = 7 and special-q
+    // (5, 2). The reduced basis is (1, -2), (2, 1), so b = j - 2i is positive
+    // everywhere except for the two cells with i = 1 and j below 3 of the
+    // wide region. The primes from 257 up carry log 512, and 3 is a v-prime
+    // while 5 is a global hit, so the other prime classes of the
+    // region-bucket path are present as well.
+    const auto add_small_primes = [](FactorBase& factor_base) {
+        factor_base.add_rational(2, 17);
+        factor_base.add_rational(3, 7);
+        factor_base.add_rational(5, 11);
+        factor_base.add_rational(7, 45);
+        factor_base.add_rational(11, 55);
+        factor_base.add_rational(13, 59);
+        factor_base.add_rational(17, 65);
+        factor_base.add_rational(19, 68);
+        factor_base.add_rational(23, 72);
+    };
+    const auto add_large_primes = [](FactorBase& factor_base) {
+        // 101 primes: the groups of every kernel width end with a remainder.
+        uint64_t prime = 256;
+        for (size_t index = 0; index < 101; ++index) {
+            prime = util::next_prime_u64(prime);
+            factor_base.add_rational(static_cast<uint32_t>(prime), 512);
+        }
+        GNFS_TEST_CHECK(factor_base.rational_count() == 110);
+    };
+
+    {
+        std::vector<Integer> coefficients;
+        coefficients.emplace_back(int64_t{812});
+        coefficients.emplace_back(int64_t{0});
+        coefficients.emplace_back(int64_t{0});
+        coefficients.emplace_back(int64_t{1});
+        const PolynomialContext ctx(Integer(int64_t{77}), std::move(coefficients),
+                                    Integer(int64_t{7}), 1.0);
+        const SpecialQ sq{5, 2, 0};
+
+        FactorBaseParams fb_params;
+        fb_params.rational_bound = 2'000;
+        fb_params.algebraic_bound = 2'000;
+        fb_params.log_scale = 16;
+
+        SieveParams params;
+        params.log_scale = 16;
+        params.rational_threshold = 100;
+        params.algebraic_threshold = 0;
+
+        // Two-level path: the width keeps the small primes on the row sieve, and
+        // the 101 primes above it cross the bucket and the scatter thresholds.
+        // Height 300 spans two regions.
+        FactorBase narrow_base(fb_params);
+        add_small_primes(narrow_base);
+        add_large_primes(narrow_base);
+        narrow_base.set_sieve_algebraic_count(0);
+        const Fixture narrow{&ctx, &narrow_base, params, SieveRegion{-255, 0, 1, 300}, sq};
+        GNFS_TEST_CHECK(narrow.region.i_width() == 256);
+        GNFS_TEST_CHECK(narrow.region.size() == 256 * 300);
+        check_fixture("two-level prime set", narrow, 1, true);
+        check_fixture("two-level prime set", narrow, 2, true);
+
+        // Wide path: the width sends every prime through the bucket sieve, and
+        // a prime below the width hits a row many times.
+        FactorBase wide_base(fb_params);
+        add_small_primes(wide_base);
+        add_large_primes(wide_base);
+        wide_base.set_sieve_algebraic_count(0);
+        const Fixture wide{&ctx, &wide_base, params, SieveRegion{-69'998, 1, 1, 40}, sq};
+        GNFS_TEST_CHECK(wide.region.i_width() == 70'000);
+        check_fixture("wide-region prime set", wide, 1, true);
+    }
+
+    std::cout << "  Bucket scatter prime groups: PASS (kernels=" << kernels.size() << ")"
+              << std::endl;
+}
+
 int main() {
     int failed = 0;
 
@@ -1597,6 +1831,7 @@ int main() {
     failed += !run_case(test_candidate_properties);
     failed += !run_case(test_lattice_sieve_r_zero);
     failed += !run_case(test_sieve_step_timings_and_geometry);
+    failed += !run_case(test_bucket_scatter_prime_groups_match_scalar);
 
     if (failed != 0) {
         std::cout << failed << " test case(s) failed" << std::endl;
