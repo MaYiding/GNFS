@@ -28,8 +28,9 @@ using namespace gnfs::cofactor;
 using namespace gnfs::relation;
 
 [[noreturn]] static void check_failed(const char* expression, int line) {
-    throw std::runtime_error(std::string("CHECK failed at line ") + std::to_string(line) + ": " +
-                             expression);
+    const std::string message = "CHECK failed at line " + std::to_string(line) + ": " + expression;
+    std::cerr << message << '\n';
+    throw std::runtime_error(message);
 }
 
 #define CHECK(condition)                                                                           \
