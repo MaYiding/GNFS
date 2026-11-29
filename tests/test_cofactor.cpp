@@ -1131,6 +1131,11 @@ void test_special_q_root_identity_validation() {
                              snapshot.partial_3lp;
     CHECK(step.accepted == relations);
 
+    // reset_stats() clears the step timings with the statistics.
+    ordinary_cofactorizer.reset_stats();
+    CHECK(ordinary_cofactorizer.stats().total_candidates == 0);
+    CHECK(ordinary_cofactorizer.step_timings() == CofactorStepTimings{});
+
     std::cout << "  Special-Q root identity validation: PASSED" << std::endl;
 }
 

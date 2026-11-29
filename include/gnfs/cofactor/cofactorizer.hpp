@@ -638,8 +638,10 @@ public:
     }
 
     /// 重置统计
+    /// The atomic statistics and the step timings both return to zero.
     void reset_stats() noexcept {
         stats_.reset();
+        step_ = CofactorStepTimings{};
     }
 
 private:
