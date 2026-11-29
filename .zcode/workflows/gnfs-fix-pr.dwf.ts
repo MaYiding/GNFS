@@ -28,7 +28,12 @@ const GATE_ROUNDS = 3;
 
 const FIXER =
   "你是 GNFS 仓库的资深 C++ 工程师。这台机器不允许编译，你只能读 CI 日志和代码来定位问题。" +
-  "修真正的病因，不要为了让检查变绿去放宽断言或跳过测试。遇到做不到的事，直接说明并写进 blockers。";
+  "修真正的病因，不要为了让检查变绿去放宽断言或跳过测试。遇到做不到的事，直接说明并写进 blockers。" +
+  "失败的作业要逐个判断根因：代码问题，还是基础设施故障（日志里还没开始编译或测试就失败的，比如装依赖时 " +
+  "Chocolatey、apt、Launchpad 返回 5xx 或 403，runner 掉线）。基础设施故障不是你能修的，也不算修不了：" +
+  "把判断写进 summary 就行，绝不要因为它而在 blockers 里写任何内容。" +
+  "blockers 只用于一种情况：有代码层面的失败，而你修不了。" +
+  "只要代码层面的失败都已经修掉并提交，哪怕另有作业因为基础设施故障而是红的，blockers 也必须写空字符串，脚本会推送。";
 
 // Static self-checks equivalent to the CI jobs "zsh/bash syntax" and "Local Markdown links":
 // Python, shell, and git inspection only. No compiler, build system, or test binary is invoked.
@@ -50,6 +55,11 @@ const STATIC =
   "step 'harness'                           python3 scripts/check_harness.py\n" +
   "step 'policy self-test'                  python3 scripts/check_distributed_sieve_policy.py --self-test\n" +
   "step 'markdown links'                    python3 scripts/ci/check_markdown_links.py\n" +
+  "[ -f scripts/ci/check_markdown_links.py ] && step 'link checker self-test' python3 scripts/ci/check_markdown_links.py --self-test\n" +
+  "[ -f scripts/ci/check_env_flag_docs.py ] && step 'env flag docs' python3 scripts/ci/check_env_flag_docs.py\n" +
+  "[ -f scripts/ci/format_changed.sh ] && [ -x /tmp/gnfs-ops/cf18/bin/clang-format ] && " +
+    "step 'clang-format 18 (changed files)' sh scripts/ci/format_changed.sh origin/main /tmp/gnfs-ops/cf18/bin/clang-format\n" +
+  "[ -f scripts/ci/check_test_asserts.py ] && step 'test asserts' python3 scripts/ci/check_test_asserts.py\n" +
   "step 'test catalog'                      zsh ./scripts/test.sh list\n" +
   "exit $fail\n";
 
@@ -155,9 +165,13 @@ let fix = await fixer.ask<Fix>(
     `拉取请求 #${prNumber}「${info.title}」在 GitHub 上有 ${failedNames.length} 项检查失败：${failedNames.join("、")}。日志末尾如下：\n\n` +
     excerpts.join("\n\n") +
     "\n\n请判断每个失败的原因：是这次改动引入的，还是不稳定测试或外部依赖故障（比如 Launchpad 返回 503）。" +
-    "前者修掉；后者把判断依据写进 summary，不要动代码。" +
-    "如果是格式检查失败，按 clang-format 18 的规则修：本机装的是 23 版，它的输出不能直接当准。" +
-    "改完提交，并确认 git diff --check 和 git status --porcelain 都没有输出。修不了就把原因写进 blockers。",
+    "前者修掉；后者把判断依据写进 summary，不要动代码，也不要把它写进 blockers。" +
+    "如果有几个作业失败，逐个写出根因；不要因为其中一个作业是基础设施故障就断定没有可修的代码问题，" +
+    "先看其它失败作业里有没有测试断言或编译错误。" +
+    "如果是格式检查失败，按 clang-format 18 的规则修：本机装的是 23 版，它的输出不能直接当准；" +
+    "存在 /tmp/gnfs-ops/cf18/bin/clang-format 时可以用它做 dry-run。" +
+    "改完提交，并确认 git diff --check 和 git status --porcelain 都没有输出。" +
+    "所有代码层面的失败都修掉了就把 blockers 写成空字符串；只有还有代码层面的失败修不了时才把原因写进 blockers。",
 );
 let passed = false;
 let gateOutput = "";
