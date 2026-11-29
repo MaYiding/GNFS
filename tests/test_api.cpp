@@ -4775,9 +4775,9 @@ bool test_mmap_solve_preserves_existing_scratch_entries() {
 }
 
 // What one solve of Pipeline::matrix_phase announces about its solver
-// dispatch. GNFS_LINALG_SOLVER decides which solver runs first. The dense
-// elimination announces itself with the progress label "Gaussian elimination"
-// and Block Wiedemann with "Block Wiedemann".
+// dispatch. GNFS_LINALG_SOLVER decides which entry point runs first. The
+// phase announces BlockLanczos::find_dependencies() with the progress label
+// "Gaussian elimination" and its block Wiedemann call with "Block Wiedemann".
 struct SolverDispatchObservation final {
     std::vector<std::string> solver_logs;
     std::vector<std::string> solver_warnings;
@@ -4858,7 +4858,7 @@ bool test_matrix_phase_honors_solver_choice() {
     }
 
     // gauss: the dispatch of auto, and the log echoes the value that was set.
-    // The shape of the 143 matrix decides which solver that is.
+    // The shape of the 143 matrix decides which entry point that is.
     SolverDispatchObservation pinned;
     const bool pinned_dependencies = solve_143_under_solver("gauss", pinned);
     const bool pinned_dispatch_matches_log =

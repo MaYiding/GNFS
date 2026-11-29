@@ -1249,10 +1249,11 @@ Auto 模式的落盘阈值，单位是字节，默认 $2^{31}$（2 GiB，约合 
 
 ## Linear-Algebra Solver Selection (GNFS_LINALG_SOLVER)
 
-`GNFS_LINALG_SOLVER` 决定 `Pipeline::matrix_phase()` 在 SGE 之后先调用哪个依赖求解器：稠密
+`GNFS_LINALG_SOLVER` 决定 `Pipeline::matrix_phase()` 在 SGE 之后先调用哪个依赖求解器的入口：稠密
 消元，即 `BlockLanczos::find_dependencies()`（类名沿用自已经移除的 Montgomery Block
-Lanczos），或者区块 Wiedemann（`BlockWiedemann`）。稠密消元先运行而没有返回依赖时，区块
-Wiedemann 接着运行；区块 Wiedemann 之后不再运行其他求解器。
+Lanczos），或者区块 Wiedemann（`BlockWiedemann`）。第一个入口没有返回依赖时，阶段接着调用区块
+Wiedemann；区块 Wiedemann 之后不再运行其他求解器。取值选的是入口，不是算法：两个入口各在规模的
+一端把矩阵转交给对方，见下文「入口内部的转交」。
 
 - **取值与解析**：`parse_linalg_solver_env()` 在每次求解前读取该变量，由
   `parse_linalg_solver()` 做整串比较并忽略大小写。只有 `auto`、`gauss`、`wiedemann` 生效；
@@ -1261,29 +1262,38 @@ Wiedemann 接着运行；区块 Wiedemann 之后不再运行其他求解器。
 - **默认值**：`auto`。
 - **分派规则**（`first_solver()`，只看 SGE 约简矩阵的行列数）：
   - `wiedemann`：区块 Wiedemann，不看矩阵形状。
-  - `gauss`：行数大于列数时稠密消元，否则区块 Wiedemann。
+  - `gauss`：行数大于列数时调 `BlockLanczos::find_dependencies()`，否则区块 Wiedemann。
   - `auto`：与 `gauss` 相同。交叉点还没有测定，因为区块 Wiedemann 没有在阶梯规模上跑过，
     所以 `auto` 暂时等于这个开关出现之前的分派。测过之后在 `first_solver()` 里给 `auto` 加按
     规模的判定，`gauss` 的那一行保持不动。
+- **入口内部的转交**（求解器自己的行为，`GNFS_LINALG_SOLVER` 管不到）：
+  - `BlockLanczos::find_dependencies()` 在增广矩阵 $m \times (m+n)$ 超过 4 GiB，即位数
+    $m(m+n) > 2^{35}$ 时（例如 200K × 200K），自己改调
+    `BlockWiedemann::find_dependencies()`，走内存路线，不读取 `GNFS_LINALG_MMAP`。在这样的
+    矩阵上 `gauss` 选不到稠密消元：日志行仍然写 `gaussian`，进度标签仍然是
+    `Gaussian elimination`，`block_lanczos_ms` 记的是区块 Wiedemann 的时间。它返回了依赖时阶段
+    不再调用区块 Wiedemann，`block_wiedemann_ms` 为 0。
+  - 内存路线上的 `BlockWiedemann::find_dependencies()` 把行数和列数都小于 5000 的矩阵转交给
+    `BlockLanczos::find_dependencies()`。这类矩阵在 `wiedemann` 下仍由稠密消元求解，时间记在
+    `block_wiedemann_ms` 里。落盘路线没有这个转交，`GNFS_LINALG_MMAP=on` 可以在任何规模上强制
+    运行区块 Wiedemann。
 - **对结果的影响**：两种求解器返回的依赖向量不同，所以它不是逐位不变的开关。每个返回的依赖
   都满足 $v^{\mathsf{T}}M = 0$，之后的展开、校验与平方根不变，因子结果不受影响；同一输入在
   `wiedemann` 下拿到的依赖不同，平方根的尝试次数和耗时可能不同。
 - **接入点**：
   - `include/gnfs/linalg/solver_choice.hpp`：`parse_linalg_solver()`、`parse_linalg_solver_env()`、
     `first_solver()`，以及日志行 `solver_choice_message()`。
-  - `src/api/pipeline.cpp`：`Pipeline::matrix_phase()` 在 SGE 之后、第一个求解器之前读取一次，
+  - `src/api/pipeline.cpp`：`Pipeline::matrix_phase()` 在 SGE 之后、第一个入口之前读取一次，
     并发一行 `Info` 日志
     `Linear algebra solver: <gaussian|wiedemann> (GNFS_LINALG_SOLVER=<auto|gauss|wiedemann>)`。
-    括号外是先运行的求解器，括号内是实际生效的取值；`auto` 或 `gauss` 遇到薄矩阵时两者不同。
+    括号外是先运行的入口，`gaussian` 即 `BlockLanczos::find_dependencies()`，`wiedemann` 即
+    `BlockWiedemann`；括号内是实际生效的取值，`auto` 或 `gauss` 遇到薄矩阵时两者不同。括号外的
+    名字不跟随入口内部的转交。
   - 选 `wiedemann` 时阶段不调用 `BlockLanczos::find_dependencies()`，不发 `Gaussian elimination`
     进度事件，也不发“稠密消元没有返回依赖”或“矩阵是薄矩阵”的 `Warn`，直接进入现有的区块
     Wiedemann 代码：`GNFS_LINALG_MMAP=off` 时调 `find_dependencies()`，落盘时调
     `find_dependencies_view()`，落盘失败时回退到内存路线的做法不变。区块 Wiedemann 没有返回
     依赖时阶段不会改跑稠密消元，`deps=` 行报 0，后续平方根阶段报 `No dependencies to try`。
-  - 小矩阵例外：内存路线上的 `BlockWiedemann::find_dependencies()` 把行数和列数都小于 5000
-    的矩阵转交给 `BlockLanczos::find_dependencies()`。这类矩阵在 `wiedemann` 下仍由稠密消元
-    求解，时间记在 `block_wiedemann_ms` 里。落盘路线没有这个转交，`GNFS_LINALG_MMAP=on`
-    可以在任何规模上强制运行区块 Wiedemann。
   - 计时字段 `block_lanczos_ms` 与 `block_wiedemann_ms` 不改名，含义见「Linear Algebra Step
     Timings」一节。
 - **测试**：`tests/test_linalg_solver_choice.cpp` 覆盖解析、回退到 `auto` 的取值、
@@ -1362,12 +1372,13 @@ Linear algebra timings: build=<ms>ms trim=<ms>ms sge=<ms>ms block_lanczos=<ms>ms
   - `trim`：行数超过列数的 1.3 倍时，从 `Trimming excess` 日志起，重建矩阵并输出裁剪
     后的诊断；不需要裁剪时为 0。
   - `sge`：`SGE::preprocess()` 及其后的 `SGE:` 与 `[mat-diag post-sge]` 诊断。
-  - `block_lanczos`：稠密消元，`BlockLanczos::find_dependencies()`。类名沿用自已经移除的
-    Montgomery Block Lanczos，字段名跟着类名保留。SGE 约简矩阵是薄矩阵（行数不大于列数），或
+  - `block_lanczos`：`BlockLanczos::find_dependencies()`，即稠密消元。类名沿用自已经移除的
+    Montgomery Block Lanczos，字段名跟着类名保留。增广矩阵超过 4 GiB 时该函数自己改调区块
+    Wiedemann，时间仍记在这里。SGE 约简矩阵是薄矩阵（行数不大于列数），或
     `GNFS_LINALG_SOLVER=wiedemann` 让区块 Wiedemann 先运行时跳过，为 0。
-  - `block_wiedemann`：`BlockWiedemann` 的内存路线，或 `GNFS_LINALG_MMAP` 的落盘路线；
-    稠密消元已经返回依赖时为 0。内存路线上行数与列数都小于 5000 的矩阵由
-    `BlockWiedemann::find_dependencies()` 转交给稠密消元，时间仍记在这里。
+  - `block_wiedemann`：阶段的区块 Wiedemann 调用，即 `BlockWiedemann` 的内存路线，或
+    `GNFS_LINALG_MMAP` 的落盘路线。稠密消元已经返回依赖时为 0。内存路线上行数与列数都小于
+    5000 的矩阵由 `BlockWiedemann::find_dependencies()` 转交给稠密消元，时间仍记在这里。
   - `expand`：依赖的校验与展开，`expand_solver_dependencies_checked()` 与
     `retain_verified_dependencies()`。
   - `rows`、`cols`：SGE 约简矩阵的行列数，即两个求解器实际收到的矩阵。`FactorStats` 的

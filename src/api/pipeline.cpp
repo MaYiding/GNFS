@@ -3446,16 +3446,16 @@ namespace {
 // Wall-clock time of the steps of one solve of Pipeline::matrix_phase, in
 // whole milliseconds. The steps follow the order of the phase: the matrix
 // build with its diagnostics, the trim of the excess rows, the structured
-// Gaussian elimination (SGE), the dense Gaussian elimination that runs under
-// the historical class name BlockLanczos, Block Wiedemann, and the validation
-// and expansion of the dependencies. A step that the phase skipped stays at
-// zero.
+// Gaussian elimination (SGE), the call to BlockLanczos::find_dependencies(),
+// Block Wiedemann, and the validation and expansion of the dependencies. A
+// step that the phase skipped stays at zero.
 struct LinalgStepTimings final {
     long long build_ms = 0;
     long long trim_ms = 0;
     long long sge_ms = 0;
-    // Dense Gaussian elimination, BlockLanczos::find_dependencies(). The field
-    // name is fixed by the ladder record and by the summary below.
+    // BlockLanczos::find_dependencies(): the dense Gaussian elimination, or
+    // the Block Wiedemann that it calls for an augmented matrix above 4 GiB.
+    // The field name is fixed by the ladder record and by the summary below.
     long long block_lanczos_ms = 0;
     long long block_wiedemann_ms = 0;
     long long expand_ms = 0;
@@ -3924,11 +3924,12 @@ Pipeline::MatrixResult Pipeline::matrix_phase(relation::RelationReductionResult&
 
     std::vector<std::vector<bool>> dependencies;
 
-    // GNFS_LINALG_SOLVER decides which solver goes first. Block Wiedemann
-    // still runs when the dense elimination returns no dependency; nothing
-    // runs after Block Wiedemann. `auto` and `gauss` keep the dispatch the
-    // phase had before the variable existed: dense elimination for a matrix
-    // with more rows than columns, Block Wiedemann for a thin one.
+    // GNFS_LINALG_SOLVER decides which entry point goes first. When the first
+    // one returns no dependency, the phase calls Block Wiedemann next; nothing
+    // runs after the Block Wiedemann entry point. `auto` and `gauss` keep the
+    // dispatch the phase had before the variable existed:
+    // BlockLanczos::find_dependencies() for a matrix with more rows than
+    // columns, Block Wiedemann for a thin one.
     const linalg::LinalgSolver solver_choice = linalg::parse_linalg_solver_env();
     const linalg::LinalgSolver leading_solver =
         linalg::first_solver(solver_choice, sge_red.num_rows(), sge_red.num_cols());
@@ -3938,8 +3939,10 @@ Pipeline::MatrixResult Pipeline::matrix_phase(relation::RelationReductionResult&
 
     const auto block_lanczos_started = std::chrono::steady_clock::now();
     if (gaussian_first) {
-        // Dense elimination on the packed augmented matrix. BlockLanczos keeps
-        // its historical name; the Block Lanczos algorithm is no longer in it.
+        // The dense elimination on the packed augmented matrix. BlockLanczos
+        // keeps its historical name; the Block Lanczos algorithm is no longer
+        // in it. Above 4 GiB of augmented matrix, find_dependencies() runs
+        // Block Wiedemann itself, in memory, under this same label.
         emit_progress(Phase::LinearAlgebra, "Gaussian elimination");
         linalg::BlockLanczos bl_solver;
         dependencies = bl_solver.find_dependencies(sge_red);
@@ -3951,7 +3954,7 @@ Pipeline::MatrixResult Pipeline::matrix_phase(relation::RelationReductionResult&
     }
     step_timings.block_lanczos_ms += elapsed_milliseconds(block_lanczos_started);
 
-    // If the dense elimination found no deps, or Block Wiedemann goes first
+    // If the first entry point found no deps, or Block Wiedemann goes first
     // (GNFS_LINALG_SOLVER=wiedemann, or a thin matrix), run Block Wiedemann.
     // BW works for any matrix size with O(m) memory.
     const auto block_wiedemann_started = std::chrono::steady_clock::now();

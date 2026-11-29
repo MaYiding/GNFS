@@ -1,8 +1,8 @@
 // test_linalg_solver_choice.cpp - GNFS_LINALG_SOLVER parser and dispatch
 //
 // Pipeline::matrix_phase reads GNFS_LINALG_SOLVER through
-// parse_linalg_solver_env() and asks first_solver() which dependency solver
-// to run first on the SGE-reduced matrix. This binary pins:
+// parse_linalg_solver_env() and asks first_solver() which solver entry point
+// to call first on the SGE-reduced matrix. This binary pins:
 //   * the parse of the three accepted spellings and of the values that fall
 //     back to auto, which is the rule of GNFS_BW_ALGORITHM,
 //   * the dispatch table of first_solver() for the three parsed values,
@@ -145,8 +145,9 @@ void expect_dispatch(bool& agreed, size_t rows, size_t cols) {
     // wiedemann puts Block Wiedemann first, whatever the shape.
     agreed = first_solver(LinalgSolver::Wiedemann, rows, cols) == LinalgSolver::Wiedemann && agreed;
     // auto and gauss keep the dispatch the phase had before the variable
-    // existed: dense elimination for a matrix with excess, Block Wiedemann
-    // otherwise.
+    // existed: BlockLanczos::find_dependencies() for a matrix with excess,
+    // Block Wiedemann otherwise. Which solver that entry point then runs is
+    // its own decision; this table is about the entry point only.
     const LinalgSolver dispatch = rows > cols ? LinalgSolver::Gaussian : LinalgSolver::Wiedemann;
     agreed = first_solver(LinalgSolver::Auto, rows, cols) == dispatch && agreed;
     agreed = first_solver(LinalgSolver::Gaussian, rows, cols) == dispatch && agreed;

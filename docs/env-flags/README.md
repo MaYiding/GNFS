@@ -97,7 +97,7 @@ W7–W15 期间落地的一组 opt-in 并行 dispatcher,共享同一 ENV-gate + 
 | `GNFS_LATTICE_SKEW` | 关闭 | skewness 不为 1 时把 LLL 升级为 SkewLLL | [sieve.md](sieve.md#skew-aware-lattice-reduction-gnfs_lattice_skew) |
 | `GNFS_LINALG_MMAP` | `off` | Block Wiedemann 的矩阵落盘：`on` 强制，`auto` 按大小；落盘后 `GNFS_BW_ALGORITHM` 失效 | [linalg.md](linalg.md#linear-algebra-matrix-mmap-policy-gnfs_linalg_mmap) |
 | `GNFS_LINALG_MMAP_THRESHOLD_BYTES` | `2147483648` | `auto` 模式的落盘阈值，单位字节 | [linalg.md](linalg.md#gnfs_linalg_mmap_threshold_bytes) |
-| `GNFS_LINALG_SOLVER` | `auto` | 线代阶段先调用哪个求解器：`gauss` 稠密消元，`wiedemann` 区块 Wiedemann；内存路线上小于 5000 × 5000 的矩阵仍由稠密消元求解 | [linalg.md](linalg.md#linear-algebra-solver-selection-gnfs_linalg_solver) |
+| `GNFS_LINALG_SOLVER` | `auto` | 线代阶段先调用哪个入口：`gauss` 稠密消元，`wiedemann` 区块 Wiedemann；两个入口各在规模的一端把矩阵转交对方，见小节 | [linalg.md](linalg.md#linear-algebra-solver-selection-gnfs_linalg_solver) |
 | `GNFS_METAL_SPMV` | 关闭 | macOS 上 Block Wiedemann 的 SpMV 优先用 Metal GPU | [linalg.md](linalg.md#metal-spmv-opt-in-gnfs_metal_spmv) |
 | `GNFS_NO_LINEAR_SHORTCUT` | 未设置 | 关闭首一一次多项式的 alpha 短路，用于基准对比 | [polynomial.md](polynomial.md#linear-polynomial-alpha-shortcut-gnfs_no_linear_shortcut) |
 | `GNFS_POLY_BAI_BRENT` | 关闭 | 次数不低于 5 时优先尝试非首一的 Bai-Brent 选择器 | [polynomial.md](polynomial.md#non-monic-bai-brent-selection-gnfs_poly_bai_brent) |

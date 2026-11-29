@@ -737,8 +737,9 @@ void observe_progress(const ProgressInfo& info, const std::string& raw_base,
     if (info.phase == Phase::LinearAlgebra) {
         evidence.sge_attempted =
             evidence.sge_attempted || info.message.find("SGE") != std::string::npos;
-        // The dense elimination announces itself with the progress label
-        // "Gaussian elimination"; BlockLanczos is only its class name.
+        // The phase announces BlockLanczos::find_dependencies() with the
+        // progress label "Gaussian elimination"; BlockLanczos is only its
+        // class name.
         evidence.block_lanczos_attempted =
             evidence.block_lanczos_attempted ||
             info.message.find("Gaussian elimination") != std::string::npos;

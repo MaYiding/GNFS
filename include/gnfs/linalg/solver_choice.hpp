@@ -3,25 +3,33 @@
 // Solver choice of the linear algebra phase (ENV `GNFS_LINALG_SOLVER`).
 //
 // Pipeline::matrix_phase looks for the left kernel of the SGE-reduced matrix
-// with one of two solvers. When the dense elimination runs first and returns
-// no dependency, Block Wiedemann runs next. Nothing runs after Block
-// Wiedemann:
+// through one of two entry points. When the Gaussian entry point runs first
+// and returns no dependency, the phase calls Block Wiedemann next. Nothing
+// runs after the Block Wiedemann entry point:
 //
-//   Gaussian    Dense elimination on a packed m x (m + n) augmented matrix,
-//               BlockLanczos::find_dependencies(). The class name predates
-//               the removal of the Montgomery solver. The time grows like
-//               m^2 (m + n) and the memory like m (m + n).
+//   Gaussian    BlockLanczos::find_dependencies(), the dense elimination on
+//               a packed m x (m + n) augmented matrix. The class name
+//               predates the removal of the Montgomery solver. The time
+//               grows like m^2 (m + n) and the memory like m (m + n). When
+//               that matrix exceeds 4 GiB, find_dependencies() calls
+//               BlockWiedemann::find_dependencies() itself, in memory, so
+//               the entry point then runs Block Wiedemann.
 //   Wiedemann   Block Wiedemann: BlockWiedemann::find_dependencies() on the
 //               in-memory route, or find_dependencies_view() on the mmap
 //               route of GNFS_LINALG_MMAP. On the in-memory route,
 //               find_dependencies() hands a matrix below 5000 x 5000 to the
-//               dense elimination itself, so `wiedemann` runs the dense
-//               elimination for such a matrix.
+//               dense elimination itself, so the entry point then runs the
+//               dense elimination.
 //
 //   unset / "auto"   Auto:      the dispatch the phase used before this
 //                               variable existed
-//   "gauss"          Gaussian:  dense elimination first
-//   "wiedemann"      Wiedemann: Block Wiedemann first
+//   "gauss"          Gaussian:  the Gaussian entry point first
+//   "wiedemann"      Wiedemann: the Wiedemann entry point first
+//
+// A value selects an entry point, not an algorithm: each entry point hands
+// the matrix to the other solver at one end of the size range. The log line
+// of the phase, the progress label, and block_lanczos_ms name the entry
+// point and do not follow such a handoff.
 //
 // The comparison covers the whole value and ignores case. As with
 // GNFS_BW_ALGORITHM, a value that is not listed above selects the default: an
@@ -95,23 +103,24 @@ constexpr char ascii_lower(char c) noexcept {
     return "auto";
 }
 
-/// The solver that Pipeline::matrix_phase tries first. `rows` and `cols` are
-/// the dimensions of the SGE-reduced matrix.
+/// The entry point that Pipeline::matrix_phase tries first. `rows` and `cols`
+/// are the dimensions of the SGE-reduced matrix.
 ///
 /// This function is the only place that decides the dispatch:
 ///
 ///   Wiedemann  Block Wiedemann, whatever the shape of the matrix.
 ///   Gaussian   The dispatch of Auto.
 ///   Auto       The dispatch the phase used before GNFS_LINALG_SOLVER
-///              existed: dense elimination when the matrix has more rows
-///              than columns, Block Wiedemann otherwise (rows <= cols).
+///              existed: BlockLanczos::find_dependencies() when the matrix
+///              has more rows than columns, Block Wiedemann otherwise
+///              (rows <= cols).
 ///
 /// The crossover at which Auto should send a large matrix with excess to
 /// Block Wiedemann is not measured yet, because Block Wiedemann has not run
-/// on the ladder sizes. Auto and Gaussian therefore select the same solver
-/// today. Put the measured crossover here once it exists, for example with a
-/// size test on `rows` that returns Wiedemann for Auto only, and leave the
-/// Gaussian line untouched. The result is never Auto.
+/// on the ladder sizes. Auto and Gaussian therefore select the same entry
+/// point today. Put the measured crossover here once it exists, for example
+/// with a size test on `rows` that returns Wiedemann for Auto only, and
+/// leave the Gaussian line untouched. The result is never Auto.
 [[nodiscard]] constexpr LinalgSolver first_solver(LinalgSolver choice, size_t rows,
                                                   size_t cols) noexcept {
     if (choice == LinalgSolver::Wiedemann) {
@@ -120,13 +129,17 @@ constexpr char ascii_lower(char c) noexcept {
     return rows > cols ? LinalgSolver::Gaussian : LinalgSolver::Wiedemann;
 }
 
-/// The Info log of the phase before the first solver runs:
+/// The Info log of the phase before the first entry point runs:
 ///
 ///   Linear algebra solver: <gaussian|wiedemann> (GNFS_LINALG_SOLVER=<auto|gauss|wiedemann>)
 ///
-/// The first name is the solver that runs first, `first`. The second is the
-/// parsed value of GNFS_LINALG_SOLVER, `choice`. The two disagree when Auto
-/// or Gaussian hands a thin matrix to Block Wiedemann.
+/// The first name is the entry point that runs first, `first`: `gaussian` is
+/// BlockLanczos::find_dependencies() and `wiedemann` is BlockWiedemann. It
+/// does not follow a handoff inside the entry point. Above 4 GiB of
+/// augmented matrix the gaussian entry point runs Block Wiedemann while this
+/// line, the progress label, and block_lanczos_ms still name it. The second
+/// name is the parsed value of GNFS_LINALG_SOLVER, `choice`. The two names
+/// disagree when Auto or Gaussian hands a thin matrix to Block Wiedemann.
 [[nodiscard]] inline std::string solver_choice_message(LinalgSolver choice, LinalgSolver first) {
     const std::string_view first_name = first == LinalgSolver::Gaussian ? "gaussian" : "wiedemann";
     return "Linear algebra solver: " + std::string(first_name) +

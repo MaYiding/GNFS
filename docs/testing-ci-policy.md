@@ -683,19 +683,24 @@ It holds a wall-clock time in milliseconds for each step: `build_ms` for the
 matrix build with its statistics and diagnostics, `trim_ms` for the rebuild
 from the rows that survive the trim of the excess, `sge_ms` for structured
 Gaussian elimination (SGE) with its diagnostics, `block_lanczos_ms` for the
-dense Gaussian elimination that runs under the historical class name
-`BlockLanczos`, `block_wiedemann_ms` for Block Wiedemann, and `expand_ms` for
-the validation of the dependencies and their expansion to the rows of the
-built matrix. A step that the phase skipped reports zero: a matrix with
-little excess skips the trim, a thin SGE-reduced matrix skips the dense
-elimination, and dense elimination that finds dependencies skips Block
-Wiedemann. `GNFS_LINALG_SOLVER=wiedemann` puts Block Wiedemann first for every
-shape, so `block_lanczos_ms` is zero; a matrix with fewer than 5000 rows and
-fewer than 5000 columns then goes from the in-memory Block Wiedemann entry
-point back to the dense elimination, and that time lands in
-`block_wiedemann_ms`. `sge_rows` and `sge_cols` are the dimensions of the
-SGE-reduced matrix, while `matrix_rows` and `matrix_cols` are those of the
-matrix before SGE. The field is `null` when no solve logged the line.
+call to `BlockLanczos::find_dependencies()`, `block_wiedemann_ms` for the
+block Wiedemann call of the phase, and `expand_ms` for the validation of the
+dependencies and their expansion to the rows of the built matrix.
+`BlockLanczos::find_dependencies()` runs the dense Gaussian elimination under
+a historical class name, and it calls `BlockWiedemann::find_dependencies()`
+itself when the augmented m x (m + n) matrix exceeds 4 GiB, so for such a
+matrix `block_lanczos_ms` holds block Wiedemann time and `block_wiedemann_ms`
+is zero when that call found the dependencies. A step that the phase skipped
+reports zero: a matrix with little excess skips the trim, a thin
+SGE-reduced matrix skips the call to `BlockLanczos::find_dependencies()`,
+and a call that finds dependencies skips the block Wiedemann of the phase.
+`GNFS_LINALG_SOLVER=wiedemann` puts block Wiedemann first for every shape, so
+`block_lanczos_ms` is zero; a matrix with fewer than 5000 rows and fewer than
+5000 columns then goes from the in-memory Block Wiedemann entry point back to
+the dense elimination, and that time lands in `block_wiedemann_ms`. `sge_rows`
+and `sge_cols` are the dimensions of the SGE-reduced matrix, while
+`matrix_rows` and `matrix_cols` are those of the matrix before SGE. The field
+is `null` when no solve logged the line.
 
 A run with several sieve stages or solves keeps the latest summary of each.
 
