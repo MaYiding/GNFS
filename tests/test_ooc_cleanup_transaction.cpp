@@ -2259,7 +2259,24 @@ void check_test_bytes_preserved(const std::filesystem::path& path,
 void check_entries_equivalent(const std::filesystem::path& first,
                               const std::filesystem::path& second) {
     std::error_code error;
-    const bool equivalent = std::filesystem::equivalent(first, second, error);
+    bool equivalent = false;
+#ifdef _WIN32
+    // std::filesystem::equivalent opens both entries without backup semantics,
+    // which Windows denies for a directory or for a symlink to one. Two
+    // directories are compared by the identity the library reads itself; that
+    // reader rejects a regular entry, so it is used for directories only.
+    if (std::filesystem::is_directory(first) && std::filesystem::is_directory(second)) {
+        const auto first_directory =
+            gnfs::relation::ooc_cleanup_detail::inspect_directory_identity_locked(first);
+        const auto second_directory =
+            gnfs::relation::ooc_cleanup_detail::inspect_directory_identity_locked(second);
+        equivalent = first_directory.has_value() && second_directory.has_value() &&
+                     *first_directory == *second_directory;
+    } else
+#endif
+    {
+        equivalent = std::filesystem::equivalent(first, second, error);
+    }
     if (error || !equivalent) {
         std::cerr << "entries not equivalent: " << first << " and " << second
                   << ": error=" << error.value() << " (" << error.message()
