@@ -54,17 +54,17 @@
 #include <span>
 
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
-  #if __has_include(<arm_neon.h>)
-    #include <arm_neon.h>
-    #define GNFS_XOR_WORDS_SIMD_NEON 1
-  #endif
+#if __has_include(<arm_neon.h>)
+#include <arm_neon.h>
+#define GNFS_XOR_WORDS_SIMD_NEON 1
+#endif
 #endif
 
 #if defined(__AVX2__)
-  #if __has_include(<immintrin.h>)
-    #include <immintrin.h>
-    #define GNFS_XOR_WORDS_SIMD_AVX2 1
-  #endif
+#if __has_include(<immintrin.h>)
+#include <immintrin.h>
+#define GNFS_XOR_WORDS_SIMD_AVX2 1
+#endif
 #endif
 
 namespace gnfs::linalg::detail {
@@ -97,11 +97,16 @@ inline std::once_flag& cached_flag() noexcept {
 
 inline XorWordsSimdMode resolve_mode_from_env() noexcept {
     const char* v = std::getenv("GNFS_GF2_ROW_XOR_SIMD");
-    if (v == nullptr) return XorWordsSimdMode::Auto;
-    if (std::strcmp(v, "0") == 0) return XorWordsSimdMode::ForceOff;
-    if (std::strcmp(v, "off") == 0) return XorWordsSimdMode::ForceOff;
-    if (std::strcmp(v, "1") == 0) return XorWordsSimdMode::ForceOn;
-    if (std::strcmp(v, "on") == 0) return XorWordsSimdMode::ForceOn;
+    if (v == nullptr)
+        return XorWordsSimdMode::Auto;
+    if (std::strcmp(v, "0") == 0)
+        return XorWordsSimdMode::ForceOff;
+    if (std::strcmp(v, "off") == 0)
+        return XorWordsSimdMode::ForceOff;
+    if (std::strcmp(v, "1") == 0)
+        return XorWordsSimdMode::ForceOn;
+    if (std::strcmp(v, "on") == 0)
+        return XorWordsSimdMode::ForceOn;
     // "auto" or anything else
     return XorWordsSimdMode::Auto;
 }
@@ -114,7 +119,7 @@ inline XorWordsSimdMode load_mode() noexcept {
     return static_cast<XorWordsSimdMode>(cached_state().load(std::memory_order_relaxed));
 }
 
-}  // namespace xor_words_detail
+} // namespace xor_words_detail
 
 /// Compile-time SIMD availability. Constant-folds on any given build.
 /// Used by the dispatcher to decide whether `Auto` / `ForceOn`
@@ -137,7 +142,8 @@ inline XorWordsSimdMode load_mode() noexcept {
 /// ENV forces it off, or when ENV is `Auto` and SIMD is unavailable.
 [[nodiscard]] inline bool xor_words_simd_enabled() noexcept {
     const XorWordsSimdMode mode = xor_words_simd_mode();
-    if (mode == XorWordsSimdMode::ForceOff) return false;
+    if (mode == XorWordsSimdMode::ForceOff)
+        return false;
     // ForceOn and Auto both require compile-time availability.
     return xor_words_simd_supported();
 }
@@ -181,29 +187,27 @@ namespace xor_words_detail {
 /// NEON inner kernel: load two 64-bit words from dst + src, XOR in
 /// the 128-bit Q register, store back to dst. Two output words per
 /// call.
-inline void xor_pair_neon(std::uint64_t* dst_inout,
-                          const std::uint64_t* src_in) noexcept {
+inline void xor_pair_neon(std::uint64_t* dst_inout, const std::uint64_t* src_in) noexcept {
     uint64x2_t vd = vld1q_u64(dst_inout);
     uint64x2_t vs = vld1q_u64(src_in);
     uint64x2_t vx = veorq_u64(vd, vs);
     vst1q_u64(dst_inout, vx);
 }
-#endif  // GNFS_XOR_WORDS_SIMD_NEON
+#endif // GNFS_XOR_WORDS_SIMD_NEON
 
 #if defined(GNFS_XOR_WORDS_SIMD_AVX2)
 /// AVX2 inner kernel: load four 64-bit words from dst + src, XOR in
 /// the 256-bit Y register, store back to dst. Four output words per
 /// call.
-inline void xor_quad_avx2(std::uint64_t* dst_inout,
-                          const std::uint64_t* src_in) noexcept {
+inline void xor_quad_avx2(std::uint64_t* dst_inout, const std::uint64_t* src_in) noexcept {
     __m256i vd = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(dst_inout));
     __m256i vs = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(src_in));
     __m256i vx = _mm256_xor_si256(vd, vs);
     _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst_inout), vx);
 }
-#endif  // GNFS_XOR_WORDS_SIMD_AVX2
+#endif // GNFS_XOR_WORDS_SIMD_AVX2
 
-}  // namespace xor_words_detail
+} // namespace xor_words_detail
 
 // ---------------------------------------------------------------------------
 // Primary entry point (dispatcher).
@@ -222,7 +226,8 @@ inline void xor_quad_avx2(std::uint64_t* dst_inout,
 inline void batch_xor_words(std::span<std::uint64_t> dst,
                             std::span<const std::uint64_t> src) noexcept {
     const std::size_t bound = (dst.size() < src.size()) ? dst.size() : src.size();
-    if (bound == 0) return;
+    if (bound == 0)
+        return;
 
     if (!xor_words_simd_enabled()) {
         batch_xor_words_scalar(dst.first(bound), src.first(bound));
@@ -254,4 +259,4 @@ inline void batch_xor_words(std::span<std::uint64_t> dst,
 #endif
 }
 
-}  // namespace gnfs::linalg::detail
+} // namespace gnfs::linalg::detail

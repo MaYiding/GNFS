@@ -67,8 +67,8 @@
 // `add_mod_simd_supported()` returns false and the dispatcher silently
 // falls back to the scalar path.
 
-#include <atomic>
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -77,17 +77,17 @@
 #include <span>
 
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
-  #if __has_include(<arm_neon.h>)
-    #include <arm_neon.h>
-    #define GNFS_ADD_MOD_SIMD_NEON 1
-  #endif
+#if __has_include(<arm_neon.h>)
+#include <arm_neon.h>
+#define GNFS_ADD_MOD_SIMD_NEON 1
+#endif
 #endif
 
 #if defined(__AVX2__)
-  #if __has_include(<immintrin.h>)
-    #include <immintrin.h>
-    #define GNFS_ADD_MOD_SIMD_AVX2 1
-  #endif
+#if __has_include(<immintrin.h>)
+#include <immintrin.h>
+#define GNFS_ADD_MOD_SIMD_AVX2 1
+#endif
 #endif
 
 namespace gnfs::polynomial {
@@ -108,8 +108,7 @@ enum class PolyAddModSimdMode : std::uint8_t {
 namespace add_mod_detail {
 
 inline std::atomic<std::uint8_t>& cached_state() noexcept {
-    static std::atomic<std::uint8_t> state{
-        static_cast<std::uint8_t>(PolyAddModSimdMode::Auto)};
+    static std::atomic<std::uint8_t> state{static_cast<std::uint8_t>(PolyAddModSimdMode::Auto)};
     return state;
 }
 
@@ -120,11 +119,16 @@ inline std::once_flag& cached_flag() noexcept {
 
 inline PolyAddModSimdMode resolve_mode_from_env() noexcept {
     const char* v = std::getenv("GNFS_POLY_ADD_MOD_SIMD");
-    if (v == nullptr) return PolyAddModSimdMode::Auto;
-    if (std::strcmp(v, "0") == 0) return PolyAddModSimdMode::ForceOff;
-    if (std::strcmp(v, "off") == 0) return PolyAddModSimdMode::ForceOff;
-    if (std::strcmp(v, "1") == 0) return PolyAddModSimdMode::ForceOn;
-    if (std::strcmp(v, "on") == 0) return PolyAddModSimdMode::ForceOn;
+    if (v == nullptr)
+        return PolyAddModSimdMode::Auto;
+    if (std::strcmp(v, "0") == 0)
+        return PolyAddModSimdMode::ForceOff;
+    if (std::strcmp(v, "off") == 0)
+        return PolyAddModSimdMode::ForceOff;
+    if (std::strcmp(v, "1") == 0)
+        return PolyAddModSimdMode::ForceOn;
+    if (std::strcmp(v, "on") == 0)
+        return PolyAddModSimdMode::ForceOn;
     // "auto" or anything else (incl. "ON" / "Auto" / "2" / "true" /
     // " 1" with leading whitespace) → Auto. Matches the W12 NTT helper
     // strict-token convention.
@@ -133,15 +137,13 @@ inline PolyAddModSimdMode resolve_mode_from_env() noexcept {
 
 inline PolyAddModSimdMode load_mode() noexcept {
     std::call_once(cached_flag(), []() noexcept {
-        cached_state().store(
-            static_cast<std::uint8_t>(resolve_mode_from_env()),
-            std::memory_order_relaxed);
+        cached_state().store(static_cast<std::uint8_t>(resolve_mode_from_env()),
+                             std::memory_order_relaxed);
     });
-    return static_cast<PolyAddModSimdMode>(
-        cached_state().load(std::memory_order_relaxed));
+    return static_cast<PolyAddModSimdMode>(cached_state().load(std::memory_order_relaxed));
 }
 
-}  // namespace add_mod_detail
+} // namespace add_mod_detail
 
 /// Compile-time SIMD availability. Constant-folds on any given build.
 /// Used by the dispatcher to decide whether `Auto` / `ForceOn`
@@ -167,7 +169,8 @@ inline PolyAddModSimdMode load_mode() noexcept {
 /// `sub` entries).
 [[nodiscard]] inline bool poly_add_mod_simd_enabled() noexcept {
     const PolyAddModSimdMode mode = poly_add_mod_simd_mode();
-    if (mode == PolyAddModSimdMode::ForceOff) return false;
+    if (mode == PolyAddModSimdMode::ForceOff)
+        return false;
     // ForceOn and Auto both require compile-time availability.
     return add_mod_simd_supported();
 }
@@ -197,13 +200,11 @@ inline void poly_add_mod_simd_reset_env_cache_for_testing() noexcept {
 /// re-reduce inputs >= p (that would mask bugs in the caller's
 /// reduction pipeline).
 inline void add_mod_p_batch_scalar(std::span<const std::uint32_t> a,
-                                   std::span<const std::uint32_t> b,
-                                   std::uint32_t p,
+                                   std::span<const std::uint32_t> b, std::uint32_t p,
                                    std::span<std::uint32_t> out) noexcept {
     const std::size_t bound = std::min({a.size(), b.size(), out.size()});
     for (std::size_t i = 0; i < bound; ++i) {
-        const std::uint64_t s =
-            static_cast<std::uint64_t>(a[i]) + static_cast<std::uint64_t>(b[i]);
+        const std::uint64_t s = static_cast<std::uint64_t>(a[i]) + static_cast<std::uint64_t>(b[i]);
         const std::uint64_t pp = static_cast<std::uint64_t>(p);
         out[i] = static_cast<std::uint32_t>(s >= pp ? s - pp : s);
     }
@@ -214,13 +215,11 @@ inline void add_mod_p_batch_scalar(std::span<const std::uint32_t> a,
 /// widening for the difference so the negative-branch correctly adds
 /// `p` back. Same precondition as the add reference.
 inline void sub_mod_p_batch_scalar(std::span<const std::uint32_t> a,
-                                   std::span<const std::uint32_t> b,
-                                   std::uint32_t p,
+                                   std::span<const std::uint32_t> b, std::uint32_t p,
                                    std::span<std::uint32_t> out) noexcept {
     const std::size_t bound = std::min({a.size(), b.size(), out.size()});
     for (std::size_t i = 0; i < bound; ++i) {
-        const std::int64_t d =
-            static_cast<std::int64_t>(a[i]) - static_cast<std::int64_t>(b[i]);
+        const std::int64_t d = static_cast<std::int64_t>(a[i]) - static_cast<std::int64_t>(b[i]);
         const std::int64_t pp = static_cast<std::int64_t>(p);
         out[i] = static_cast<std::uint32_t>(d < 0 ? d + pp : d);
     }
@@ -246,8 +245,7 @@ namespace add_mod_detail {
 #if defined(GNFS_ADD_MOD_SIMD_NEON)
 /// NEON 4-lane add-mod kernel. Input lanes must satisfy a < p and b < p
 /// with p in the SIMD window. Output lanes satisfy out < p.
-inline uint32x4_t add_mod_neon(uint32x4_t va, uint32x4_t vb,
-                               uint32x4_t vp) noexcept {
+inline uint32x4_t add_mod_neon(uint32x4_t va, uint32x4_t vb, uint32x4_t vp) noexcept {
     const uint32x4_t vs = vaddq_u32(va, vb);
     // mask = (vs >= vp) ? all-ones : zero (per lane).
     const uint32x4_t vmask = vcgeq_u32(vs, vp);
@@ -263,8 +261,7 @@ inline uint32x4_t add_mod_neon(uint32x4_t va, uint32x4_t vb,
 /// `(a - b) + 0` (when a >= b), using the underflow detection
 /// `(a - b + p) >= p` ⇔ a >= b. We use the equivalent
 /// `mask = (a < b)` formulation via `vcltq_u32` for clarity.
-inline uint32x4_t sub_mod_neon(uint32x4_t va, uint32x4_t vb,
-                               uint32x4_t vp) noexcept {
+inline uint32x4_t sub_mod_neon(uint32x4_t va, uint32x4_t vb, uint32x4_t vp) noexcept {
     const uint32x4_t vd = vsubq_u32(va, vb);
     // mask = (va < vb) ? all-ones : zero (per lane). When underflow,
     // we add p; otherwise leave d alone.
@@ -272,7 +269,7 @@ inline uint32x4_t sub_mod_neon(uint32x4_t va, uint32x4_t vb,
     const uint32x4_t vadd = vandq_u32(vmask, vp);
     return vaddq_u32(vd, vadd);
 }
-#endif  // GNFS_ADD_MOD_SIMD_NEON
+#endif // GNFS_ADD_MOD_SIMD_NEON
 
 #if defined(GNFS_ADD_MOD_SIMD_AVX2)
 /// AVX2 8-lane add-mod kernel. Same semantics as the NEON sibling.
@@ -291,7 +288,7 @@ inline __m256i add_mod_avx2(__m256i va, __m256i vb, __m256i vp) noexcept {
     // opposite (geq), so we compute "not (biased_vs < biased_vp)" via
     // "biased_vs >= biased_vp" ⇔ "(biased_vp - 1) < biased_vs" — but
     // a simpler path: use cmpgt then XOR-NOT.
-    const __m256i mask_gt = _mm256_cmpgt_epi32(bvp, bvs);  // biased_vp > biased_vs
+    const __m256i mask_gt = _mm256_cmpgt_epi32(bvp, bvs); // biased_vp > biased_vs
     // mask_geq is the bitwise NOT of mask_gt (lane-wise).
     const __m256i all_ones = _mm256_set1_epi32(-1);
     const __m256i mask_geq = _mm256_xor_si256(mask_gt, all_ones);
@@ -307,13 +304,14 @@ inline __m256i sub_mod_avx2(__m256i va, __m256i vb, __m256i vp) noexcept {
     const __m256i bias = _mm256_set1_epi32(static_cast<int>(0x80000000u));
     const __m256i bva = _mm256_xor_si256(va, bias);
     const __m256i bvb = _mm256_xor_si256(vb, bias);
-    const __m256i mask_lt = _mm256_cmpgt_epi32(bvb, bva);  // biased_vb > biased_va ⇔ vb > va (unsigned)
+    const __m256i mask_lt =
+        _mm256_cmpgt_epi32(bvb, bva); // biased_vb > biased_va ⇔ vb > va (unsigned)
     const __m256i vadd = _mm256_and_si256(mask_lt, vp);
     return _mm256_add_epi32(vd, vadd);
 }
-#endif  // GNFS_ADD_MOD_SIMD_AVX2
+#endif // GNFS_ADD_MOD_SIMD_AVX2
 
-}  // namespace add_mod_detail
+} // namespace add_mod_detail
 
 // ---------------------------------------------------------------------------
 // Primary entry points (dispatchers).
@@ -328,19 +326,16 @@ inline __m256i sub_mod_avx2(__m256i va, __m256i vb, __m256i vp) noexcept {
 ///
 /// Precondition (caller responsibility): `a[i] < p`, `b[i] < p` for
 /// all i, and `p` prime with `p < 2^32`.
-inline void add_mod_p_batch(std::span<const std::uint32_t> a,
-                            std::span<const std::uint32_t> b,
-                            std::uint32_t p,
-                            std::span<std::uint32_t> out) noexcept {
+inline void add_mod_p_batch(std::span<const std::uint32_t> a, std::span<const std::uint32_t> b,
+                            std::uint32_t p, std::span<std::uint32_t> out) noexcept {
     const std::size_t bound = std::min({a.size(), b.size(), out.size()});
-    if (bound == 0) return;
+    if (bound == 0)
+        return;
 
     // Gate + SIMD window check.
-    const bool use_simd = poly_add_mod_simd_enabled() &&
-                          add_mod_detail::modulus_in_simd_window(p);
+    const bool use_simd = poly_add_mod_simd_enabled() && add_mod_detail::modulus_in_simd_window(p);
     if (!use_simd) {
-        add_mod_p_batch_scalar(a.first(bound), b.first(bound), p,
-                               out.first(bound));
+        add_mod_p_batch_scalar(a.first(bound), b.first(bound), p, out.first(bound));
         return;
     }
 
@@ -357,8 +352,7 @@ inline void add_mod_p_batch(std::span<const std::uint32_t> a,
     }
     for (; i < bound; ++i) {
         const std::uint64_t s =
-            static_cast<std::uint64_t>(pa[i]) +
-            static_cast<std::uint64_t>(pb[i]);
+            static_cast<std::uint64_t>(pa[i]) + static_cast<std::uint64_t>(pb[i]);
         const std::uint64_t pp = static_cast<std::uint64_t>(p);
         po[i] = static_cast<std::uint32_t>(s >= pp ? s - pp : s);
     }
@@ -369,23 +363,19 @@ inline void add_mod_p_batch(std::span<const std::uint32_t> a,
     const __m256i vp = _mm256_set1_epi32(static_cast<int>(p));
     std::size_t i = 0;
     for (; i + 8 <= bound; i += 8) {
-        const __m256i va =
-            _mm256_loadu_si256(reinterpret_cast<const __m256i*>(pa + i));
-        const __m256i vb =
-            _mm256_loadu_si256(reinterpret_cast<const __m256i*>(pb + i));
+        const __m256i va = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(pa + i));
+        const __m256i vb = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(pb + i));
         _mm256_storeu_si256(reinterpret_cast<__m256i*>(po + i),
                             add_mod_detail::add_mod_avx2(va, vb, vp));
     }
     for (; i < bound; ++i) {
         const std::uint64_t s =
-            static_cast<std::uint64_t>(pa[i]) +
-            static_cast<std::uint64_t>(pb[i]);
+            static_cast<std::uint64_t>(pa[i]) + static_cast<std::uint64_t>(pb[i]);
         const std::uint64_t pp = static_cast<std::uint64_t>(p);
         po[i] = static_cast<std::uint32_t>(s >= pp ? s - pp : s);
     }
 #else
-    add_mod_p_batch_scalar(a.first(bound), b.first(bound), p,
-                           out.first(bound));
+    add_mod_p_batch_scalar(a.first(bound), b.first(bound), p, out.first(bound));
 #endif
 }
 
@@ -398,18 +388,15 @@ inline void add_mod_p_batch(std::span<const std::uint32_t> a,
 ///
 /// Precondition (caller responsibility): `a[i] < p`, `b[i] < p` for
 /// all i, and `p` prime with `p < 2^32`.
-inline void sub_mod_p_batch(std::span<const std::uint32_t> a,
-                            std::span<const std::uint32_t> b,
-                            std::uint32_t p,
-                            std::span<std::uint32_t> out) noexcept {
+inline void sub_mod_p_batch(std::span<const std::uint32_t> a, std::span<const std::uint32_t> b,
+                            std::uint32_t p, std::span<std::uint32_t> out) noexcept {
     const std::size_t bound = std::min({a.size(), b.size(), out.size()});
-    if (bound == 0) return;
+    if (bound == 0)
+        return;
 
-    const bool use_simd = poly_add_mod_simd_enabled() &&
-                          add_mod_detail::modulus_in_simd_window(p);
+    const bool use_simd = poly_add_mod_simd_enabled() && add_mod_detail::modulus_in_simd_window(p);
     if (!use_simd) {
-        sub_mod_p_batch_scalar(a.first(bound), b.first(bound), p,
-                               out.first(bound));
+        sub_mod_p_batch_scalar(a.first(bound), b.first(bound), p, out.first(bound));
         return;
     }
 
@@ -425,9 +412,7 @@ inline void sub_mod_p_batch(std::span<const std::uint32_t> a,
         vst1q_u32(po + i, add_mod_detail::sub_mod_neon(va, vb, vp));
     }
     for (; i < bound; ++i) {
-        const std::int64_t d =
-            static_cast<std::int64_t>(pa[i]) -
-            static_cast<std::int64_t>(pb[i]);
+        const std::int64_t d = static_cast<std::int64_t>(pa[i]) - static_cast<std::int64_t>(pb[i]);
         const std::int64_t pp = static_cast<std::int64_t>(p);
         po[i] = static_cast<std::uint32_t>(d < 0 ? d + pp : d);
     }
@@ -438,24 +423,19 @@ inline void sub_mod_p_batch(std::span<const std::uint32_t> a,
     const __m256i vp = _mm256_set1_epi32(static_cast<int>(p));
     std::size_t i = 0;
     for (; i + 8 <= bound; i += 8) {
-        const __m256i va =
-            _mm256_loadu_si256(reinterpret_cast<const __m256i*>(pa + i));
-        const __m256i vb =
-            _mm256_loadu_si256(reinterpret_cast<const __m256i*>(pb + i));
+        const __m256i va = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(pa + i));
+        const __m256i vb = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(pb + i));
         _mm256_storeu_si256(reinterpret_cast<__m256i*>(po + i),
                             add_mod_detail::sub_mod_avx2(va, vb, vp));
     }
     for (; i < bound; ++i) {
-        const std::int64_t d =
-            static_cast<std::int64_t>(pa[i]) -
-            static_cast<std::int64_t>(pb[i]);
+        const std::int64_t d = static_cast<std::int64_t>(pa[i]) - static_cast<std::int64_t>(pb[i]);
         const std::int64_t pp = static_cast<std::int64_t>(p);
         po[i] = static_cast<std::uint32_t>(d < 0 ? d + pp : d);
     }
 #else
-    sub_mod_p_batch_scalar(a.first(bound), b.first(bound), p,
-                           out.first(bound));
+    sub_mod_p_batch_scalar(a.first(bound), b.first(bound), p, out.first(bound));
 #endif
 }
 
-}  // namespace gnfs::polynomial
+} // namespace gnfs::polynomial

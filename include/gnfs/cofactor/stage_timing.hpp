@@ -89,25 +89,32 @@ namespace gnfs::cofactor {
 /// `kNumStages` is the sentinel count for fixed-size arrays. It is NOT a
 /// valid stage to pass to StageTimer.
 enum class CofactorStage : int {
-    TrialDivision   = 0,
-    Squfof          = 1,
+    TrialDivision = 0,
+    Squfof = 1,
     BrentPollardRho = 2,
-    PollardRho      = 3,
-    EcmStage1       = 4,
-    EcmStage2       = 5,
-    kNumStages      = 6,
+    PollardRho = 3,
+    EcmStage1 = 4,
+    EcmStage2 = 5,
+    kNumStages = 6,
 };
 
 /// Human-readable stage name (for formatting summary output).
 [[nodiscard]] inline const char* stage_name(CofactorStage stage) noexcept {
     switch (stage) {
-        case CofactorStage::TrialDivision:   return "trial";
-        case CofactorStage::Squfof:          return "squfof";
-        case CofactorStage::BrentPollardRho: return "brent_rho";
-        case CofactorStage::PollardRho:      return "pollard_rho";
-        case CofactorStage::EcmStage1:       return "ecm_s1";
-        case CofactorStage::EcmStage2:       return "ecm_s2";
-        case CofactorStage::kNumStages:      return "?";
+    case CofactorStage::TrialDivision:
+        return "trial";
+    case CofactorStage::Squfof:
+        return "squfof";
+    case CofactorStage::BrentPollardRho:
+        return "brent_rho";
+    case CofactorStage::PollardRho:
+        return "pollard_rho";
+    case CofactorStage::EcmStage1:
+        return "ecm_s1";
+    case CofactorStage::EcmStage2:
+        return "ecm_s2";
+    case CofactorStage::kNumStages:
+        return "?";
     }
     return "?";
 }
@@ -122,22 +129,24 @@ enum class CofactorStage : int {
 /// All atomic operations use memory_order_relaxed. Telemetry never drives
 /// control flow, so eventual consistency is sufficient.
 struct StageTimingStats {
-    std::array<std::atomic<uint64_t>,
-               static_cast<int>(CofactorStage::kNumStages)> total_ns;
-    std::array<std::atomic<uint64_t>,
-               static_cast<int>(CofactorStage::kNumStages)> call_count;
+    std::array<std::atomic<uint64_t>, static_cast<int>(CofactorStage::kNumStages)> total_ns;
+    std::array<std::atomic<uint64_t>, static_cast<int>(CofactorStage::kNumStages)> call_count;
 
     StageTimingStats() {
-        for (auto& a : total_ns) a.store(0, std::memory_order_relaxed);
-        for (auto& a : call_count) a.store(0, std::memory_order_relaxed);
+        for (auto& a : total_ns)
+            a.store(0, std::memory_order_relaxed);
+        for (auto& a : call_count)
+            a.store(0, std::memory_order_relaxed);
     }
 
     /// Zero every counter. Useful for per-pipeline-run isolation: caller
     /// invokes `reset()` at pipeline entry to scope the telemetry to that
     /// run only.
     void reset() noexcept {
-        for (auto& a : total_ns) a.store(0, std::memory_order_relaxed);
-        for (auto& a : call_count) a.store(0, std::memory_order_relaxed);
+        for (auto& a : total_ns)
+            a.store(0, std::memory_order_relaxed);
+        for (auto& a : call_count)
+            a.store(0, std::memory_order_relaxed);
     }
 
     [[nodiscard]] uint64_t total_ns_for(CofactorStage stage) const noexcept {
@@ -163,7 +172,8 @@ inline std::atomic<bool>& cofactor_timing_env_value() {
 
 inline bool parse_cofactor_timing_env() {
     const char* env = std::getenv("GNFS_COFACTOR_TIMING_ENABLE");
-    if (env == nullptr) return false;
+    if (env == nullptr)
+        return false;
     // Strict matching: only the exact string "1" enables. All other values
     // ("", "0", "true", "yes", "01", " 1", "1 ", "TRUE") evaluate to false.
     // This mirrors the boolean ENV convention used by GNFS_INTEGER_SCRATCH_POOL,
@@ -171,7 +181,7 @@ inline bool parse_cofactor_timing_env() {
     return env[0] == '1' && env[1] == '\0';
 }
 
-}  // namespace detail
+} // namespace detail
 
 /// Read GNFS_COFACTOR_TIMING_ENABLE and return whether the telemetry is on.
 ///
@@ -184,9 +194,8 @@ inline bool parse_cofactor_timing_env() {
 ///   * Any other value: returns false
 [[nodiscard]] inline bool cofactor_timing_enabled() noexcept {
     std::call_once(detail::cofactor_timing_env_once_flag(), []() {
-        detail::cofactor_timing_env_value().store(
-            detail::parse_cofactor_timing_env(),
-            std::memory_order_release);
+        detail::cofactor_timing_env_value().store(detail::parse_cofactor_timing_env(),
+                                                  std::memory_order_release);
     });
     return detail::cofactor_timing_env_value().load(std::memory_order_acquire);
 }
@@ -199,9 +208,8 @@ inline bool parse_cofactor_timing_env() {
 /// returns the freshly parsed value without re-invoking the once_flag
 /// initializer.
 inline void cofactor_timing_reset_env_cache_for_testing() noexcept {
-    detail::cofactor_timing_env_value().store(
-        detail::parse_cofactor_timing_env(),
-        std::memory_order_release);
+    detail::cofactor_timing_env_value().store(detail::parse_cofactor_timing_env(),
+                                              std::memory_order_release);
 }
 
 /// Process-singleton accessor for cofactor stage timing stats.
@@ -250,10 +258,7 @@ inline StageTimingStats& cofactor_timing_stats() {
 class StageTimer {
 public:
     explicit StageTimer(CofactorStage stage) noexcept
-        : stage_(stage),
-          enabled_(cofactor_timing_enabled()),
-          start_{},
-          moved_from_(false) {
+        : stage_(stage), enabled_(cofactor_timing_enabled()), start_{}, moved_from_(false) {
         if (enabled_) {
             start_ = std::chrono::steady_clock::now();
         }
@@ -263,17 +268,15 @@ public:
         if (!moved_from_ && enabled_) {
             const auto end = std::chrono::steady_clock::now();
             const auto elapsed =
-                std::chrono::duration_cast<std::chrono::nanoseconds>(end - start_)
-                    .count();
+                std::chrono::duration_cast<std::chrono::nanoseconds>(end - start_).count();
             // Defensive: clock skew on some platforms can return negative
             // deltas. Coerce negative to 0 to keep accumulator monotone.
-            const uint64_t add = (elapsed > 0) ? static_cast<uint64_t>(elapsed)
-                                               : 0ULL;
+            const uint64_t add = (elapsed > 0) ? static_cast<uint64_t>(elapsed) : 0ULL;
             auto& stats = cofactor_timing_stats();
-            stats.total_ns[static_cast<std::size_t>(stage_)]
-                .fetch_add(add, std::memory_order_relaxed);
-            stats.call_count[static_cast<std::size_t>(stage_)]
-                .fetch_add(1, std::memory_order_relaxed);
+            stats.total_ns[static_cast<std::size_t>(stage_)].fetch_add(add,
+                                                                       std::memory_order_relaxed);
+            stats.call_count[static_cast<std::size_t>(stage_)].fetch_add(1,
+                                                                         std::memory_order_relaxed);
         }
     }
 
@@ -284,9 +287,7 @@ public:
     // Movable: transfer ownership of the in-flight measurement. The
     // moved-from timer is marked so its dtor does not double-increment.
     StageTimer(StageTimer&& other) noexcept
-        : stage_(other.stage_),
-          enabled_(other.enabled_),
-          start_(other.start_),
+        : stage_(other.stage_), enabled_(other.enabled_), start_(other.start_),
           moved_from_(other.moved_from_) {
         other.moved_from_ = true;
     }
@@ -298,15 +299,13 @@ public:
             if (!moved_from_ && enabled_) {
                 const auto end = std::chrono::steady_clock::now();
                 const auto elapsed =
-                    std::chrono::duration_cast<std::chrono::nanoseconds>(
-                        end - start_).count();
-                const uint64_t add = (elapsed > 0) ? static_cast<uint64_t>(elapsed)
-                                                   : 0ULL;
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(end - start_).count();
+                const uint64_t add = (elapsed > 0) ? static_cast<uint64_t>(elapsed) : 0ULL;
                 auto& stats = cofactor_timing_stats();
-                stats.total_ns[static_cast<std::size_t>(stage_)]
-                    .fetch_add(add, std::memory_order_relaxed);
-                stats.call_count[static_cast<std::size_t>(stage_)]
-                    .fetch_add(1, std::memory_order_relaxed);
+                stats.total_ns[static_cast<std::size_t>(stage_)].fetch_add(
+                    add, std::memory_order_relaxed);
+                stats.call_count[static_cast<std::size_t>(stage_)].fetch_add(
+                    1, std::memory_order_relaxed);
             }
             stage_ = other.stage_;
             enabled_ = other.enabled_;
@@ -348,8 +347,7 @@ private:
     oss << "[cofactor_timing]";
     for (int i = 0; i < static_cast<int>(CofactorStage::kNumStages); ++i) {
         const auto stage = static_cast<CofactorStage>(i);
-        oss << ' ' << stage_name(stage) << '='
-            << stats.total_ns_for(stage) << "ns/"
+        oss << ' ' << stage_name(stage) << '=' << stats.total_ns_for(stage) << "ns/"
             << stats.call_count_for(stage) << "calls";
     }
     return oss.str();
@@ -363,4 +361,4 @@ inline void print_cofactor_timing_summary() {
     std::cerr << format_cofactor_timing_summary() << std::endl;
 }
 
-}  // namespace gnfs::cofactor
+} // namespace gnfs::cofactor

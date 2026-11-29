@@ -92,17 +92,17 @@
 #include <span>
 
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
-  #if __has_include(<arm_neon.h>)
-    #include <arm_neon.h>
-    #define GNFS_SATURATED_SUB_SIMD_NEON 1
-  #endif
+#if __has_include(<arm_neon.h>)
+#include <arm_neon.h>
+#define GNFS_SATURATED_SUB_SIMD_NEON 1
+#endif
 #endif
 
 #if defined(__AVX2__)
-  #if __has_include(<immintrin.h>)
-    #include <immintrin.h>
-    #define GNFS_SATURATED_SUB_SIMD_AVX2 1
-  #endif
+#if __has_include(<immintrin.h>)
+#include <immintrin.h>
+#define GNFS_SATURATED_SUB_SIMD_AVX2 1
+#endif
 #endif
 
 namespace gnfs::sieve {
@@ -123,8 +123,7 @@ enum class SaturatedSubSimdMode : std::uint8_t {
 namespace saturated_sub_detail {
 
 inline std::atomic<std::uint8_t>& cached_state() noexcept {
-    static std::atomic<std::uint8_t> state{
-        static_cast<std::uint8_t>(SaturatedSubSimdMode::Auto)};
+    static std::atomic<std::uint8_t> state{static_cast<std::uint8_t>(SaturatedSubSimdMode::Auto)};
     return state;
 }
 
@@ -135,11 +134,16 @@ inline std::once_flag& cached_flag() noexcept {
 
 inline SaturatedSubSimdMode resolve_mode_from_env() noexcept {
     const char* v = std::getenv("GNFS_SIEVE_SATURATED_SUB_SIMD");
-    if (v == nullptr) return SaturatedSubSimdMode::Auto;
-    if (std::strcmp(v, "0") == 0) return SaturatedSubSimdMode::ForceOff;
-    if (std::strcmp(v, "off") == 0) return SaturatedSubSimdMode::ForceOff;
-    if (std::strcmp(v, "1") == 0) return SaturatedSubSimdMode::ForceOn;
-    if (std::strcmp(v, "on") == 0) return SaturatedSubSimdMode::ForceOn;
+    if (v == nullptr)
+        return SaturatedSubSimdMode::Auto;
+    if (std::strcmp(v, "0") == 0)
+        return SaturatedSubSimdMode::ForceOff;
+    if (std::strcmp(v, "off") == 0)
+        return SaturatedSubSimdMode::ForceOff;
+    if (std::strcmp(v, "1") == 0)
+        return SaturatedSubSimdMode::ForceOn;
+    if (std::strcmp(v, "on") == 0)
+        return SaturatedSubSimdMode::ForceOn;
     // "auto" / "" / anything else → Auto
     return SaturatedSubSimdMode::Auto;
 }
@@ -149,11 +153,10 @@ inline SaturatedSubSimdMode load_mode() noexcept {
         cached_state().store(static_cast<std::uint8_t>(resolve_mode_from_env()),
                              std::memory_order_relaxed);
     });
-    return static_cast<SaturatedSubSimdMode>(
-        cached_state().load(std::memory_order_relaxed));
+    return static_cast<SaturatedSubSimdMode>(cached_state().load(std::memory_order_relaxed));
 }
 
-}  // namespace saturated_sub_detail
+} // namespace saturated_sub_detail
 
 /// Compile-time SIMD availability. Constant-folds on any given build.
 /// Used by the dispatcher to decide whether `Auto` / `ForceOn`
@@ -176,7 +179,8 @@ inline SaturatedSubSimdMode load_mode() noexcept {
 /// forces it off, or when ENV is `ForceOn` but no SIMD is available.
 [[nodiscard]] inline bool saturated_sub_simd_enabled() noexcept {
     const SaturatedSubSimdMode mode = saturated_sub_simd_mode();
-    if (mode == SaturatedSubSimdMode::ForceOff) return false;
+    if (mode == SaturatedSubSimdMode::ForceOff)
+        return false;
     // ForceOn and Auto both require compile-time availability.
     return saturated_sub_simd_supported();
 }
@@ -186,8 +190,7 @@ inline SaturatedSubSimdMode load_mode() noexcept {
 /// between scenarios. Not called from production hot paths.
 inline void saturated_sub_simd_reset_env_cache_for_testing() noexcept {
     saturated_sub_detail::cached_state().store(
-        static_cast<std::uint8_t>(
-            saturated_sub_detail::resolve_mode_from_env()),
+        static_cast<std::uint8_t>(saturated_sub_detail::resolve_mode_from_env()),
         std::memory_order_relaxed);
     // Ensure call_once records completion even if it has never run,
     // so a later production call does not overwrite our state.
@@ -210,8 +213,8 @@ inline void saturated_sub_u8_batch_scalar(std::span<std::uint8_t> values,
                                           std::uint8_t bias) noexcept {
     for (std::size_t i = 0; i < values.size(); ++i) {
         const std::uint8_t v = values[i];
-        values[i] = (v >= bias) ? static_cast<std::uint8_t>(v - bias)
-                                : static_cast<std::uint8_t>(0);
+        values[i] =
+            (v >= bias) ? static_cast<std::uint8_t>(v - bias) : static_cast<std::uint8_t>(0);
     }
 }
 
@@ -222,30 +225,28 @@ namespace saturated_sub_detail {
 /// subtract (`vqsubq_u8`), store back. Each lane becomes
 /// `max(0, v - bias)` in a single CPU instruction with no compare-
 /// then-branch tail.
-inline void saturated_sub_chunk_neon(std::uint8_t* ptr,
-                                     std::uint8_t bias) noexcept {
+inline void saturated_sub_chunk_neon(std::uint8_t* ptr, std::uint8_t bias) noexcept {
     const uint8x16_t v = vld1q_u8(ptr);
     const uint8x16_t b = vdupq_n_u8(bias);
     const uint8x16_t r = vqsubq_u8(v, b);
     vst1q_u8(ptr, r);
 }
-#endif  // GNFS_SATURATED_SUB_SIMD_NEON
+#endif // GNFS_SATURATED_SUB_SIMD_NEON
 
 #if defined(GNFS_SATURATED_SUB_SIMD_AVX2)
 /// AVX2 32-lane chunk: load 32 bytes, run unsigned saturating
 /// subtract (`_mm256_subs_epu8`), store back. The intrinsic implements
 /// unsigned saturating subtract directly, so no sign-bias trick is
 /// needed (unlike `_mm256_cmpgt_epi8` which is signed-only).
-inline void saturated_sub_chunk_avx2(std::uint8_t* ptr,
-                                     std::uint8_t bias) noexcept {
+inline void saturated_sub_chunk_avx2(std::uint8_t* ptr, std::uint8_t bias) noexcept {
     const __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(ptr));
     const __m256i b = _mm256_set1_epi8(static_cast<char>(bias));
     const __m256i r = _mm256_subs_epu8(v, b);
     _mm256_storeu_si256(reinterpret_cast<__m256i*>(ptr), r);
 }
-#endif  // GNFS_SATURATED_SUB_SIMD_AVX2
+#endif // GNFS_SATURATED_SUB_SIMD_AVX2
 
-}  // namespace saturated_sub_detail
+} // namespace saturated_sub_detail
 
 // ---------------------------------------------------------------------------
 // Primary entry point (dispatcher).
@@ -260,10 +261,11 @@ inline void saturated_sub_chunk_avx2(std::uint8_t* ptr,
 /// otherwise falls back to the scalar reference. Bit-for-bit
 /// identical output across both paths for every input span and every
 /// bias.
-inline void saturated_sub_u8_batch(std::span<std::uint8_t> values,
-                                   std::uint8_t bias) noexcept {
-    if (values.empty()) return;
-    if (bias == 0) return;  // identity, no writes
+inline void saturated_sub_u8_batch(std::span<std::uint8_t> values, std::uint8_t bias) noexcept {
+    if (values.empty())
+        return;
+    if (bias == 0)
+        return; // identity, no writes
 
     if (!saturated_sub_simd_enabled()) {
         saturated_sub_u8_batch_scalar(values, bias);
@@ -279,8 +281,7 @@ inline void saturated_sub_u8_batch(std::span<std::uint8_t> values,
     }
     for (; i < n; ++i) {
         const std::uint8_t v = ptr[i];
-        ptr[i] = (v >= bias) ? static_cast<std::uint8_t>(v - bias)
-                             : static_cast<std::uint8_t>(0);
+        ptr[i] = (v >= bias) ? static_cast<std::uint8_t>(v - bias) : static_cast<std::uint8_t>(0);
     }
 #elif defined(GNFS_SATURATED_SUB_SIMD_AVX2)
     std::uint8_t* ptr = values.data();
@@ -291,12 +292,11 @@ inline void saturated_sub_u8_batch(std::span<std::uint8_t> values,
     }
     for (; i < n; ++i) {
         const std::uint8_t v = ptr[i];
-        ptr[i] = (v >= bias) ? static_cast<std::uint8_t>(v - bias)
-                             : static_cast<std::uint8_t>(0);
+        ptr[i] = (v >= bias) ? static_cast<std::uint8_t>(v - bias) : static_cast<std::uint8_t>(0);
     }
 #else
     saturated_sub_u8_batch_scalar(values, bias);
 #endif
 }
 
-}  // namespace gnfs::sieve
+} // namespace gnfs::sieve

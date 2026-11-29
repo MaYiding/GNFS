@@ -188,12 +188,12 @@ inline int parse_mpz_gcd_batch_threads_env() noexcept {
 [[nodiscard]] inline int mpz_gcd_batch_threads() noexcept {
     auto& cache = detail::mpz_gcd_batch_threads_cache();
     int cached = cache.value.load(std::memory_order_acquire);
-    if (cached != 0) return cached;
+    if (cached != 0)
+        return cached;
 
     const int parsed = detail::parse_mpz_gcd_batch_threads_env();
     int expected = 0;
-    if (cache.value.compare_exchange_strong(expected, parsed,
-                                            std::memory_order_acq_rel,
+    if (cache.value.compare_exchange_strong(expected, parsed, std::memory_order_acq_rel,
                                             std::memory_order_acquire)) {
         return parsed;
     }
@@ -209,10 +209,13 @@ inline int parse_mpz_gcd_batch_threads_env() noexcept {
 /// (no workers needed at all).
 [[nodiscard]] inline int resolve_mpz_gcd_batch_threads(std::size_t batch_size) noexcept {
     int threads = mpz_gcd_batch_threads();
-    if (batch_size == 0) return 0;
-    if (threads <= 1) return 1;
+    if (batch_size == 0)
+        return 0;
+    if (threads <= 1)
+        return 1;
     auto b = static_cast<std::size_t>(threads);
-    if (b > batch_size) b = batch_size;
+    if (b > batch_size)
+        b = batch_size;
     return static_cast<int>(b);
 }
 
@@ -280,8 +283,7 @@ inline void parallel_mpz_gcd(const std::vector<gnfs::core::Integer>& a_values,
                              const std::vector<gnfs::core::Integer>& b_values,
                              std::vector<gnfs::core::Integer>& results) {
     if (a_values.size() != b_values.size()) {
-        throw std::invalid_argument(
-            "parallel_mpz_gcd: a_values.size() must equal b_values.size()");
+        throw std::invalid_argument("parallel_mpz_gcd: a_values.size() must equal b_values.size()");
     }
 
     const std::size_t n = a_values.size();
@@ -296,10 +298,9 @@ inline void parallel_mpz_gcd(const std::vector<gnfs::core::Integer>& a_values,
     // pre-size `results` to at least `n`; otherwise the trailing inputs
     // are silently dropped (matches the contract used by the sister batch
     // helpers).
-    const std::size_t effective_n =
-        (results.size() < n) ? results.size() : n;
+    const std::size_t effective_n = (results.size() < n) ? results.size() : n;
     if (effective_n == 0) {
-        return;  // nothing to do (caller passed empty results too)
+        return; // nothing to do (caller passed empty results too)
     }
 
     const int threads = mpz_gcd_batch_threads();
@@ -310,9 +311,7 @@ inline void parallel_mpz_gcd(const std::vector<gnfs::core::Integer>& a_values,
     // task is never worth a pool spin-up.
     if (threads <= 1 || effective_n == 1) {
         for (std::size_t i = 0; i < effective_n; ++i) {
-            mpz_gcd(results[i].get_mpz(),
-                    a_values[i].get_mpz(),
-                    b_values[i].get_mpz());
+            mpz_gcd(results[i].get_mpz(), a_values[i].get_mpz(), b_values[i].get_mpz());
         }
         return;
     }
@@ -320,10 +319,9 @@ inline void parallel_mpz_gcd(const std::vector<gnfs::core::Integer>& a_values,
     // Parallel path: bound pool size by min(threads, effective_n). Spawning
     // more workers than pairs wastes resources and adds futex pressure for
     // no throughput gain.
-    const std::size_t pool_size =
-        (static_cast<std::size_t>(threads) < effective_n)
-            ? static_cast<std::size_t>(threads)
-            : effective_n;
+    const std::size_t pool_size = (static_cast<std::size_t>(threads) < effective_n)
+                                      ? static_cast<std::size_t>(threads)
+                                      : effective_n;
     gnfs::util::ThreadPool pool(static_cast<uint32_t>(pool_size));
 
     std::vector<std::future<void>> futures;
@@ -336,9 +334,7 @@ inline void parallel_mpz_gcd(const std::vector<gnfs::core::Integer>& a_values,
         // from disjoint per-index slots, satisfying GMP's per-call
         // disjoint-operand contract.
         futures.push_back(pool.submit([&a_values, &b_values, &results, i]() {
-            mpz_gcd(results[i].get_mpz(),
-                    a_values[i].get_mpz(),
-                    b_values[i].get_mpz());
+            mpz_gcd(results[i].get_mpz(), a_values[i].get_mpz(), b_values[i].get_mpz());
         }));
     }
 
@@ -365,4 +361,4 @@ inline void parallel_mpz_gcd(const std::vector<gnfs::core::Integer>& a_values,
     }
 }
 
-}  // namespace gnfs::util
+} // namespace gnfs::util

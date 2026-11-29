@@ -147,16 +147,15 @@ inline void trim_trailing_zeros(std::vector<uint64_t>& v) {
     // old_s is the Bezout coefficient for `a`; reduce into [0, p).
     long long pp = static_cast<long long>(p);
     long long inv = old_s % pp;
-    if (inv < 0) inv += pp;
+    if (inv < 0)
+        inv += pp;
     return static_cast<uint64_t>(inv);
 }
 
 /// Schoolbook polynomial multiplication mod p, matching `schoolbook_mul_mod`
 /// from `karatsuba_mul.hpp` (kept locally so the helper is self-contained
 /// and does not pull in a runtime dependency on Karatsuba).
-inline void schoolbook_mul(std::span<const uint64_t> a,
-                           std::span<const uint64_t> b,
-                           uint64_t p,
+inline void schoolbook_mul(std::span<const uint64_t> a, std::span<const uint64_t> b, uint64_t p,
                            std::vector<uint64_t>& out) {
     if (a.empty() || b.empty()) {
         out.clear();
@@ -166,13 +165,16 @@ inline void schoolbook_mul(std::span<const uint64_t> a,
     out.assign(result_size, 0);
     for (size_t i = 0; i < a.size(); ++i) {
         const uint64_t ai = a[i];
-        if (ai == 0) continue;
+        if (ai == 0)
+            continue;
         for (size_t j = 0; j < b.size(); ++j) {
             const uint64_t bj = b[j];
-            if (bj == 0) continue;
+            if (bj == 0)
+                continue;
             const uint64_t prod = mul_mod(ai, bj, p);
             uint64_t sum = out[i + j] + prod;
-            if (sum >= p) sum -= p;
+            if (sum >= p)
+                sum -= p;
             out[i + j] = sum;
         }
     }
@@ -183,7 +185,8 @@ inline void schoolbook_mul(std::span<const uint64_t> a,
 /// source as-is; trailing zeros are left intact (Newton iteration relies
 /// on a fixed precision, not on a trimmed polynomial).
 inline void truncate_to(std::vector<uint64_t>& v, size_t k) {
-    if (v.size() > k) v.resize(k);
+    if (v.size() > k)
+        v.resize(k);
 }
 
 /// Reverse a polynomial in place (so the leading coefficient becomes the
@@ -203,11 +206,8 @@ inline std::vector<uint64_t> reverse_poly(std::span<const uint64_t> v) {
 /// x^{k/2} (or any precision <= k), expand to precision k via the
 /// quadratic-convergent recurrence above. The constant term of `g` must
 /// be non-zero modulo p for the inverse to exist.
-inline void newton_step(std::span<const uint64_t> g,
-                        std::span<const uint64_t> r,
-                        uint64_t p,
-                        size_t k,
-                        std::vector<uint64_t>& out) {
+inline void newton_step(std::span<const uint64_t> g, std::span<const uint64_t> r, uint64_t p,
+                        size_t k, std::vector<uint64_t>& out) {
     // tmp = g * r (truncated to k)
     std::vector<uint64_t> gr;
     schoolbook_mul(g, r, p, gr);
@@ -218,8 +218,7 @@ inline void newton_step(std::span<const uint64_t> g,
     // Constant term: (2 - gr[0]) mod p
     uint64_t two_mod = 2 % p;
     uint64_t g0 = (!gr.empty()) ? gr[0] : 0;
-    diff[0] = (two_mod >= g0) ? (two_mod - g0)
-                              : (p - (g0 - two_mod));
+    diff[0] = (two_mod >= g0) ? (two_mod - g0) : (p - (g0 - two_mod));
     for (size_t i = 1; i < k; ++i) {
         uint64_t gi = (i < gr.size()) ? gr[i] : 0;
         diff[i] = (gi == 0) ? 0 : (p - gi);
@@ -235,9 +234,7 @@ inline void newton_step(std::span<const uint64_t> g,
 /// Starts from the constant-term inverse `r0 = g[0]^{-1} mod p` and
 /// doubles the precision via Newton iteration until reaching or
 /// exceeding k, then truncates.
-inline void series_inverse(std::span<const uint64_t> g,
-                           uint64_t p,
-                           size_t k,
+inline void series_inverse(std::span<const uint64_t> g, uint64_t p, size_t k,
                            std::vector<uint64_t>& out) {
     if (k == 0) {
         out.clear();
@@ -290,7 +287,7 @@ struct DivremGateCache {
     return DivremSubquadraticMode::Auto;
 }
 
-}  // namespace detail_divrem
+} // namespace detail_divrem
 
 /// Recursion / dispatch threshold. When `deg(num) < kDivremSubquadraticThreshold`
 /// the helper unconditionally uses schoolbook divrem, regardless of the
@@ -306,11 +303,9 @@ inline constexpr size_t kDivremSubquadraticThreshold = 32;
     auto& cache = detail_divrem::divrem_gate_cache();
     std::call_once(cache.once, []() {
         detail_divrem::divrem_gate_cache().mode.store(
-            static_cast<int>(detail_divrem::parse_divrem_gate_env()),
-            std::memory_order_relaxed);
+            static_cast<int>(detail_divrem::parse_divrem_gate_env()), std::memory_order_relaxed);
     });
-    return static_cast<DivremSubquadraticMode>(
-        cache.mode.load(std::memory_order_relaxed));
+    return static_cast<DivremSubquadraticMode>(cache.mode.load(std::memory_order_relaxed));
 }
 
 /// Convenience predicate. True iff the gate is ForceOn (the helper's
@@ -328,8 +323,7 @@ inline void divrem_subquadratic_reset_env_cache_for_testing() noexcept {
     auto& cache = detail_divrem::divrem_gate_cache();
     cache.once.~once_flag();
     new (&cache.once) std::once_flag();
-    cache.mode.store(static_cast<int>(DivremSubquadraticMode::Auto),
-                     std::memory_order_relaxed);
+    cache.mode.store(static_cast<int>(DivremSubquadraticMode::Auto), std::memory_order_relaxed);
 }
 
 /// Schoolbook polynomial divrem mod p, matching the semantics of
@@ -337,10 +331,8 @@ inline void divrem_subquadratic_reset_env_cache_for_testing() noexcept {
 /// trailing zeros trimmed. Throws `std::runtime_error` if `den` is the
 /// zero polynomial.
 inline void divrem_modp_schoolbook(const std::vector<uint64_t>& num,
-                                   const std::vector<uint64_t>& den,
-                                   uint64_t p,
-                                   std::vector<uint64_t>& quot,
-                                   std::vector<uint64_t>& rem) {
+                                   const std::vector<uint64_t>& den, uint64_t p,
+                                   std::vector<uint64_t>& quot, std::vector<uint64_t>& rem) {
     // Trim both inputs defensively so the degree computations are robust
     // to caller-supplied trailing zeros.
     std::vector<uint64_t> num_trim(num);
@@ -349,8 +341,7 @@ inline void divrem_modp_schoolbook(const std::vector<uint64_t>& num,
     detail_divrem::trim_trailing_zeros(den_trim);
 
     if (den_trim.empty()) {
-        throw std::runtime_error(
-            "divrem_modp_schoolbook: division by zero polynomial");
+        throw std::runtime_error("divrem_modp_schoolbook: division by zero polynomial");
     }
     if (num_trim.empty()) {
         // 0 = 0 * den + 0
@@ -371,19 +362,15 @@ inline void divrem_modp_schoolbook(const std::vector<uint64_t>& num,
     std::vector<uint64_t> work(std::move(num_trim));
     std::vector<uint64_t> q(static_cast<size_t>(num_deg - den_deg + 1), 0);
 
-    const uint64_t b_lead_inv =
-        detail_divrem::mod_inverse(den_trim.back(), p);
+    const uint64_t b_lead_inv = detail_divrem::mod_inverse(den_trim.back(), p);
 
     for (int i = num_deg; i >= den_deg; --i) {
-        if (work[static_cast<size_t>(i)] == 0) continue;
-        const uint64_t c =
-            detail_divrem::mul_mod(work[static_cast<size_t>(i)],
-                                   b_lead_inv, p);
+        if (work[static_cast<size_t>(i)] == 0)
+            continue;
+        const uint64_t c = detail_divrem::mul_mod(work[static_cast<size_t>(i)], b_lead_inv, p);
         q[static_cast<size_t>(i - den_deg)] = c;
         for (int j = 0; j <= den_deg; ++j) {
-            const uint64_t term =
-                detail_divrem::mul_mod(c, den_trim[static_cast<size_t>(j)],
-                                       p);
+            const uint64_t term = detail_divrem::mul_mod(c, den_trim[static_cast<size_t>(j)], p);
             const size_t pos = static_cast<size_t>(i - den_deg + j);
             if (work[pos] >= term) {
                 work[pos] -= term;
@@ -412,10 +399,8 @@ namespace detail_divrem {
 ///   2. quot_rev    = num_rev * den_rev^{-1}    mod x^{q+1}
 ///   3. quot        = reverse(quot_rev)
 ///   4. rem         = num - quot * den
-inline void divrem_modp_newton(const std::vector<uint64_t>& num,
-                               const std::vector<uint64_t>& den,
-                               uint64_t p,
-                               std::vector<uint64_t>& quot,
+inline void divrem_modp_newton(const std::vector<uint64_t>& num, const std::vector<uint64_t>& den,
+                               uint64_t p, std::vector<uint64_t>& quot,
                                std::vector<uint64_t>& rem) {
     std::vector<uint64_t> num_trim(num);
     std::vector<uint64_t> den_trim(den);
@@ -426,8 +411,7 @@ inline void divrem_modp_newton(const std::vector<uint64_t>& num,
     assert(num_trim.size() >= den_trim.size() &&
            "divrem_modp_newton: caller must guard deg(num) < deg(den)");
 
-    const size_t qsize =
-        num_trim.size() - den_trim.size() + 1;  // deg(quot) + 1
+    const size_t qsize = num_trim.size() - den_trim.size() + 1; // deg(quot) + 1
 
     // Reverse to compute quotient via series inverse.
     auto num_rev = reverse_poly(std::span<const uint64_t>(num_trim));
@@ -440,11 +424,12 @@ inline void divrem_modp_newton(const std::vector<uint64_t>& num,
 
     // Truncate num_rev to qsize for the quotient mul (only the leading
     // q+1 coefficients of num contribute to the quotient).
-    if (num_rev.size() > qsize) num_rev.resize(qsize);
+    if (num_rev.size() > qsize)
+        num_rev.resize(qsize);
 
     std::vector<uint64_t> quot_rev;
-    schoolbook_mul(std::span<const uint64_t>(num_rev),
-                   std::span<const uint64_t>(den_rev_inv), p, quot_rev);
+    schoolbook_mul(std::span<const uint64_t>(num_rev), std::span<const uint64_t>(den_rev_inv), p,
+                   quot_rev);
     truncate_to(quot_rev, qsize);
 
     // The reversed quotient may have trailing zeros if the natural
@@ -466,8 +451,7 @@ inline void divrem_modp_newton(const std::vector<uint64_t>& num,
     if (q.empty()) {
         qd.clear();
     } else {
-        schoolbook_mul(std::span<const uint64_t>(q),
-                       std::span<const uint64_t>(den_trim), p, qd);
+        schoolbook_mul(std::span<const uint64_t>(q), std::span<const uint64_t>(den_trim), p, qd);
     }
 
     std::vector<uint64_t> r;
@@ -490,7 +474,7 @@ inline void divrem_modp_newton(const std::vector<uint64_t>& num,
     rem = std::move(r);
 }
 
-}  // namespace detail_divrem
+} // namespace detail_divrem
 
 /// Main divrem entry. Dispatches between schoolbook and Newton-reciprocal
 /// according to the runtime gate (`divrem_subquadratic_mode`) and the
@@ -507,19 +491,15 @@ inline void divrem_modp_newton(const std::vector<uint64_t>& num,
 ///     num.size() < kDivremSubquadraticThreshold
 ///                                          → schoolbook
 ///   - else                                 → Newton-reciprocal
-inline void divrem_modp(const std::vector<uint64_t>& num,
-                        const std::vector<uint64_t>& den,
-                        uint64_t p,
-                        std::vector<uint64_t>& quot,
-                        std::vector<uint64_t>& rem) {
+inline void divrem_modp(const std::vector<uint64_t>& num, const std::vector<uint64_t>& den,
+                        uint64_t p, std::vector<uint64_t>& quot, std::vector<uint64_t>& rem) {
     std::vector<uint64_t> num_trim(num);
     std::vector<uint64_t> den_trim(den);
     detail_divrem::trim_trailing_zeros(num_trim);
     detail_divrem::trim_trailing_zeros(den_trim);
 
     if (den_trim.empty()) {
-        throw std::runtime_error(
-            "divrem_modp: division by zero polynomial");
+        throw std::runtime_error("divrem_modp: division by zero polynomial");
     }
     if (num_trim.empty()) {
         quot.clear();
@@ -543,4 +523,4 @@ inline void divrem_modp(const std::vector<uint64_t>& num,
     detail_divrem::divrem_modp_newton(num_trim, den_trim, p, quot, rem);
 }
 
-}  // namespace gnfs::polynomial
+} // namespace gnfs::polynomial

@@ -100,11 +100,8 @@ inline bool resolve_gate_from_env() noexcept {
 /// Single LSD byte-pass over an array of uint64 keys with a parallel
 /// auxiliary array (here, the Relation index permutation). Reads from
 /// `(keys_in, indices_in)` and writes to `(keys_out, indices_out)`.
-inline void radix_byte_pass(const std::uint64_t* keys_in,
-                            const std::uint32_t* indices_in,
-                            std::uint64_t* keys_out,
-                            std::uint32_t* indices_out,
-                            std::size_t n,
+inline void radix_byte_pass(const std::uint64_t* keys_in, const std::uint32_t* indices_in,
+                            std::uint64_t* keys_out, std::uint32_t* indices_out, std::size_t n,
                             unsigned shift) noexcept {
     std::array<std::size_t, 256> count{};
     for (std::size_t i = 0; i < n; ++i) {
@@ -127,7 +124,7 @@ inline void radix_byte_pass(const std::uint64_t* keys_in,
     }
 }
 
-}  // namespace detail
+} // namespace detail
 
 /// Returns whether `sort_relations` should dispatch to the radix path.
 /// Result is cached on the first call so the dispatch site pays only a
@@ -144,8 +141,7 @@ inline void radix_byte_pass(const std::uint64_t* keys_in,
 /// Re-read GNFS_FILTER_RADIX_SORT and update the cached gate. Intended
 /// solely for unit tests that need to flip the ENV between scenarios.
 inline void filter_radix_sort_reset_env_cache_for_testing() noexcept {
-    detail::cached_gate_state().store(detail::resolve_gate_from_env(),
-                                      std::memory_order_relaxed);
+    detail::cached_gate_state().store(detail::resolve_gate_from_env(), std::memory_order_relaxed);
     // Mark the once_flag as completed so a subsequent
     // `filter_radix_sort_enabled()` call does not overwrite us with the
     // value resolved at first-touch time.
@@ -233,4 +229,4 @@ inline void radix_sort_relations(std::vector<core::Relation>& relations) {
     relations.swap(sorted);
 }
 
-}  // namespace gnfs::relation
+} // namespace gnfs::relation

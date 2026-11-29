@@ -155,7 +155,7 @@ inline constexpr int kSquareThresholdDefault = 32;
         ++p;
     }
     if (*p == '\0') {
-        return kSquareThresholdDefault;  // bare sign without digits
+        return kSquareThresholdDefault; // bare sign without digits
     }
     for (const char* q = p; *q != '\0'; ++q) {
         if (*q < '0' || *q > '9') {
@@ -226,18 +226,18 @@ struct SquareGateCache {
 /// the max-length result, zero-extending the shorter input. Identical
 /// semantics to W9 `karatsuba_mul.hpp`'s detail::add_mod, kept local so
 /// this header is self-contained for the Karatsuba squaring recursion.
-inline void add_mod(std::span<const uint64_t> a,
-                    std::span<const uint64_t> b,
-                    uint64_t p,
+inline void add_mod(std::span<const uint64_t> a, std::span<const uint64_t> b, uint64_t p,
                     std::vector<uint64_t>& out) {
     const size_t n = std::max(a.size(), b.size());
     out.assign(n, 0);
     for (size_t i = 0; i < n; ++i) {
         uint64_t s = 0;
-        if (i < a.size()) s = a[i];
+        if (i < a.size())
+            s = a[i];
         if (i < b.size()) {
             s += b[i];
-            if (s >= p) s -= p;
+            if (s >= p)
+                s -= p;
         }
         out[i] = s;
     }
@@ -245,9 +245,7 @@ inline void add_mod(std::span<const uint64_t> a,
 
 /// In-place: dst[i] = (dst[i] - src[i]) mod p for i in [0, src.size()).
 /// Identical semantics to W9 `karatsuba_mul.hpp`'s detail::sub_in_place.
-inline void sub_in_place(std::vector<uint64_t>& dst,
-                         std::span<const uint64_t> src,
-                         uint64_t p) {
+inline void sub_in_place(std::vector<uint64_t>& dst, std::span<const uint64_t> src, uint64_t p) {
     for (size_t i = 0; i < src.size(); ++i) {
         if (i >= dst.size()) {
             dst.resize(i + 1, 0);
@@ -267,19 +265,17 @@ inline void sub_in_place(std::vector<uint64_t>& dst,
 /// receive only zero src[i]; non-zero data past the algebraic degree
 /// bound is asserted. Identical semantics to W9 `karatsuba_mul.hpp`'s
 /// detail::add_shifted_in_place.
-inline void add_shifted_in_place(std::vector<uint64_t>& dst,
-                                 std::span<const uint64_t> src,
-                                 size_t base,
-                                 uint64_t p) {
+inline void add_shifted_in_place(std::vector<uint64_t>& dst, std::span<const uint64_t> src,
+                                 size_t base, uint64_t p) {
     for (size_t i = 0; i < src.size(); ++i) {
         const size_t pos = base + i;
         if (pos < dst.size()) {
             uint64_t s = dst[pos] + src[i];
-            if (s >= p) s -= p;
+            if (s >= p)
+                s -= p;
             dst[pos] = s;
         } else {
-            assert(src[i] == 0 &&
-                   "Karatsuba square sub-product exceeded expected degree");
+            assert(src[i] == 0 && "Karatsuba square sub-product exceeded expected degree");
         }
     }
 }
@@ -292,7 +288,7 @@ inline void trim_trailing_zeros(std::vector<uint64_t>& v) {
     }
 }
 
-}  // namespace detail_poly_square
+} // namespace detail_poly_square
 
 /// Returns the active squaring-Karatsuba threshold for the current
 /// process.
@@ -304,11 +300,9 @@ inline void trim_trailing_zeros(std::vector<uint64_t>& v) {
     auto& cache = detail_poly_square::square_threshold_cache();
     std::call_once(cache.once, []() {
         detail_poly_square::square_threshold_cache().value.store(
-            detail_poly_square::parse_square_threshold_env(),
-            std::memory_order_relaxed);
+            detail_poly_square::parse_square_threshold_env(), std::memory_order_relaxed);
     });
-    return static_cast<size_t>(
-        cache.value.load(std::memory_order_relaxed));
+    return static_cast<size_t>(cache.value.load(std::memory_order_relaxed));
 }
 
 /// Returns the current process-wide squaring optimisation gate mode.
@@ -323,8 +317,7 @@ inline void trim_trailing_zeros(std::vector<uint64_t>& v) {
             static_cast<int>(detail_poly_square::parse_square_gate_env()),
             std::memory_order_relaxed);
     });
-    return static_cast<PolySquareMode>(
-        cache.mode.load(std::memory_order_relaxed));
+    return static_cast<PolySquareMode>(cache.mode.load(std::memory_order_relaxed));
 }
 
 /// Convenience predicate. True iff the squaring optimisation kernels
@@ -344,15 +337,13 @@ inline void poly_square_reset_env_cache_for_testing() noexcept {
         auto& cache = detail_poly_square::square_threshold_cache();
         cache.once.~once_flag();
         new (&cache.once) std::once_flag();
-        cache.value.store(detail_poly_square::kSquareThresholdDefault,
-                          std::memory_order_relaxed);
+        cache.value.store(detail_poly_square::kSquareThresholdDefault, std::memory_order_relaxed);
     }
     {
         auto& cache = detail_poly_square::square_gate_cache();
         cache.once.~once_flag();
         new (&cache.once) std::once_flag();
-        cache.mode.store(static_cast<int>(PolySquareMode::Auto),
-                         std::memory_order_relaxed);
+        cache.mode.store(static_cast<int>(PolySquareMode::Auto), std::memory_order_relaxed);
     }
 }
 
@@ -365,8 +356,7 @@ inline void poly_square_reset_env_cache_for_testing() noexcept {
 /// Precondition: p prime, p < 2^32 (so uint64 * uint64 of two reduced
 /// coefficients fits without overflow). Coefficients must satisfy
 /// `c < p`.
-inline void schoolbook_square_mod(std::span<const uint64_t> a,
-                                  uint64_t p,
+inline void schoolbook_square_mod(std::span<const uint64_t> a, uint64_t p,
                                   std::vector<uint64_t>& out) {
     if (a.empty()) {
         out.clear();
@@ -382,27 +372,32 @@ inline void schoolbook_square_mod(std::span<const uint64_t> a,
     // exactly once at position i+j).
     for (size_t i = 0; i < n; ++i) {
         const uint64_t ai = a[i];
-        if (ai == 0) continue;
+        if (ai == 0)
+            continue;
         // Diagonal contribution at position 2i: a[i]^2.
         // ai < p < 2^32 so ai * ai < 2^64 fits uint64_t.
         const uint64_t sq = (ai * ai) % p;
         {
             uint64_t s = out[2 * i] + sq;
-            if (s >= p) s -= p;
+            if (s >= p)
+                s -= p;
             out[2 * i] = s;
         }
         // Off-diagonal contributions at position i+j for j > i.
         for (size_t j = i + 1; j < n; ++j) {
             const uint64_t aj = a[j];
-            if (aj == 0) continue;
+            if (aj == 0)
+                continue;
             // ai * aj < 2^64 fits uint64_t. Then double mod p.
             const uint64_t prod = (ai * aj) % p;
             // 2 * prod can be up to 2 * (p - 1). p < 2^32 so 2*(p-1) <
             // 2^33 fits uint64_t.
             uint64_t doubled = prod + prod;
-            if (doubled >= p) doubled -= p;
+            if (doubled >= p)
+                doubled -= p;
             uint64_t s = out[i + j] + doubled;
-            if (s >= p) s -= p;
+            if (s >= p)
+                s -= p;
             out[i + j] = s;
         }
     }
@@ -421,9 +416,7 @@ namespace detail_poly_square {
 /// behaviour: z1 = (a_low + a_high)^2 - z0 - z2 routinely produces a
 /// trailing zero by Karatsuba's intentional leading-coefficient
 /// cancellation.
-inline void karatsuba_square_recursive(std::span<const uint64_t> a,
-                                       uint64_t p,
-                                       int threshold,
+inline void karatsuba_square_recursive(std::span<const uint64_t> a, uint64_t p, int threshold,
                                        std::vector<uint64_t>& out) {
     if (a.empty()) {
         out.clear();
@@ -442,9 +435,8 @@ inline void karatsuba_square_recursive(std::span<const uint64_t> a,
     // Split point: half of the operand, ceiling.
     const size_t m = (n + 1) / 2;
 
-    const auto a_low  = a.subspan(0, std::min(m, n));
-    const auto a_high = (n > m) ? a.subspan(m, n - m)
-                                : std::span<const uint64_t>{};
+    const auto a_low = a.subspan(0, std::min(m, n));
+    const auto a_high = (n > m) ? a.subspan(m, n - m) : std::span<const uint64_t>{};
 
     std::vector<uint64_t> z0, z2, z1, sum;
 
@@ -473,20 +465,14 @@ inline void karatsuba_square_recursive(std::span<const uint64_t> a,
     // Compose: out = z0 + x^m * z1 + x^{2m} * z2.
     // Result size is 2n - 1 by degree count.
     out.assign(2 * n - 1, 0);
-    add_shifted_in_place(out,
-                         std::span<const uint64_t>(z0.data(), z0.size()),
-                         0, p);
-    add_shifted_in_place(out,
-                         std::span<const uint64_t>(z1.data(), z1.size()),
-                         m, p);
+    add_shifted_in_place(out, std::span<const uint64_t>(z0.data(), z0.size()), 0, p);
+    add_shifted_in_place(out, std::span<const uint64_t>(z1.data(), z1.size()), m, p);
     if (!z2.empty()) {
-        add_shifted_in_place(out,
-                             std::span<const uint64_t>(z2.data(), z2.size()),
-                             2 * m, p);
+        add_shifted_in_place(out, std::span<const uint64_t>(z2.data(), z2.size()), 2 * m, p);
     }
 }
 
-}  // namespace detail_poly_square
+} // namespace detail_poly_square
 
 /// Karatsuba squaring mod p with threshold-based recursion to the
 /// work-halved schoolbook square. Output bit-for-bit identical to
@@ -497,8 +483,7 @@ inline void karatsuba_square_recursive(std::span<const uint64_t> a,
 /// sized `2 * a.size() - 1` before trimming, or empty if `a` is empty.
 ///
 /// Precondition: p prime, p < 2^32. Coefficients must satisfy `c < p`.
-inline void karatsuba_square_mod(std::span<const uint64_t> a,
-                                 uint64_t p,
+inline void karatsuba_square_mod(std::span<const uint64_t> a, uint64_t p,
                                  std::vector<uint64_t>& out) {
     int threshold = static_cast<int>(poly_square_karatsuba_threshold());
     // Defensive clamp in case caller bypassed env (should already be
@@ -530,9 +515,7 @@ inline void karatsuba_square_mod(std::span<const uint64_t> a,
 ///   - gate == ForceOn or Auto:
 ///       a.size() <  threshold → `schoolbook_square_mod`
 ///       a.size() >= threshold → `karatsuba_square_mod`
-inline void square_mod(std::span<const uint64_t> a,
-                       uint64_t p,
-                       std::vector<uint64_t>& out) {
+inline void square_mod(std::span<const uint64_t> a, uint64_t p, std::vector<uint64_t>& out) {
     if (a.empty()) {
         out.clear();
         return;
@@ -568,4 +551,4 @@ inline void square_mod(std::span<const uint64_t> a,
     }
 }
 
-}  // namespace gnfs::polynomial
+} // namespace gnfs::polynomial

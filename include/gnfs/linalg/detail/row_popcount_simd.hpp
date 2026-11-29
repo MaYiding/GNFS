@@ -70,6 +70,7 @@
 // `row_popcount_simd_supported()` returns false and the dispatcher
 // silently falls back to the scalar path.
 
+#include "../../util/bit_intrin.hpp"
 #include <atomic>
 #include <cassert>
 #include <cstddef>
@@ -78,20 +79,19 @@
 #include <cstring>
 #include <mutex>
 #include <span>
-#include "../../util/bit_intrin.hpp"
 
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
-  #if __has_include(<arm_neon.h>)
-    #include <arm_neon.h>
-    #define GNFS_ROW_POPCOUNT_SIMD_NEON 1
-  #endif
+#if __has_include(<arm_neon.h>)
+#include <arm_neon.h>
+#define GNFS_ROW_POPCOUNT_SIMD_NEON 1
+#endif
 #endif
 
 #if defined(__AVX2__)
-  #if __has_include(<immintrin.h>)
-    #include <immintrin.h>
-    #define GNFS_ROW_POPCOUNT_SIMD_AVX2 1
-  #endif
+#if __has_include(<immintrin.h>)
+#include <immintrin.h>
+#define GNFS_ROW_POPCOUNT_SIMD_AVX2 1
+#endif
 #endif
 
 namespace gnfs::linalg::detail {
@@ -125,11 +125,16 @@ inline std::once_flag& cached_flag() noexcept {
 
 inline RowPopcountSimdMode resolve_mode_from_env() noexcept {
     const char* v = std::getenv("GNFS_GF2_ROW_POPCOUNT_SIMD");
-    if (v == nullptr) return RowPopcountSimdMode::Auto;
-    if (std::strcmp(v, "0") == 0) return RowPopcountSimdMode::ForceOff;
-    if (std::strcmp(v, "off") == 0) return RowPopcountSimdMode::ForceOff;
-    if (std::strcmp(v, "1") == 0) return RowPopcountSimdMode::ForceOn;
-    if (std::strcmp(v, "on") == 0) return RowPopcountSimdMode::ForceOn;
+    if (v == nullptr)
+        return RowPopcountSimdMode::Auto;
+    if (std::strcmp(v, "0") == 0)
+        return RowPopcountSimdMode::ForceOff;
+    if (std::strcmp(v, "off") == 0)
+        return RowPopcountSimdMode::ForceOff;
+    if (std::strcmp(v, "1") == 0)
+        return RowPopcountSimdMode::ForceOn;
+    if (std::strcmp(v, "on") == 0)
+        return RowPopcountSimdMode::ForceOn;
     // "auto" or anything else
     return RowPopcountSimdMode::Auto;
 }
@@ -142,7 +147,7 @@ inline RowPopcountSimdMode load_mode() noexcept {
     return static_cast<RowPopcountSimdMode>(cached_state().load(std::memory_order_relaxed));
 }
 
-}  // namespace row_popcount_detail
+} // namespace row_popcount_detail
 
 /// Compile-time SIMD availability. Constant-folds on any given build.
 /// Used by the dispatcher to decide whether `Auto` / `ForceOn` actually
@@ -165,7 +170,8 @@ inline RowPopcountSimdMode load_mode() noexcept {
 /// forces it off, or when ENV is `Auto` and SIMD is unavailable.
 [[nodiscard]] inline bool row_popcount_simd_enabled() noexcept {
     const RowPopcountSimdMode mode = row_popcount_simd_mode();
-    if (mode == RowPopcountSimdMode::ForceOff) return false;
+    if (mode == RowPopcountSimdMode::ForceOff)
+        return false;
     // ForceOn and Auto both require compile-time availability.
     return row_popcount_simd_supported();
 }
@@ -199,12 +205,12 @@ inline void row_popcount_simd_reset_env_cache_for_testing() noexcept {
 inline void per_row_popcount_words_scalar(std::span<const std::uint64_t> matrix,
                                           std::size_t row_words,
                                           std::span<std::uint64_t> out_row_weights) noexcept {
-    if (row_words == 0) return;
+    if (row_words == 0)
+        return;
     const std::size_t row_count_from_matrix = matrix.size() / row_words;
-    const std::size_t row_count =
-        (out_row_weights.size() < row_count_from_matrix)
-            ? out_row_weights.size()
-            : row_count_from_matrix;
+    const std::size_t row_count = (out_row_weights.size() < row_count_from_matrix)
+                                      ? out_row_weights.size()
+                                      : row_count_from_matrix;
     for (std::size_t r = 0; r < row_count; ++r) {
         const std::uint64_t* row_ptr = matrix.data() + r * row_words;
         std::uint64_t total = 0;
@@ -223,7 +229,7 @@ namespace row_popcount_detail {
 /// reduce with `vaddvq_u8` per 2-word stride. Returns total Hamming
 /// weight of the row.
 [[nodiscard]] inline std::uint64_t per_row_popcount_neon(const std::uint64_t* row_ptr,
-                                                          std::size_t row_words) noexcept {
+                                                         std::size_t row_words) noexcept {
     std::uint64_t total = 0;
     std::size_t k = 0;
     // 2-word stride: 1 NEON Q-register = 16 bytes = 2 uint64_t words.
@@ -242,7 +248,7 @@ namespace row_popcount_detail {
     }
     return total;
 }
-#endif  // GNFS_ROW_POPCOUNT_SIMD_NEON
+#endif // GNFS_ROW_POPCOUNT_SIMD_NEON
 
 #if defined(GNFS_ROW_POPCOUNT_SIMD_AVX2)
 /// AVX2 inner kernel: popcount one row of `row_words` 64-bit values
@@ -250,7 +256,7 @@ namespace row_popcount_detail {
 /// otherwise a 4-wide `_mm_popcnt_u64` unroll. Returns total Hamming
 /// weight of the row.
 [[nodiscard]] inline std::uint64_t per_row_popcount_avx2(const std::uint64_t* row_ptr,
-                                                          std::size_t row_words) noexcept {
+                                                         std::size_t row_words) noexcept {
     std::uint64_t total = 0;
     std::size_t k = 0;
     // 4-wide unrolled inner loop (256-bit lane = 4 uint64_t words).
@@ -276,9 +282,9 @@ namespace row_popcount_detail {
     }
     return total;
 }
-#endif  // GNFS_ROW_POPCOUNT_SIMD_AVX2
+#endif // GNFS_ROW_POPCOUNT_SIMD_AVX2
 
-}  // namespace row_popcount_detail
+} // namespace row_popcount_detail
 
 // ---------------------------------------------------------------------------
 // Primary entry point (dispatcher).
@@ -292,21 +298,21 @@ namespace row_popcount_detail {
 /// when `row_popcount_simd_enabled()` is true; otherwise falls back to
 /// the scalar reference. Bit-for-bit identical per-row totals across
 /// both paths.
-inline void per_row_popcount_words(std::span<const std::uint64_t> matrix,
-                                   std::size_t row_words,
+inline void per_row_popcount_words(std::span<const std::uint64_t> matrix, std::size_t row_words,
                                    std::span<std::uint64_t> out_row_weights) noexcept {
-    if (row_words == 0) return;
+    if (row_words == 0)
+        return;
     const std::size_t row_count_from_matrix = matrix.size() / row_words;
     // Defensive: the API contract requires `out_row_weights.size() >=
     // row_count_from_matrix`, but a length mismatch would otherwise
     // UB-write past `out_row_weights`. Take the smaller span to keep
     // correctness; callers should still size them equal at the call
     // site.
-    const std::size_t row_count =
-        (out_row_weights.size() < row_count_from_matrix)
-            ? out_row_weights.size()
-            : row_count_from_matrix;
-    if (row_count == 0) return;
+    const std::size_t row_count = (out_row_weights.size() < row_count_from_matrix)
+                                      ? out_row_weights.size()
+                                      : row_count_from_matrix;
+    if (row_count == 0)
+        return;
 
     if (!row_popcount_simd_enabled()) {
         per_row_popcount_words_scalar(matrix, row_words, out_row_weights);
@@ -316,18 +322,18 @@ inline void per_row_popcount_words(std::span<const std::uint64_t> matrix,
 #if defined(GNFS_ROW_POPCOUNT_SIMD_NEON)
     const std::uint64_t* base = matrix.data();
     for (std::size_t r = 0; r < row_count; ++r) {
-        out_row_weights[r] = row_popcount_detail::per_row_popcount_neon(
-            base + r * row_words, row_words);
+        out_row_weights[r] =
+            row_popcount_detail::per_row_popcount_neon(base + r * row_words, row_words);
     }
 #elif defined(GNFS_ROW_POPCOUNT_SIMD_AVX2)
     const std::uint64_t* base = matrix.data();
     for (std::size_t r = 0; r < row_count; ++r) {
-        out_row_weights[r] = row_popcount_detail::per_row_popcount_avx2(
-            base + r * row_words, row_words);
+        out_row_weights[r] =
+            row_popcount_detail::per_row_popcount_avx2(base + r * row_words, row_words);
     }
 #else
     per_row_popcount_words_scalar(matrix, row_words, out_row_weights);
 #endif
 }
 
-}  // namespace gnfs::linalg::detail
+} // namespace gnfs::linalg::detail

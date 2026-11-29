@@ -47,31 +47,31 @@
 #include <vector>
 
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
-  #if __has_include(<arm_neon.h>)
-    #include <arm_neon.h>
-    #define GNFS_TRIAL_DIV_SIMD_NEON 1
-  #endif
+#if __has_include(<arm_neon.h>)
+#include <arm_neon.h>
+#define GNFS_TRIAL_DIV_SIMD_NEON 1
+#endif
 #endif
 
 #if defined(__AVX2__)
-  #if __has_include(<immintrin.h>)
-    #include <immintrin.h>
-    #define GNFS_TRIAL_DIV_SIMD_AVX2 1
-  #endif
+#if __has_include(<immintrin.h>)
+#include <immintrin.h>
+#define GNFS_TRIAL_DIV_SIMD_AVX2 1
+#endif
 #elif defined(__SSE2__)
-  #if __has_include(<emmintrin.h>)
-    #include <emmintrin.h>
-    #define GNFS_TRIAL_DIV_SIMD_SSE2 1
-  #endif
+#if __has_include(<emmintrin.h>)
+#include <emmintrin.h>
+#define GNFS_TRIAL_DIV_SIMD_SSE2 1
+#endif
 #endif
 
 namespace gnfs::cofactor {
 
 /// Tri-state runtime gate mode for the trial-division SIMD helper.
 enum class TrialDivSimdMode {
-    Auto,      ///< Use SIMD when supported by the platform.
-    ForceOff,  ///< Force the scalar reference path.
-    ForceOn,   ///< Force the SIMD path when supported; otherwise scalar.
+    Auto,     ///< Use SIMD when supported by the platform.
+    ForceOff, ///< Force the scalar reference path.
+    ForceOn,  ///< Force the SIMD path when supported; otherwise scalar.
 };
 
 namespace detail {
@@ -100,22 +100,24 @@ inline TrialDivSimdCache& trial_div_simd_cache() noexcept {
 ///   other  → Auto
 inline TrialDivSimdMode parse_trial_div_simd_env() noexcept {
     const char* env = std::getenv("GNFS_TRIAL_DIV_SIMD");
-    if (env == nullptr) return TrialDivSimdMode::Auto;
-    if (std::strcmp(env, "0") == 0) return TrialDivSimdMode::ForceOff;
-    if (std::strcmp(env, "1") == 0) return TrialDivSimdMode::ForceOn;
+    if (env == nullptr)
+        return TrialDivSimdMode::Auto;
+    if (std::strcmp(env, "0") == 0)
+        return TrialDivSimdMode::ForceOff;
+    if (std::strcmp(env, "1") == 0)
+        return TrialDivSimdMode::ForceOn;
     // "auto", "", anything else → Auto
     return TrialDivSimdMode::Auto;
 }
 
-}  // namespace detail
+} // namespace detail
 
 /// Compile-time probe: does the host ISA ship a SIMD path we compile in?
 /// AVX2 (x86) gives a 4-lane uint32 load; SSE2 also qualifies as a
 /// minimal x86 baseline (still 4-lane uint32 loads). NEON (ARM64) gives a
 /// 4-lane uint32 load via `uint32x4_t`.
 [[nodiscard]] constexpr bool trial_div_simd_supported() noexcept {
-#if defined(GNFS_TRIAL_DIV_SIMD_NEON) || \
-    defined(GNFS_TRIAL_DIV_SIMD_AVX2) || \
+#if defined(GNFS_TRIAL_DIV_SIMD_NEON) || defined(GNFS_TRIAL_DIV_SIMD_AVX2) ||                      \
     defined(GNFS_TRIAL_DIV_SIMD_SSE2)
     return true;
 #else
@@ -132,8 +134,7 @@ inline TrialDivSimdMode parse_trial_div_simd_env() noexcept {
         cache.mode.store(static_cast<int>(detail::parse_trial_div_simd_env()),
                          std::memory_order_relaxed);
     });
-    return static_cast<TrialDivSimdMode>(
-        cache.mode.load(std::memory_order_relaxed));
+    return static_cast<TrialDivSimdMode>(cache.mode.load(std::memory_order_relaxed));
 }
 
 /// Whether the SIMD path should actually be taken at the current call
@@ -143,13 +144,13 @@ inline TrialDivSimdMode parse_trial_div_simd_env() noexcept {
 [[nodiscard]] inline bool trial_div_simd_enabled() noexcept {
     const auto m = trial_div_simd_mode();
     switch (m) {
-        case TrialDivSimdMode::ForceOff:
-            return false;
-        case TrialDivSimdMode::ForceOn:
-            return trial_div_simd_supported();
-        case TrialDivSimdMode::Auto:
-        default:
-            return trial_div_simd_supported();
+    case TrialDivSimdMode::ForceOff:
+        return false;
+    case TrialDivSimdMode::ForceOn:
+        return trial_div_simd_supported();
+    case TrialDivSimdMode::Auto:
+    default:
+        return trial_div_simd_supported();
     }
 }
 
@@ -174,10 +175,9 @@ inline void trial_div_simd_reset_env_cache_for_testing() noexcept {
 ///     undefined for zero divisors)
 ///   * `out_divisible_indices` may be non-empty on entry; the helper
 ///     appends, it does not clear.
-inline void batch_check_divisibility_scalar(
-    std::uint64_t cofactor,
-    std::span<const std::uint32_t> primes,
-    std::vector<std::uint32_t>& out_divisible_indices) {
+inline void batch_check_divisibility_scalar(std::uint64_t cofactor,
+                                            std::span<const std::uint32_t> primes,
+                                            std::vector<std::uint32_t>& out_divisible_indices) {
     const std::size_t n = primes.size();
     for (std::size_t i = 0; i < n; ++i) {
         const std::uint32_t p = primes[i];
@@ -196,10 +196,9 @@ namespace detail {
 /// uint32_t division — and rely on register-level batching to cut per-
 /// iteration uop count. Output indices are pushed in ascending order
 /// (same as the scalar reference).
-inline void batch_check_divisibility_simd_impl(
-    std::uint64_t cofactor,
-    std::span<const std::uint32_t> primes,
-    std::vector<std::uint32_t>& out_divisible_indices) {
+inline void batch_check_divisibility_simd_impl(std::uint64_t cofactor,
+                                               std::span<const std::uint32_t> primes,
+                                               std::vector<std::uint32_t>& out_divisible_indices) {
     const std::size_t n = primes.size();
     std::size_t i = 0;
 
@@ -231,8 +230,7 @@ inline void batch_check_divisibility_simd_impl(
     // load; horizontal extraction via _mm_extract_epi32 lets the four
     // scalar mods issue against independent registers.
     while (i + 4 <= n) {
-        __m128i pv = _mm_loadu_si128(
-            reinterpret_cast<const __m128i*>(&primes[i]));
+        __m128i pv = _mm_loadu_si128(reinterpret_cast<const __m128i*>(&primes[i]));
         std::uint32_t p0 = static_cast<std::uint32_t>(_mm_extract_epi32(pv, 0));
         std::uint32_t p1 = static_cast<std::uint32_t>(_mm_extract_epi32(pv, 1));
         std::uint32_t p2 = static_cast<std::uint32_t>(_mm_extract_epi32(pv, 2));
@@ -258,8 +256,7 @@ inline void batch_check_divisibility_simd_impl(
     // versus four separate loads.
     while (i + 4 <= n) {
         alignas(16) std::uint32_t buf[4];
-        __m128i pv = _mm_loadu_si128(
-            reinterpret_cast<const __m128i*>(&primes[i]));
+        __m128i pv = _mm_loadu_si128(reinterpret_cast<const __m128i*>(&primes[i]));
         _mm_store_si128(reinterpret_cast<__m128i*>(buf), pv);
         if (cofactor % buf[0] == 0) {
             out_divisible_indices.push_back(static_cast<std::uint32_t>(i + 0));
@@ -289,7 +286,7 @@ inline void batch_check_divisibility_simd_impl(
     }
 }
 
-}  // namespace detail
+} // namespace detail
 
 /// Batch divisibility check: appends to `out_divisible_indices` the index
 /// of every `primes[i]` that divides `cofactor`. Output ordering is the
@@ -304,20 +301,16 @@ inline void batch_check_divisibility_simd_impl(
 /// Preconditions: as for `batch_check_divisibility_scalar`. The helper
 /// appends; the caller should clear or `reserve()` according to whether
 /// previous content must be preserved.
-inline void batch_check_divisibility(
-    std::uint64_t cofactor,
-    std::span<const std::uint32_t> primes,
-    std::vector<std::uint32_t>& out_divisible_indices) {
+inline void batch_check_divisibility(std::uint64_t cofactor, std::span<const std::uint32_t> primes,
+                                     std::vector<std::uint32_t>& out_divisible_indices) {
     if (primes.empty()) {
         return;
     }
     if (trial_div_simd_enabled()) {
-        detail::batch_check_divisibility_simd_impl(cofactor, primes,
-                                                   out_divisible_indices);
+        detail::batch_check_divisibility_simd_impl(cofactor, primes, out_divisible_indices);
     } else {
-        batch_check_divisibility_scalar(cofactor, primes,
-                                        out_divisible_indices);
+        batch_check_divisibility_scalar(cofactor, primes, out_divisible_indices);
     }
 }
 
-}  // namespace gnfs::cofactor
+} // namespace gnfs::cofactor

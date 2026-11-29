@@ -87,17 +87,17 @@
 #include <span>
 
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
-  #if __has_include(<arm_neon.h>)
-    #include <arm_neon.h>
-    #define GNFS_LATTICE_COORDS_SIMD_NEON 1
-  #endif
+#if __has_include(<arm_neon.h>)
+#include <arm_neon.h>
+#define GNFS_LATTICE_COORDS_SIMD_NEON 1
+#endif
 #endif
 
 #if defined(__AVX2__)
-  #if __has_include(<immintrin.h>)
-    #include <immintrin.h>
-    #define GNFS_LATTICE_COORDS_SIMD_AVX2 1
-  #endif
+#if __has_include(<immintrin.h>)
+#include <immintrin.h>
+#define GNFS_LATTICE_COORDS_SIMD_AVX2 1
+#endif
 #endif
 
 namespace gnfs::sieve {
@@ -130,8 +130,7 @@ enum class LatticeCoordsSimdMode : std::uint8_t {
 namespace lattice_coords_detail {
 
 inline std::atomic<std::uint8_t>& cached_state() noexcept {
-    static std::atomic<std::uint8_t> state{
-        static_cast<std::uint8_t>(LatticeCoordsSimdMode::Auto)};
+    static std::atomic<std::uint8_t> state{static_cast<std::uint8_t>(LatticeCoordsSimdMode::Auto)};
     return state;
 }
 
@@ -142,11 +141,16 @@ inline std::once_flag& cached_flag() noexcept {
 
 inline LatticeCoordsSimdMode resolve_mode_from_env() noexcept {
     const char* v = std::getenv("GNFS_LATTICE_COORDS_SIMD");
-    if (v == nullptr) return LatticeCoordsSimdMode::Auto;
-    if (std::strcmp(v, "0") == 0) return LatticeCoordsSimdMode::ForceOff;
-    if (std::strcmp(v, "off") == 0) return LatticeCoordsSimdMode::ForceOff;
-    if (std::strcmp(v, "1") == 0) return LatticeCoordsSimdMode::ForceOn;
-    if (std::strcmp(v, "on") == 0) return LatticeCoordsSimdMode::ForceOn;
+    if (v == nullptr)
+        return LatticeCoordsSimdMode::Auto;
+    if (std::strcmp(v, "0") == 0)
+        return LatticeCoordsSimdMode::ForceOff;
+    if (std::strcmp(v, "off") == 0)
+        return LatticeCoordsSimdMode::ForceOff;
+    if (std::strcmp(v, "1") == 0)
+        return LatticeCoordsSimdMode::ForceOn;
+    if (std::strcmp(v, "on") == 0)
+        return LatticeCoordsSimdMode::ForceOn;
     // "auto" / "" / anything else → Auto
     return LatticeCoordsSimdMode::Auto;
 }
@@ -156,11 +160,10 @@ inline LatticeCoordsSimdMode load_mode() noexcept {
         cached_state().store(static_cast<std::uint8_t>(resolve_mode_from_env()),
                              std::memory_order_relaxed);
     });
-    return static_cast<LatticeCoordsSimdMode>(
-        cached_state().load(std::memory_order_relaxed));
+    return static_cast<LatticeCoordsSimdMode>(cached_state().load(std::memory_order_relaxed));
 }
 
-}  // namespace lattice_coords_detail
+} // namespace lattice_coords_detail
 
 /// Compile-time SIMD availability. Constant-folds on any given build.
 /// Used by the dispatcher to decide whether `Auto` / `ForceOn` actually
@@ -183,7 +186,8 @@ inline LatticeCoordsSimdMode load_mode() noexcept {
 /// forces it off, or when ENV is `ForceOn` but no SIMD is available.
 [[nodiscard]] inline bool lattice_coords_simd_enabled() noexcept {
     const LatticeCoordsSimdMode mode = lattice_coords_simd_mode();
-    if (mode == LatticeCoordsSimdMode::ForceOff) return false;
+    if (mode == LatticeCoordsSimdMode::ForceOff)
+        return false;
     // ForceOn and Auto both require compile-time availability.
     return lattice_coords_simd_supported();
 }
@@ -193,8 +197,7 @@ inline LatticeCoordsSimdMode load_mode() noexcept {
 /// scenarios. Not called from production hot paths.
 inline void lattice_coords_simd_reset_env_cache_for_testing() noexcept {
     lattice_coords_detail::cached_state().store(
-        static_cast<std::uint8_t>(
-            lattice_coords_detail::resolve_mode_from_env()),
+        static_cast<std::uint8_t>(lattice_coords_detail::resolve_mode_from_env()),
         std::memory_order_relaxed);
     // Ensure call_once records completion even if it has never run, so
     // a later production call does not overwrite our state.
@@ -215,17 +218,15 @@ inline void lattice_coords_simd_reset_env_cache_for_testing() noexcept {
 /// the smaller of `a_out` / `b_out`. Caller is responsible for sizing
 /// the output spans at least as large as the index spans at the call
 /// site. The helper performs no overflow check.
-inline void batch_lattice_coords_scalar(LatticeBasis basis,
-                                        std::span<const std::int64_t> i_coords,
+inline void batch_lattice_coords_scalar(LatticeBasis basis, std::span<const std::int64_t> i_coords,
                                         std::span<const std::int64_t> j_coords,
                                         std::span<std::int64_t> a_out,
                                         std::span<std::int64_t> b_out) noexcept {
-    const std::size_t n_in = (i_coords.size() < j_coords.size())
-                                 ? i_coords.size()
-                                 : j_coords.size();
-    if (n_in == 0) return;
-    const std::size_t n_out = (a_out.size() < b_out.size()) ? a_out.size()
-                                                            : b_out.size();
+    const std::size_t n_in =
+        (i_coords.size() < j_coords.size()) ? i_coords.size() : j_coords.size();
+    if (n_in == 0)
+        return;
+    const std::size_t n_out = (a_out.size() < b_out.size()) ? a_out.size() : b_out.size();
     const std::size_t bound = (n_in < n_out) ? n_in : n_out;
     for (std::size_t k = 0; k < bound; ++k) {
         const std::int64_t ik = i_coords[k];
@@ -245,10 +246,8 @@ namespace lattice_coords_detail {
 /// extracted once at entry) and consolidated 16-byte store (`vst1q_s64`
 /// from a small stack buffer at exit), which reduce per-iteration
 /// address-gen pressure compared to four scalar loads / stores.
-inline void project_pair_neon(LatticeBasis basis,
-                              const std::int64_t* i_ptr,
-                              const std::int64_t* j_ptr,
-                              std::int64_t* a_ptr,
+inline void project_pair_neon(LatticeBasis basis, const std::int64_t* i_ptr,
+                              const std::int64_t* j_ptr, std::int64_t* a_ptr,
                               std::int64_t* b_ptr) noexcept {
     // Consolidated 16-byte load via NEON; extract to GPR scalars once.
     alignas(16) std::int64_t i_buf[2];
@@ -272,7 +271,7 @@ inline void project_pair_neon(LatticeBasis basis,
     vst1q_s64(a_ptr, vld1q_s64(a_buf));
     vst1q_s64(b_ptr, vld1q_s64(b_buf));
 }
-#endif  // GNFS_LATTICE_COORDS_SIMD_NEON
+#endif // GNFS_LATTICE_COORDS_SIMD_NEON
 
 #if defined(GNFS_LATTICE_COORDS_SIMD_AVX2)
 /// AVX2 4-lane batched projection: process four cells per iteration.
@@ -281,10 +280,8 @@ inline void project_pair_neon(LatticeBasis basis,
 /// as scalar `int64_t` in GPRs after extracting from the vector register.
 /// Same SIMD value as the NEON path: consolidated 32-byte load + store
 /// plus lane-parallel scalar scheduling.
-inline void project_quad_avx2(LatticeBasis basis,
-                              const std::int64_t* i_ptr,
-                              const std::int64_t* j_ptr,
-                              std::int64_t* a_ptr,
+inline void project_quad_avx2(LatticeBasis basis, const std::int64_t* i_ptr,
+                              const std::int64_t* j_ptr, std::int64_t* a_ptr,
                               std::int64_t* b_ptr) noexcept {
     alignas(32) std::int64_t i_buf[4];
     alignas(32) std::int64_t j_buf[4];
@@ -309,9 +306,9 @@ inline void project_quad_avx2(LatticeBasis basis,
     _mm256_storeu_si256(reinterpret_cast<__m256i*>(b_ptr),
                         _mm256_load_si256(reinterpret_cast<const __m256i*>(b_buf)));
 }
-#endif  // GNFS_LATTICE_COORDS_SIMD_AVX2
+#endif // GNFS_LATTICE_COORDS_SIMD_AVX2
 
-}  // namespace lattice_coords_detail
+} // namespace lattice_coords_detail
 
 // ---------------------------------------------------------------------------
 // Primary entry point (dispatcher).
@@ -341,26 +338,22 @@ inline void project_quad_avx2(LatticeBasis basis,
 /// `lattice_coords_simd_enabled()` is true; otherwise falls back to the
 /// scalar reference. Bit-for-bit identical output across both paths for
 /// inputs that do not overflow.
-inline void batch_lattice_coords(LatticeBasis basis,
-                                 std::span<const std::int64_t> i_coords,
+inline void batch_lattice_coords(LatticeBasis basis, std::span<const std::int64_t> i_coords,
                                  std::span<const std::int64_t> j_coords,
                                  std::span<std::int64_t> a_out,
                                  std::span<std::int64_t> b_out) noexcept {
-    const std::size_t n_in = (i_coords.size() < j_coords.size())
-                                 ? i_coords.size()
-                                 : j_coords.size();
-    if (n_in == 0) return;
-    const std::size_t n_out = (a_out.size() < b_out.size()) ? a_out.size()
-                                                            : b_out.size();
+    const std::size_t n_in =
+        (i_coords.size() < j_coords.size()) ? i_coords.size() : j_coords.size();
+    if (n_in == 0)
+        return;
+    const std::size_t n_out = (a_out.size() < b_out.size()) ? a_out.size() : b_out.size();
     const std::size_t bound = (n_in < n_out) ? n_in : n_out;
-    if (bound == 0) return;
+    if (bound == 0)
+        return;
 
     if (!lattice_coords_simd_enabled()) {
-        batch_lattice_coords_scalar(basis,
-                                    i_coords.first(bound),
-                                    j_coords.first(bound),
-                                    a_out.first(bound),
-                                    b_out.first(bound));
+        batch_lattice_coords_scalar(basis, i_coords.first(bound), j_coords.first(bound),
+                                    a_out.first(bound), b_out.first(bound));
         return;
     }
 
@@ -371,9 +364,7 @@ inline void batch_lattice_coords(LatticeBasis basis,
     std::int64_t* bp = b_out.data();
     std::size_t k = 0;
     for (; k + 2 <= bound; k += 2) {
-        lattice_coords_detail::project_pair_neon(basis,
-                                                 ip + k, jp + k,
-                                                 ap + k, bp + k);
+        lattice_coords_detail::project_pair_neon(basis, ip + k, jp + k, ap + k, bp + k);
     }
     for (; k < bound; ++k) {
         const std::int64_t ik = ip[k];
@@ -388,9 +379,7 @@ inline void batch_lattice_coords(LatticeBasis basis,
     std::int64_t* bp = b_out.data();
     std::size_t k = 0;
     for (; k + 4 <= bound; k += 4) {
-        lattice_coords_detail::project_quad_avx2(basis,
-                                                 ip + k, jp + k,
-                                                 ap + k, bp + k);
+        lattice_coords_detail::project_quad_avx2(basis, ip + k, jp + k, ap + k, bp + k);
     }
     for (; k < bound; ++k) {
         const std::int64_t ik = ip[k];
@@ -399,12 +388,9 @@ inline void batch_lattice_coords(LatticeBasis basis,
         bp[k] = basis.b1y * ik + basis.b2y * jk;
     }
 #else
-    batch_lattice_coords_scalar(basis,
-                                i_coords.first(bound),
-                                j_coords.first(bound),
-                                a_out.first(bound),
-                                b_out.first(bound));
+    batch_lattice_coords_scalar(basis, i_coords.first(bound), j_coords.first(bound),
+                                a_out.first(bound), b_out.first(bound));
 #endif
 }
 
-}  // namespace gnfs::sieve
+} // namespace gnfs::sieve

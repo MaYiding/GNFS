@@ -93,9 +93,9 @@ namespace gnfs::relation {
 
 /// Mixing mode for the LP key hash gate.
 enum class LpHashMixMode {
-    Auto,      ///< Unspecified or unrecognized ENV (mixing enabled).
-    ForceOff,  ///< ENV = "0" / "off" (mixing disabled).
-    ForceOn,   ///< ENV = "1" / "on" (mixing enabled).
+    Auto,     ///< Unspecified or unrecognized ENV (mixing enabled).
+    ForceOff, ///< ENV = "0" / "off" (mixing disabled).
+    ForceOn,  ///< ENV = "1" / "on" (mixing enabled).
 };
 
 namespace detail {
@@ -117,39 +117,37 @@ inline std::once_flag& cached_lp_hash_mix_flag() noexcept {
 [[nodiscard]] inline int resolve_lp_hash_mix_mode_from_env() noexcept {
     const char* v = std::getenv("GNFS_FILTER_LP_HASH_MIX");
     if (v == nullptr || v[0] == '\0') {
-        return 0;  // Auto
+        return 0; // Auto
     }
     // Token-based recognition. Lowercase comparison; any deviation
     // (whitespace, case mix beyond what we list, garbage) falls back to
     // Auto so a typo never silently changes behaviour.
     if (std::strcmp(v, "0") == 0 || std::strcmp(v, "off") == 0) {
-        return 1;  // ForceOff
+        return 1; // ForceOff
     }
     if (std::strcmp(v, "1") == 0 || std::strcmp(v, "on") == 0) {
-        return 2;  // ForceOn
+        return 2; // ForceOn
     }
     // "auto" or anything else → Auto.
     return 0;
 }
 
-}  // namespace detail
+} // namespace detail
 
 /// Returns the cached parsed ENV gate mode for the LP hash mixer.
 [[nodiscard]] inline LpHashMixMode lp_hash_mix_mode() noexcept {
     std::call_once(detail::cached_lp_hash_mix_flag(), []() noexcept {
-        detail::cached_lp_hash_mix_mode().store(
-            detail::resolve_lp_hash_mix_mode_from_env(),
-            std::memory_order_relaxed);
+        detail::cached_lp_hash_mix_mode().store(detail::resolve_lp_hash_mix_mode_from_env(),
+                                                std::memory_order_relaxed);
     });
-    const int v = detail::cached_lp_hash_mix_mode().load(
-        std::memory_order_relaxed);
+    const int v = detail::cached_lp_hash_mix_mode().load(std::memory_order_relaxed);
     switch (v) {
-        case 1:
-            return LpHashMixMode::ForceOff;
-        case 2:
-            return LpHashMixMode::ForceOn;
-        default:
-            return LpHashMixMode::Auto;
+    case 1:
+        return LpHashMixMode::ForceOff;
+    case 2:
+        return LpHashMixMode::ForceOn;
+    default:
+        return LpHashMixMode::Auto;
     }
 }
 
@@ -162,9 +160,8 @@ inline std::once_flag& cached_lp_hash_mix_flag() noexcept {
 /// Reload the cached ENV gate. Intended solely for unit tests that
 /// toggle the ENV between scenarios.
 inline void lp_hash_mix_reset_env_cache_for_testing() noexcept {
-    detail::cached_lp_hash_mix_mode().store(
-        detail::resolve_lp_hash_mix_mode_from_env(),
-        std::memory_order_relaxed);
+    detail::cached_lp_hash_mix_mode().store(detail::resolve_lp_hash_mix_mode_from_env(),
+                                            std::memory_order_relaxed);
     // Mark the once_flag as completed so a subsequent
     // `lp_hash_mix_mode()` call does not overwrite us.
     std::call_once(detail::cached_lp_hash_mix_flag(), []() noexcept {
@@ -192,8 +189,7 @@ inline void lp_hash_mix_reset_env_cache_for_testing() noexcept {
 /// Gate-aware wrapper. Caller sees `mix_lp_key(key)` unless the user
 /// has set `GNFS_FILTER_LP_HASH_MIX=0` (or "off"), in which case the
 /// input is returned unchanged.
-[[nodiscard]] inline std::uint64_t
-maybe_mix_lp_key(std::uint64_t key) noexcept {
+[[nodiscard]] inline std::uint64_t maybe_mix_lp_key(std::uint64_t key) noexcept {
     return lp_hash_mix_enabled() ? mix_lp_key(key) : key;
 }
 
@@ -214,4 +210,4 @@ struct LpKeyHash {
     }
 };
 
-}  // namespace gnfs::relation
+} // namespace gnfs::relation

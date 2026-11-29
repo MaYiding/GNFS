@@ -112,7 +112,7 @@ inline constexpr int kKaratsubaThresholdDefault = 32;
         ++p;
     }
     if (*p == '\0') {
-        return kKaratsubaThresholdDefault;  // bare sign with no digits
+        return kKaratsubaThresholdDefault; // bare sign with no digits
     }
     for (const char* q = p; *q != '\0'; ++q) {
         if (*q < '0' || *q > '9') {
@@ -150,7 +150,7 @@ struct KaratsubaThresholdCache {
     return cache;
 }
 
-}  // namespace detail
+} // namespace detail
 
 /// Returns the active Karatsuba recursion threshold for the current process.
 ///
@@ -160,9 +160,8 @@ struct KaratsubaThresholdCache {
 [[nodiscard]] inline int poly_karatsuba_threshold() noexcept {
     auto& cache = detail::karatsuba_threshold_cache();
     std::call_once(cache.once, []() {
-        detail::karatsuba_threshold_cache().value.store(
-            detail::parse_karatsuba_threshold_env(),
-            std::memory_order_relaxed);
+        detail::karatsuba_threshold_cache().value.store(detail::parse_karatsuba_threshold_env(),
+                                                        std::memory_order_relaxed);
     });
     return cache.value.load(std::memory_order_relaxed);
 }
@@ -175,8 +174,7 @@ inline void poly_karatsuba_threshold_reset_env_cache_for_testing() noexcept {
     // Construct a fresh once_flag in place to allow re-parsing on next call.
     cache.once.~once_flag();
     new (&cache.once) std::once_flag();
-    cache.value.store(detail::kKaratsubaThresholdDefault,
-                      std::memory_order_relaxed);
+    cache.value.store(detail::kKaratsubaThresholdDefault, std::memory_order_relaxed);
 }
 
 /// Schoolbook polynomial multiplication mod p, matching the semantics of
@@ -185,11 +183,8 @@ inline void poly_karatsuba_threshold_reset_env_cache_for_testing() noexcept {
 ///
 /// Precondition: p prime, p < 2^32 (so uint64_t * uint64_t cannot overflow
 /// in the inner product). Coefficients must satisfy `c < p`.
-inline void schoolbook_mul_mod(
-        std::span<const uint64_t> a,
-        std::span<const uint64_t> b,
-        uint64_t p,
-        std::vector<uint64_t>& out) {
+inline void schoolbook_mul_mod(std::span<const uint64_t> a, std::span<const uint64_t> b, uint64_t p,
+                               std::vector<uint64_t>& out) {
     if (a.empty() || b.empty()) {
         out.clear();
         return;
@@ -199,14 +194,17 @@ inline void schoolbook_mul_mod(
 
     for (size_t i = 0; i < a.size(); ++i) {
         const uint64_t ai = a[i];
-        if (ai == 0) continue;
+        if (ai == 0)
+            continue;
         for (size_t j = 0; j < b.size(); ++j) {
             const uint64_t bj = b[j];
-            if (bj == 0) continue;
+            if (bj == 0)
+                continue;
             // ai * bj < (2^32)^2 = 2^64, fits in uint64_t. Reduce then add.
             const uint64_t prod = (ai * bj) % p;
             uint64_t sum = out[i + j] + prod;
-            if (sum >= p) sum -= p;
+            if (sum >= p)
+                sum -= p;
             out[i + j] = sum;
         }
     }
@@ -216,27 +214,25 @@ namespace detail {
 
 /// Add two polynomial spans (a + b) coefficient-wise mod p. Output is the
 /// max-length result, zero-extending the shorter input.
-inline void add_mod(std::span<const uint64_t> a,
-                    std::span<const uint64_t> b,
-                    uint64_t p,
+inline void add_mod(std::span<const uint64_t> a, std::span<const uint64_t> b, uint64_t p,
                     std::vector<uint64_t>& out) {
     const size_t n = std::max(a.size(), b.size());
     out.assign(n, 0);
     for (size_t i = 0; i < n; ++i) {
         uint64_t s = 0;
-        if (i < a.size()) s = a[i];
+        if (i < a.size())
+            s = a[i];
         if (i < b.size()) {
             s += b[i];
-            if (s >= p) s -= p;
+            if (s >= p)
+                s -= p;
         }
         out[i] = s;
     }
 }
 
 /// In-place: dst[i] = (dst[i] - src[i]) mod p for i in [0, src.size()).
-inline void sub_in_place(std::vector<uint64_t>& dst,
-                         std::span<const uint64_t> src,
-                         uint64_t p) {
+inline void sub_in_place(std::vector<uint64_t>& dst, std::span<const uint64_t> src, uint64_t p) {
     for (size_t i = 0; i < src.size(); ++i) {
         if (i >= dst.size()) {
             // Should not happen for valid Karatsuba arithmetic — z1's
@@ -259,15 +255,14 @@ inline void sub_in_place(std::vector<uint64_t>& dst,
 /// degree information inconsistent with the expected product size, which
 /// is a programming error. We assert this defensively so any future
 /// algorithmic regression surfaces immediately.
-inline void add_shifted_in_place(std::vector<uint64_t>& dst,
-                                 std::span<const uint64_t> src,
-                                 size_t base,
-                                 uint64_t p) {
+inline void add_shifted_in_place(std::vector<uint64_t>& dst, std::span<const uint64_t> src,
+                                 size_t base, uint64_t p) {
     for (size_t i = 0; i < src.size(); ++i) {
         const size_t pos = base + i;
         if (pos < dst.size()) {
             uint64_t s = dst[pos] + src[i];
-            if (s >= p) s -= p;
+            if (s >= p)
+                s -= p;
             dst[pos] = s;
         } else {
             // Out-of-range write would imply src has non-zero coefficient
@@ -299,12 +294,8 @@ inline void trim_trailing_zeros(std::vector<uint64_t>& v) {
 /// a trailing zero (the leading coefficients cancel by Karatsuba's
 /// design) and propagating that ghost coefficient upward would inflate
 /// the result size on each recursion level.
-inline void karatsuba_recursive(
-        std::span<const uint64_t> a,
-        std::span<const uint64_t> b,
-        uint64_t p,
-        int threshold,
-        std::vector<uint64_t>& out) {
+inline void karatsuba_recursive(std::span<const uint64_t> a, std::span<const uint64_t> b,
+                                uint64_t p, int threshold, std::vector<uint64_t>& out) {
     if (a.empty() || b.empty()) {
         out.clear();
         return;
@@ -325,17 +316,18 @@ inline void karatsuba_recursive(
     // Split point: half of the larger operand, ceiling.
     const size_t m = (nmax + 1) / 2;
 
-    auto split_low  = [&](std::span<const uint64_t> v) -> std::span<const uint64_t> {
+    auto split_low = [&](std::span<const uint64_t> v) -> std::span<const uint64_t> {
         return v.subspan(0, std::min(m, v.size()));
     };
     auto split_high = [&](std::span<const uint64_t> v) -> std::span<const uint64_t> {
-        if (v.size() <= m) return {};  // empty high half
+        if (v.size() <= m)
+            return {}; // empty high half
         return v.subspan(m, v.size() - m);
     };
 
-    const auto a_low  = split_low(a);
+    const auto a_low = split_low(a);
     const auto a_high = split_high(a);
-    const auto b_low  = split_low(b);
+    const auto b_low = split_low(b);
     const auto b_high = split_high(b);
 
     std::vector<uint64_t> z0, z2, z1, sum_a, sum_b;
@@ -370,17 +362,14 @@ inline void karatsuba_recursive(
 
     // Compose result: out = z0 + x^m * z1 + x^{2m} * z2.
     out.assign(na + nb - 1, 0);
-    add_shifted_in_place(out, std::span<const uint64_t>(z0.data(), z0.size()),
-                         0, p);
-    add_shifted_in_place(out, std::span<const uint64_t>(z1.data(), z1.size()),
-                         m, p);
+    add_shifted_in_place(out, std::span<const uint64_t>(z0.data(), z0.size()), 0, p);
+    add_shifted_in_place(out, std::span<const uint64_t>(z1.data(), z1.size()), m, p);
     if (!z2.empty()) {
-        add_shifted_in_place(out, std::span<const uint64_t>(z2.data(), z2.size()),
-                             2 * m, p);
+        add_shifted_in_place(out, std::span<const uint64_t>(z2.data(), z2.size()), 2 * m, p);
     }
 }
 
-}  // namespace detail
+} // namespace detail
 
 /// Karatsuba multiplication mod p with threshold-based recursion to
 /// schoolbook. Output bit-for-bit identical to `schoolbook_mul_mod` for
@@ -388,11 +377,8 @@ inline void karatsuba_recursive(
 ///
 /// `out` is resized to `a.size() + b.size() - 1` (or made empty if
 /// either input is empty).
-inline void karatsuba_mul_mod(
-        std::span<const uint64_t> a,
-        std::span<const uint64_t> b,
-        uint64_t p,
-        std::vector<uint64_t>& out) {
+inline void karatsuba_mul_mod(std::span<const uint64_t> a, std::span<const uint64_t> b, uint64_t p,
+                              std::vector<uint64_t>& out) {
     int threshold = poly_karatsuba_threshold();
     // Defensive clamp in case caller bypassed env (should already be
     // bounded by `poly_karatsuba_threshold`, but make the recursive
@@ -406,4 +392,4 @@ inline void karatsuba_mul_mod(
     detail::karatsuba_recursive(a, b, p, threshold, out);
 }
 
-}  // namespace gnfs::polynomial
+} // namespace gnfs::polynomial

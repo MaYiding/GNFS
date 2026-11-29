@@ -8,16 +8,16 @@
 //
 // Usage: ./bench <m> <n> <seed>
 
-#include <gnfs/linalg/block_wiedemann.hpp>
-#include <gnfs/linalg/sparse_matrix.hpp>
 #include <chrono>
 #include <cstdlib>
+#include <gnfs/linalg/block_wiedemann.hpp>
+#include <gnfs/linalg/sparse_matrix.hpp>
 #include <iostream>
 #include <random>
 #include <string>
 
-using gnfs::linalg::SparseMatrix;
 using gnfs::linalg::BlockWiedemann;
+using gnfs::linalg::SparseMatrix;
 
 static SparseMatrix build_test_matrix(size_t base, size_t cols, size_t extra, uint32_t seed) {
     SparseMatrix M(base + extra, cols);
@@ -36,8 +36,10 @@ static SparseMatrix build_test_matrix(size_t base, size_t cols, size_t extra, ui
 }
 
 static double time_path(const SparseMatrix& M, const char* algo) {
-    if (algo) setenv("GNFS_BW_ALGORITHM", algo, 1);
-    else      unsetenv("GNFS_BW_ALGORITHM");
+    if (algo)
+        setenv("GNFS_BW_ALGORITHM", algo, 1);
+    else
+        unsetenv("GNFS_BW_ALGORITHM");
 
     BlockWiedemann bw;
     auto t0 = std::chrono::steady_clock::now();
@@ -54,13 +56,16 @@ int main(int argc, char* argv[]) {
     size_t extra = 6000;
     uint32_t seed = 0x1234;
 
-    if (argc > 1) m_base = std::stoul(argv[1]);
-    if (argc > 2) n = std::stoul(argv[2]);
-    if (argc > 3) seed = static_cast<uint32_t>(std::stoul(argv[3]));
-    extra = (m_base + n) * 3;  // 3x overdetermined
+    if (argc > 1)
+        m_base = std::stoul(argv[1]);
+    if (argc > 2)
+        n = std::stoul(argv[2]);
+    if (argc > 3)
+        seed = static_cast<uint32_t>(std::stoul(argv[3]));
+    extra = (m_base + n) * 3; // 3x overdetermined
 
-    std::cerr << "Building matrix: " << (m_base + extra) << "×" << n
-              << " (base=" << m_base << " extra=" << extra << ")\n";
+    std::cerr << "Building matrix: " << (m_base + extra) << "×" << n << " (base=" << m_base
+              << " extra=" << extra << ")\n";
     SparseMatrix M = build_test_matrix(m_base, n, extra, seed);
 
     std::cerr << "\n=== scalar BM path ===\n";

@@ -82,17 +82,17 @@
 #include <span>
 
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
-  #if __has_include(<arm_neon.h>)
-    #include <arm_neon.h>
-    #define GNFS_HORNER_BATCH_SIMD_NEON 1
-  #endif
+#if __has_include(<arm_neon.h>)
+#include <arm_neon.h>
+#define GNFS_HORNER_BATCH_SIMD_NEON 1
+#endif
 #endif
 
 #if defined(__AVX2__)
-  #if __has_include(<immintrin.h>)
-    #include <immintrin.h>
-    #define GNFS_HORNER_BATCH_SIMD_AVX2 1
-  #endif
+#if __has_include(<immintrin.h>)
+#include <immintrin.h>
+#define GNFS_HORNER_BATCH_SIMD_AVX2 1
+#endif
 #endif
 
 namespace gnfs::polynomial {
@@ -112,8 +112,7 @@ enum class HornerBatchSimdMode : std::uint8_t {
 namespace horner_detail {
 
 inline std::atomic<std::uint8_t>& cached_state() noexcept {
-    static std::atomic<std::uint8_t> state{
-        static_cast<std::uint8_t>(HornerBatchSimdMode::Auto)};
+    static std::atomic<std::uint8_t> state{static_cast<std::uint8_t>(HornerBatchSimdMode::Auto)};
     return state;
 }
 
@@ -132,9 +131,12 @@ inline std::once_flag& cached_flag() noexcept {
 ///   other  → Auto
 inline HornerBatchSimdMode resolve_mode_from_env() noexcept {
     const char* v = std::getenv("GNFS_POLY_HORNER_BATCH_SIMD");
-    if (v == nullptr) return HornerBatchSimdMode::Auto;
-    if (std::strcmp(v, "0") == 0) return HornerBatchSimdMode::ForceOff;
-    if (std::strcmp(v, "1") == 0) return HornerBatchSimdMode::ForceOn;
+    if (v == nullptr)
+        return HornerBatchSimdMode::Auto;
+    if (std::strcmp(v, "0") == 0)
+        return HornerBatchSimdMode::ForceOff;
+    if (std::strcmp(v, "1") == 0)
+        return HornerBatchSimdMode::ForceOn;
     // "auto" or anything else
     return HornerBatchSimdMode::Auto;
 }
@@ -144,11 +146,10 @@ inline HornerBatchSimdMode load_mode() noexcept {
         cached_state().store(static_cast<std::uint8_t>(resolve_mode_from_env()),
                              std::memory_order_relaxed);
     });
-    return static_cast<HornerBatchSimdMode>(
-        cached_state().load(std::memory_order_relaxed));
+    return static_cast<HornerBatchSimdMode>(cached_state().load(std::memory_order_relaxed));
 }
 
-}  // namespace horner_detail
+} // namespace horner_detail
 
 /// Compile-time SIMD availability. Constant-folds on any given build.
 [[nodiscard]] constexpr bool horner_batch_simd_supported() noexcept {
@@ -170,7 +171,8 @@ inline HornerBatchSimdMode load_mode() noexcept {
 /// keep correctness).
 [[nodiscard]] inline bool horner_batch_simd_enabled() noexcept {
     const HornerBatchSimdMode mode = horner_batch_simd_mode();
-    if (mode == HornerBatchSimdMode::ForceOff) return false;
+    if (mode == HornerBatchSimdMode::ForceOff)
+        return false;
     return horner_batch_simd_supported();
 }
 
@@ -195,10 +197,10 @@ inline void horner_batch_simd_reset_env_cache_for_testing() noexcept {
 /// `coeffs[0] + coeffs[1]*x + coeffs[2]*x^2 + ... + coeffs[d]*x^d`
 /// computed via the standard right-to-left recurrence. Empty coeffs
 /// yields 0. No overflow check.
-[[nodiscard]] inline std::int64_t
-horner_eval_one_scalar(std::span<const std::int64_t> coeffs,
-                       std::int64_t x) noexcept {
-    if (coeffs.empty()) return 0;
+[[nodiscard]] inline std::int64_t horner_eval_one_scalar(std::span<const std::int64_t> coeffs,
+                                                         std::int64_t x) noexcept {
+    if (coeffs.empty())
+        return 0;
     const std::size_t d = coeffs.size() - 1;
     std::int64_t acc = coeffs[d];
     for (std::size_t k = d; k-- > 0;) {
@@ -212,12 +214,12 @@ horner_eval_one_scalar(std::span<const std::int64_t> coeffs,
 /// Empty `xs` returns without touching `ys`. Empty `coeffs` writes zero
 /// to every `ys[i]` in `[0, xs.size())`. This is the golden reference
 /// for the SIMD dispatcher.
-inline void
-batch_eval_poly_int64_scalar(std::span<const std::int64_t> coeffs,
-                             std::span<const std::int64_t> xs,
-                             std::span<std::int64_t> ys) noexcept {
+inline void batch_eval_poly_int64_scalar(std::span<const std::int64_t> coeffs,
+                                         std::span<const std::int64_t> xs,
+                                         std::span<std::int64_t> ys) noexcept {
     const std::size_t n = xs.size();
-    if (n == 0) return;
+    if (n == 0)
+        return;
     const std::size_t bound = (ys.size() < n) ? ys.size() : n;
     if (coeffs.empty()) {
         for (std::size_t i = 0; i < bound; ++i) {
@@ -250,8 +252,7 @@ namespace horner_detail {
 /// to NEON registers that `vgetq_lane_s64` / `vsetq_lane_s64` would
 /// require each iteration on Apple Silicon, where lane swaps are slower
 /// than independent integer pipes.
-inline void horner_eval_pair_neon(std::span<const std::int64_t> coeffs,
-                                  const std::int64_t* xs_ptr,
+inline void horner_eval_pair_neon(std::span<const std::int64_t> coeffs, const std::int64_t* xs_ptr,
                                   std::int64_t* ys_ptr) noexcept {
     const std::size_t d = coeffs.size() - 1;
     // Consolidated 16-byte load via NEON; extract to GPR scalars once.
@@ -270,7 +271,7 @@ inline void horner_eval_pair_neon(std::span<const std::int64_t> coeffs,
     alignas(16) std::int64_t y_buf[2] = {a0, a1};
     vst1q_s64(ys_ptr, vld1q_s64(y_buf));
 }
-#endif  // GNFS_HORNER_BATCH_SIMD_NEON
+#endif // GNFS_HORNER_BATCH_SIMD_NEON
 
 #if defined(GNFS_HORNER_BATCH_SIMD_AVX2)
 /// AVX2 4-lane batched Horner: process four evaluation points per
@@ -279,8 +280,7 @@ inline void horner_eval_pair_neon(std::span<const std::int64_t> coeffs,
 /// so we extract each lane to scalar, do the mul-add, and rebuild the
 /// vector. Same SIMD value as the NEON path: consolidated load plus
 /// lane-parallel scalar scheduling.
-inline void horner_eval_quad_avx2(std::span<const std::int64_t> coeffs,
-                                  const std::int64_t* xs_ptr,
+inline void horner_eval_quad_avx2(std::span<const std::int64_t> coeffs, const std::int64_t* xs_ptr,
                                   std::int64_t* ys_ptr) noexcept {
     const std::size_t d = coeffs.size() - 1;
     // Load four consecutive evaluation points.
@@ -299,9 +299,9 @@ inline void horner_eval_quad_avx2(std::span<const std::int64_t> coeffs,
     _mm256_storeu_si256(reinterpret_cast<__m256i*>(ys_ptr),
                         _mm256_loadu_si256(reinterpret_cast<const __m256i*>(acc)));
 }
-#endif  // GNFS_HORNER_BATCH_SIMD_AVX2
+#endif // GNFS_HORNER_BATCH_SIMD_AVX2
 
-}  // namespace horner_detail
+} // namespace horner_detail
 
 // ---------------------------------------------------------------------------
 // Primary entry point (dispatcher).
@@ -327,9 +327,11 @@ inline void batch_eval_poly_int64(std::span<const std::int64_t> coeffs,
                                   std::span<const std::int64_t> xs,
                                   std::span<std::int64_t> ys) noexcept {
     const std::size_t n = xs.size();
-    if (n == 0) return;
+    if (n == 0)
+        return;
     const std::size_t bound = (ys.size() < n) ? ys.size() : n;
-    if (bound == 0) return;
+    if (bound == 0)
+        return;
     if (coeffs.empty()) {
         for (std::size_t i = 0; i < bound; ++i) {
             ys[i] = 0;
@@ -369,4 +371,4 @@ inline void batch_eval_poly_int64(std::span<const std::int64_t> coeffs,
 #endif
 }
 
-}  // namespace gnfs::polynomial
+} // namespace gnfs::polynomial

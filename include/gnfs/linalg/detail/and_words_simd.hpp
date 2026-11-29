@@ -63,17 +63,17 @@
 #include <span>
 
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
-  #if __has_include(<arm_neon.h>)
-    #include <arm_neon.h>
-    #define GNFS_AND_WORDS_SIMD_NEON 1
-  #endif
+#if __has_include(<arm_neon.h>)
+#include <arm_neon.h>
+#define GNFS_AND_WORDS_SIMD_NEON 1
+#endif
 #endif
 
 #if defined(__AVX2__)
-  #if __has_include(<immintrin.h>)
-    #include <immintrin.h>
-    #define GNFS_AND_WORDS_SIMD_AVX2 1
-  #endif
+#if __has_include(<immintrin.h>)
+#include <immintrin.h>
+#define GNFS_AND_WORDS_SIMD_AVX2 1
+#endif
 #endif
 
 namespace gnfs::linalg::detail {
@@ -106,11 +106,16 @@ inline std::once_flag& cached_flag() noexcept {
 
 inline AndWordsSimdMode resolve_mode_from_env() noexcept {
     const char* v = std::getenv("GNFS_GF2_AND_WORDS_SIMD");
-    if (v == nullptr) return AndWordsSimdMode::Auto;
-    if (std::strcmp(v, "0") == 0) return AndWordsSimdMode::ForceOff;
-    if (std::strcmp(v, "off") == 0) return AndWordsSimdMode::ForceOff;
-    if (std::strcmp(v, "1") == 0) return AndWordsSimdMode::ForceOn;
-    if (std::strcmp(v, "on") == 0) return AndWordsSimdMode::ForceOn;
+    if (v == nullptr)
+        return AndWordsSimdMode::Auto;
+    if (std::strcmp(v, "0") == 0)
+        return AndWordsSimdMode::ForceOff;
+    if (std::strcmp(v, "off") == 0)
+        return AndWordsSimdMode::ForceOff;
+    if (std::strcmp(v, "1") == 0)
+        return AndWordsSimdMode::ForceOn;
+    if (std::strcmp(v, "on") == 0)
+        return AndWordsSimdMode::ForceOn;
     // "auto" or anything else
     return AndWordsSimdMode::Auto;
 }
@@ -123,7 +128,7 @@ inline AndWordsSimdMode load_mode() noexcept {
     return static_cast<AndWordsSimdMode>(cached_state().load(std::memory_order_relaxed));
 }
 
-}  // namespace and_words_detail
+} // namespace and_words_detail
 
 /// Compile-time SIMD availability. Constant-folds on any given build.
 /// Used by the dispatcher to decide whether `Auto` / `ForceOn`
@@ -146,7 +151,8 @@ inline AndWordsSimdMode load_mode() noexcept {
 /// ENV forces it off, or when ENV is `Auto` and SIMD is unavailable.
 [[nodiscard]] inline bool and_words_simd_enabled() noexcept {
     const AndWordsSimdMode mode = and_words_simd_mode();
-    if (mode == AndWordsSimdMode::ForceOff) return false;
+    if (mode == AndWordsSimdMode::ForceOff)
+        return false;
     // ForceOn and Auto both require compile-time availability.
     return and_words_simd_supported();
 }
@@ -192,31 +198,29 @@ namespace and_words_detail {
 /// NEON inner kernel: load two 64-bit words from each of a + b, AND in
 /// the 128-bit Q register, store the result to out. Two output words
 /// per call.
-inline void and_pair_neon(const std::uint64_t* a_in,
-                          const std::uint64_t* b_in,
+inline void and_pair_neon(const std::uint64_t* a_in, const std::uint64_t* b_in,
                           std::uint64_t* out) noexcept {
     uint64x2_t va = vld1q_u64(a_in);
     uint64x2_t vb = vld1q_u64(b_in);
     uint64x2_t vand = vandq_u64(va, vb);
     vst1q_u64(out, vand);
 }
-#endif  // GNFS_AND_WORDS_SIMD_NEON
+#endif // GNFS_AND_WORDS_SIMD_NEON
 
 #if defined(GNFS_AND_WORDS_SIMD_AVX2)
 /// AVX2 inner kernel: load four 64-bit words from each of a + b, AND
 /// in the 256-bit Y register, store the result to out. Four output
 /// words per call.
-inline void and_quad_avx2(const std::uint64_t* a_in,
-                          const std::uint64_t* b_in,
+inline void and_quad_avx2(const std::uint64_t* a_in, const std::uint64_t* b_in,
                           std::uint64_t* out) noexcept {
     __m256i va = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(a_in));
     __m256i vb = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b_in));
     __m256i vand = _mm256_and_si256(va, vb);
     _mm256_storeu_si256(reinterpret_cast<__m256i*>(out), vand);
 }
-#endif  // GNFS_AND_WORDS_SIMD_AVX2
+#endif // GNFS_AND_WORDS_SIMD_AVX2
 
-}  // namespace and_words_detail
+} // namespace and_words_detail
 
 // ---------------------------------------------------------------------------
 // Primary entry point (dispatcher).
@@ -233,18 +237,17 @@ inline void and_quad_avx2(const std::uint64_t* a_in,
 /// smallest of the three (avoids UB reads past the shorter input and
 /// UB writes past `out`). The tail of `out` beyond the clamp window
 /// is preserved unchanged.
-inline void batch_and_words(std::span<const std::uint64_t> a,
-                            std::span<const std::uint64_t> b,
+inline void batch_and_words(std::span<const std::uint64_t> a, std::span<const std::uint64_t> b,
                             std::span<std::uint64_t> out) noexcept {
     const std::size_t n_ab = (a.size() < b.size()) ? a.size() : b.size();
-    if (n_ab == 0) return;
+    if (n_ab == 0)
+        return;
     const std::size_t bound = (out.size() < n_ab) ? out.size() : n_ab;
-    if (bound == 0) return;
+    if (bound == 0)
+        return;
 
     if (!and_words_simd_enabled()) {
-        batch_and_words_scalar(a.first(bound),
-                               b.first(bound),
-                               out.first(bound));
+        batch_and_words_scalar(a.first(bound), b.first(bound), out.first(bound));
         return;
     }
 
@@ -271,10 +274,8 @@ inline void batch_and_words(std::span<const std::uint64_t> a,
         po[i] = pa[i] & pb[i];
     }
 #else
-    batch_and_words_scalar(a.first(bound),
-                           b.first(bound),
-                           out.first(bound));
+    batch_and_words_scalar(a.first(bound), b.first(bound), out.first(bound));
 #endif
 }
 
-}  // namespace gnfs::linalg::detail
+} // namespace gnfs::linalg::detail

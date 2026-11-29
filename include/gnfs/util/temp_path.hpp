@@ -17,8 +17,7 @@ namespace gnfs::util {
 }
 
 [[nodiscard]] inline std::string temp_path(std::string_view filename) {
-    return (temp_directory_path() /
-            std::filesystem::path(std::string(filename))).string();
+    return (temp_directory_path() / std::filesystem::path(std::string(filename))).string();
 }
 
-}  // namespace gnfs::util
+} // namespace gnfs::util

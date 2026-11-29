@@ -103,11 +103,8 @@ struct HGCDMatrix {
 namespace detail {
 
 /// Apply HGCDMatrix to vector (a, b): returns (m11*a + m12*b, m21*a + m22*b).
-[[nodiscard]] inline std::pair<ModularPoly, ModularPoly> apply_matrix(
-        const HGCDMatrix& M,
-        const ModularPoly& a,
-        const ModularPoly& b,
-        uint64_t p) {
+[[nodiscard]] inline std::pair<ModularPoly, ModularPoly>
+apply_matrix(const HGCDMatrix& M, const ModularPoly& a, const ModularPoly& b, uint64_t p) {
     ModularPoly t1 = ModularPoly::mul_raw(M.m11, a, p);
     ModularPoly t2 = ModularPoly::mul_raw(M.m12, b, p);
     ModularPoly new_a = ModularPoly::add(t1, t2, p);
@@ -121,27 +118,20 @@ namespace detail {
 
 /// Compose two HGCD matrices: returns A * B where the rows of (A * B) act on
 /// the same input vector that B was meant to act on.
-[[nodiscard]] inline HGCDMatrix compose(
-        const HGCDMatrix& A,
-        const HGCDMatrix& B,
-        uint64_t p) {
+[[nodiscard]] inline HGCDMatrix compose(const HGCDMatrix& A, const HGCDMatrix& B, uint64_t p) {
     HGCDMatrix R;
     // R.m11 = A.m11 * B.m11 + A.m12 * B.m21
-    R.m11 = ModularPoly::add(
-        ModularPoly::mul_raw(A.m11, B.m11, p),
-        ModularPoly::mul_raw(A.m12, B.m21, p), p);
+    R.m11 = ModularPoly::add(ModularPoly::mul_raw(A.m11, B.m11, p),
+                             ModularPoly::mul_raw(A.m12, B.m21, p), p);
     // R.m12 = A.m11 * B.m12 + A.m12 * B.m22
-    R.m12 = ModularPoly::add(
-        ModularPoly::mul_raw(A.m11, B.m12, p),
-        ModularPoly::mul_raw(A.m12, B.m22, p), p);
+    R.m12 = ModularPoly::add(ModularPoly::mul_raw(A.m11, B.m12, p),
+                             ModularPoly::mul_raw(A.m12, B.m22, p), p);
     // R.m21 = A.m21 * B.m11 + A.m22 * B.m21
-    R.m21 = ModularPoly::add(
-        ModularPoly::mul_raw(A.m21, B.m11, p),
-        ModularPoly::mul_raw(A.m22, B.m21, p), p);
+    R.m21 = ModularPoly::add(ModularPoly::mul_raw(A.m21, B.m11, p),
+                             ModularPoly::mul_raw(A.m22, B.m21, p), p);
     // R.m22 = A.m21 * B.m12 + A.m22 * B.m22
-    R.m22 = ModularPoly::add(
-        ModularPoly::mul_raw(A.m21, B.m12, p),
-        ModularPoly::mul_raw(A.m22, B.m22, p), p);
+    R.m22 = ModularPoly::add(ModularPoly::mul_raw(A.m21, B.m12, p),
+                             ModularPoly::mul_raw(A.m22, B.m22, p), p);
     return R;
 }
 
@@ -151,20 +141,18 @@ namespace detail {
 ///
 /// "-q" is computed by negating coefficients mod p.
 struct EuclideanStep {
-    ModularPoly new_a;     // = b
-    ModularPoly new_b;     // = r
+    ModularPoly new_a;      // = b
+    ModularPoly new_b;      // = r
     HGCDMatrix step_matrix; // [[0, 1], [1, -q]]
 };
 
-[[nodiscard]] inline EuclideanStep euclidean_step(
-        const ModularPoly& a,
-        const ModularPoly& b,
-        uint64_t p) {
+[[nodiscard]] inline EuclideanStep euclidean_step(const ModularPoly& a, const ModularPoly& b,
+                                                  uint64_t p) {
     auto [q, r] = ModularPoly::divmod(a, b, p);
 
     // Build step matrix [[0, 1], [1, -q]].
     HGCDMatrix S;
-    S.m11 = ModularPoly();          // 0
+    S.m11 = ModularPoly();            // 0
     S.m12 = ModularPoly(uint64_t{1}); // 1
     S.m21 = ModularPoly(uint64_t{1}); // 1
     // m22 = -q (mod p) — negate each coefficient
@@ -188,12 +176,9 @@ struct EuclideanStep {
 /// Base-case Euclidean reduction: while deg(b) > target_deg, do one Euclidean
 /// step and compose its matrix into M (accumulated on the left). Used as the
 /// HGCD base case when the degree is small.
-[[nodiscard]] inline HGCDMatrix base_case_reduce(
-        ModularPoly& a,
-        ModularPoly& b,
-        size_t target_deg,
-        uint64_t p) {
-    HGCDMatrix M;  // identity
+[[nodiscard]] inline HGCDMatrix base_case_reduce(ModularPoly& a, ModularPoly& b, size_t target_deg,
+                                                 uint64_t p) {
+    HGCDMatrix M; // identity
     while (!b.is_zero() && static_cast<size_t>(b.degree()) > target_deg) {
         auto step = euclidean_step(a, b, p);
         a = std::move(step.new_a);
@@ -233,10 +218,7 @@ struct EuclideanStep {
 /// On return, a and b are updated to (a_new, b_new) with deg(a_new) <= deg(a)
 /// and (in the typical case) deg(a_new) <= ceil(deg(a) / 2) + O(1).
 /// The returned matrix M satisfies M * (a_old, b_old) = (a_new, b_new).
-[[nodiscard]] inline HGCDMatrix half_gcd(
-        ModularPoly& a,
-        ModularPoly& b,
-        uint64_t p) {
+[[nodiscard]] inline HGCDMatrix half_gcd(ModularPoly& a, ModularPoly& b, uint64_t p) {
     if (b.is_zero() || a.is_zero()) {
         return HGCDMatrix();
     }
@@ -268,7 +250,7 @@ struct EuclideanStep {
     ModularPoly a_hi = shift_right(a, k1);
     ModularPoly b_hi = shift_right(b, k1);
 
-    HGCDMatrix M_acc;  // identity
+    HGCDMatrix M_acc; // identity
     if (!b_hi.is_zero() && !a_hi.is_zero() && a_hi.degree() >= b_hi.degree()) {
         if (static_cast<size_t>(a_hi.degree()) < kHGCDThreshold) {
             // High part too small for recursion — Euclidean directly on hi
@@ -305,7 +287,7 @@ struct EuclideanStep {
         // No useful reduction from M_acc — discard and do Euclidean.
         a_mid = std::move(a);
         b_mid = std::move(b);
-        M_acc = HGCDMatrix();  // reset to identity
+        M_acc = HGCDMatrix(); // reset to identity
     }
 
     // If we've already crossed the m threshold, return.
@@ -360,18 +342,18 @@ struct EuclideanStep {
     return ModularPoly::scalar_mul(poly, inv, p);
 }
 
-}  // namespace detail
+} // namespace detail
 
 /// Compute GCD of two polynomials over F_p via Half-GCD.
 ///
 /// Output is bit-for-bit identical (monic, normalized) to ModularPoly::gcd.
-[[nodiscard]] inline ModularPoly gcd_via_hgcd(
-        const ModularPoly& a_in,
-        const ModularPoly& b_in,
-        uint64_t p) {
+[[nodiscard]] inline ModularPoly gcd_via_hgcd(const ModularPoly& a_in, const ModularPoly& b_in,
+                                              uint64_t p) {
     // Trivial cases.
-    if (a_in.is_zero()) return detail::make_monic(b_in, p);
-    if (b_in.is_zero()) return detail::make_monic(a_in, p);
+    if (a_in.is_zero())
+        return detail::make_monic(b_in, p);
+    if (b_in.is_zero())
+        return detail::make_monic(a_in, p);
 
     ModularPoly a = a_in;
     ModularPoly b = b_in;
@@ -427,4 +409,4 @@ struct EuclideanStep {
     return poly_hgcd_enabled() && deg_a >= kHGCDThreshold;
 }
 
-}  // namespace gnfs::polynomial
+} // namespace gnfs::polynomial

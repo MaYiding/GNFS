@@ -118,10 +118,13 @@ inline std::once_flag& cached_flag() noexcept {
 
 inline GateMode resolve_gate_from_env() noexcept {
     const char* v = std::getenv("GNFS_MATRIX_TRANSPOSE_BLOCKED");
-    if (v == nullptr) return GateMode::Auto;
-    if (std::strcmp(v, "0") == 0) return GateMode::ForceOff;
-    if (std::strcmp(v, "1") == 0) return GateMode::ForceOn;
-    return GateMode::Auto;  // "auto" or anything else
+    if (v == nullptr)
+        return GateMode::Auto;
+    if (std::strcmp(v, "0") == 0)
+        return GateMode::ForceOff;
+    if (std::strcmp(v, "1") == 0)
+        return GateMode::ForceOn;
+    return GateMode::Auto; // "auto" or anything else
 }
 
 inline GateMode load_gate_mode() noexcept {
@@ -144,9 +147,9 @@ inline GateMode load_gate_mode() noexcept {
 inline void transpose_64x64_inplace(std::uint64_t a[64]) noexcept {
     // Stage masks: each m_s isolates the upper (or lower) half of every
     // 2^s-row band that needs to swap with its counterpart 2^s rows away.
-    constexpr std::uint64_t m1 = 0x5555555555555555ULL;  // 0101...
-    constexpr std::uint64_t m2 = 0x3333333333333333ULL;  // 0011 0011...
-    constexpr std::uint64_t m4 = 0x0f0f0f0f0f0f0f0fULL;  // 00001111...
+    constexpr std::uint64_t m1 = 0x5555555555555555ULL; // 0101...
+    constexpr std::uint64_t m2 = 0x3333333333333333ULL; // 0011 0011...
+    constexpr std::uint64_t m4 = 0x0f0f0f0f0f0f0f0fULL; // 00001111...
     constexpr std::uint64_t m8 = 0x00ff00ff00ff00ffULL;
     constexpr std::uint64_t m16 = 0x0000ffff0000ffffULL;
     constexpr std::uint64_t m32 = 0x00000000ffffffffULL;
@@ -198,7 +201,7 @@ inline void transpose_64x64_inplace(std::uint64_t a[64]) noexcept {
     }
 }
 
-}  // namespace transpose_detail
+} // namespace transpose_detail
 
 /// Naive scalar reference: copy bit (i, j) of src into bit (j, i) of dst
 /// one bit at a time. O(rows * cols) ops. Used as the golden reference in
@@ -209,11 +212,10 @@ inline void transpose_64x64_inplace(std::uint64_t a[64]) noexcept {
 ///   * `dst` has length at least `cols * ((rows + 63) / 64)` words and is
 ///     pre-zeroed by the caller.
 ///   * `src` and `dst` do not overlap.
-inline void transpose_naive_gf2(const std::uint64_t* src,
-                                std::uint64_t* dst,
-                                std::size_t rows,
+inline void transpose_naive_gf2(const std::uint64_t* src, std::uint64_t* dst, std::size_t rows,
                                 std::size_t cols) noexcept {
-    if (rows == 0 || cols == 0) return;
+    if (rows == 0 || cols == 0)
+        return;
     const std::size_t src_wpr = (cols + 63) / 64;
     const std::size_t dst_wpr = (rows + 63) / 64;
     for (std::size_t i = 0; i < rows; ++i) {
@@ -235,29 +237,26 @@ namespace transpose_detail {
 /// by zero-padding into a stack-resident tile buffer so the in-register
 /// transpose primitive can run unchanged; the writeback step masks the
 /// out-of-range bits so we never write past the declared dimensions.
-inline void transpose_blocked_gf2_impl(const std::uint64_t* src,
-                                       std::uint64_t* dst,
-                                       std::size_t rows,
-                                       std::size_t cols) noexcept {
-    if (rows == 0 || cols == 0) return;
+inline void transpose_blocked_gf2_impl(const std::uint64_t* src, std::uint64_t* dst,
+                                       std::size_t rows, std::size_t cols) noexcept {
+    if (rows == 0 || cols == 0)
+        return;
     const std::size_t src_wpr = (cols + 63) / 64;
     const std::size_t dst_wpr = (rows + 63) / 64;
 
     // Number of full 64-row / 64-col tile bands. Edge bands handled below.
     for (std::size_t bi = 0; bi < rows; bi += kTransposeTileBits) {
-        const std::size_t tile_rows = (bi + kTransposeTileBits <= rows)
-                                          ? kTransposeTileBits
-                                          : (rows - bi);
+        const std::size_t tile_rows =
+            (bi + kTransposeTileBits <= rows) ? kTransposeTileBits : (rows - bi);
         for (std::size_t bj = 0; bj < cols; bj += kTransposeTileBits) {
-            const std::size_t tile_cols = (bj + kTransposeTileBits <= cols)
-                                              ? kTransposeTileBits
-                                              : (cols - bj);
+            const std::size_t tile_cols =
+                (bj + kTransposeTileBits <= cols) ? kTransposeTileBits : (cols - bj);
             // Load tile into a stack buffer, zero-padding the unused rows
             // and unused high bits. After load, tile[i] holds the bits
             // (bi + i, bj .. bj + tile_cols - 1) of the source.
             std::uint64_t tile[kTransposeTileBits];
             std::memset(tile, 0, sizeof(tile));
-            const std::size_t src_word_off = bj / 64;  // tiles are 64-aligned
+            const std::size_t src_word_off = bj / 64; // tiles are 64-aligned
             for (std::size_t i = 0; i < tile_rows; ++i) {
                 std::uint64_t w = src[(bi + i) * src_wpr + src_word_off];
                 if (tile_cols < 64) {
@@ -271,7 +270,7 @@ inline void transpose_blocked_gf2_impl(const std::uint64_t* src,
             transpose_64x64_inplace(tile);
             // Scatter: write tile[j] (j-th destination row's word that
             // covers source rows bi .. bi + tile_rows - 1) into dst.
-            const std::size_t dst_word_off = bi / 64;  // tiles are 64-aligned
+            const std::size_t dst_word_off = bi / 64; // tiles are 64-aligned
             for (std::size_t j = 0; j < tile_cols; ++j) {
                 std::uint64_t w = tile[j];
                 if (tile_rows < 64) {
@@ -283,7 +282,7 @@ inline void transpose_blocked_gf2_impl(const std::uint64_t* src,
     }
 }
 
-}  // namespace transpose_detail
+} // namespace transpose_detail
 
 /// Returns the configured gate mode (Auto / ForceOff / ForceOn). Cached
 /// after first call. Production code should prefer
@@ -303,8 +302,10 @@ inline void transpose_blocked_gf2_impl(const std::uint64_t* src,
                                                            std::size_t cols) noexcept {
     using transpose_detail::GateMode;
     const GateMode mode = transpose_detail::load_gate_mode();
-    if (mode == GateMode::ForceOff) return false;
-    if (mode == GateMode::ForceOn) return true;
+    if (mode == GateMode::ForceOff)
+        return false;
+    if (mode == GateMode::ForceOn)
+        return true;
     // Auto: at least one dimension must exceed the threshold.
     return rows >= kTransposeAutoThreshold || cols >= kTransposeAutoThreshold;
 }
@@ -335,11 +336,10 @@ inline void reload_matrix_transpose_blocked_for_testing() noexcept {
 ///
 /// Empty dimensions: `rows == 0` or `cols == 0` returns immediately without
 /// touching either buffer.
-inline void transpose_blocked_gf2(const std::uint64_t* src,
-                                  std::uint64_t* dst,
-                                  std::size_t rows,
+inline void transpose_blocked_gf2(const std::uint64_t* src, std::uint64_t* dst, std::size_t rows,
                                   std::size_t cols) noexcept {
-    if (rows == 0 || cols == 0) return;
+    if (rows == 0 || cols == 0)
+        return;
     if (matrix_transpose_blocked_enabled(rows, cols)) {
         transpose_detail::transpose_blocked_gf2_impl(src, dst, rows, cols);
     } else {
@@ -347,4 +347,4 @@ inline void transpose_blocked_gf2(const std::uint64_t* src,
     }
 }
 
-}  // namespace gnfs::linalg::detail
+} // namespace gnfs::linalg::detail

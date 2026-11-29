@@ -44,24 +44,16 @@ namespace gnfs::linalg::metal {
 /// `row_offsets[num_rows]` entries. Returns true on success; false means
 /// the caller must run the CPU kernel (the Metal path either disabled,
 /// shader allocation failed, or the matrix size is below threshold).
-bool spmv_forward(std::size_t num_rows,
-                  std::size_t num_cols,
-                  const std::uint32_t* row_offsets,
-                  const std::uint32_t* col_indices,
-                  std::size_t nnz,
-                  const std::uint64_t* x,
+bool spmv_forward(std::size_t num_rows, std::size_t num_cols, const std::uint32_t* row_offsets,
+                  const std::uint32_t* col_indices, std::size_t nnz, const std::uint64_t* x,
                   std::uint64_t* y) noexcept;
 
 /// For each row i in [0, num_rows): if x[i] != 0, XOR x[i] into y[col]
 /// for every col in row(i). Output buffer y has `num_cols` entries and
 /// MUST be zero-initialised by the caller (the kernel does not clear).
 /// Returns true on success; false → CPU fallback.
-bool spmv_transpose(std::size_t num_rows,
-                    std::size_t num_cols,
-                    const std::uint32_t* row_offsets,
-                    const std::uint32_t* col_indices,
-                    std::size_t nnz,
-                    const std::uint64_t* x,
+bool spmv_transpose(std::size_t num_rows, std::size_t num_cols, const std::uint32_t* row_offsets,
+                    const std::uint32_t* col_indices, std::size_t nnz, const std::uint64_t* x,
                     std::uint64_t* y) noexcept;
 
 /// Matrices below this row count fall back to CPU because the kernel
@@ -84,10 +76,8 @@ constexpr std::size_t kGpuSizeThreshold = 10'000;
 /// Convenience predicate: true iff both env opt-in and runtime
 /// availability hold AND the matrix is large enough. Used by the
 /// dispatcher in `spmv_kernels.hpp`.
-[[nodiscard]] inline bool should_use(std::size_t num_rows,
-                                     std::size_t num_cols) noexcept {
-    return env_opt_in() && is_available()
-        && size_above_threshold(num_rows, num_cols);
+[[nodiscard]] inline bool should_use(std::size_t num_rows, std::size_t num_cols) noexcept {
+    return env_opt_in() && is_available() && size_above_threshold(num_rows, num_cols);
 }
 
 } // namespace gnfs::linalg::metal
