@@ -2172,6 +2172,14 @@ if(GNFS_BUILD_TESTS)
     add_test(NAME HenselParallel COMMAND test_hensel_parallel)
     set_tests_properties(HenselParallel PROPERTIES LABELS "instant" TIMEOUT 60)
 
+    # Balanced product tree matches the sequential accumulation bit for bit
+    add_executable(test_hensel_product_tree
+        tests/test_hensel_product_tree.cpp
+    )
+    target_link_libraries(test_hensel_product_tree PRIVATE gnfs_core Threads::Threads)
+    add_test(NAME HenselProductTree COMMAND test_hensel_product_tree)
+    set_tests_properties(HenselProductTree PROPERTIES LABELS "instant" TIMEOUT 60)
+
     # Improved Couveignes for large class groups (2026-05-21)
     add_executable(test_couveignes_large_class_group
         tests/test_couveignes_large_class_group.cpp

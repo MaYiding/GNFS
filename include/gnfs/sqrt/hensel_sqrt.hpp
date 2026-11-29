@@ -1566,6 +1566,9 @@ private:
         return result;
     }
 
+    // Test-executable-only bridge to the product helpers (tests/test_hensel_product_tree.cpp).
+    friend struct HenselProductTestPeer;
+
     /// Compute f_lead_inv = f[d]^{-1} mod modulus (for poly_mul_mod)
     [[nodiscard]] static Integer compute_f_lead_inv(const std::vector<Integer>& f, uint32_t d,
                                                     const Integer& modulus) {
