@@ -384,6 +384,13 @@ private:
 /// two stages, never once per relation or per candidate. The order fixes the
 /// entries of StructuredReductionTiming::stage_wall_ns and the fields of its
 /// text form.
+///
+/// A stage time is the wall time of the driver thread while that stage is
+/// current. No stage sums the time of the worker threads. Materialization is
+/// the only stage that runs on more than one thread: it measures the call of
+/// ordered_parallel_map from the driver thread, so it holds the start-up of
+/// the worker threads and the wait for the slowest slot, and the worker time
+/// behind it can be up to the worker count times larger.
 enum class StructuredReductionTimingStage : uint8_t {
     /// plan_two_way_merges() and plan_tree_basis_merges(): every candidate
     /// plan of the epoch is built and ordered.
@@ -395,7 +402,8 @@ enum class StructuredReductionTimingStage : uint8_t {
     BudgetAdmission,
     /// Exact validation of every plan of the dispatched batch.
     PlanValidation,
-    /// Parallel materialization of the dispatched batch.
+    /// Parallel materialization of the dispatched batch, as the driver thread
+    /// waits for its workers.
     Materialization,
     /// Re-validation of every prepared outcome against a second materialization.
     CommitCheck,
@@ -448,15 +456,17 @@ structured_reduction_timing_stage_name(StructuredReductionTimingStage stage) noe
 /// Wall-clock breakdown of the latest reduce_budgeted_parallel() call of one
 /// reducer. RelationReductionResult carries it out of the engine.
 ///
-/// Every time is std::chrono::steady_clock time in nanoseconds. The record is
-/// an observation: two runs of the same input report different times, so it
-/// takes no part in the equality of any reduction statistics. A reducer that
-/// has not run the parallel driver has an empty record.
+/// Every time is wall time of the driver thread, in nanoseconds of
+/// std::chrono::steady_clock, and no entry adds the time of other threads.
+/// The record is an observation: two runs of the same input report different
+/// times, so it takes no part in the equality of any reduction statistics. A
+/// reducer that has not run the parallel driver has an empty record.
 struct StructuredReductionTiming final {
     /// Wall time of the whole driver call, from its first to its last sample.
     uint64_t total_wall_ns = 0;
-    /// Wall time per stage, indexed by StructuredReductionTimingStage. The
-    /// entries add up to total_wall_ns because Other holds the remainder.
+    /// Wall time of the driver thread per stage, indexed by
+    /// StructuredReductionTimingStage. The entries add up to total_wall_ns
+    /// because Other holds the remainder.
     std::array<uint64_t, structured_reduction_timing_stage_count> stage_wall_ns{};
     /// Wall time of every planning pass, in pass order. Its size equals the
     /// planning_passes statistic that the same call added.
@@ -512,7 +522,10 @@ struct StructuredReductionTiming final {
 ///
 /// `passes` and `commits` are the engine's own counters, planning_passes and
 /// StructuredReductionRunResult::commits, so the line defines no second count
-/// of either. Every time is a whole millisecond. The text holds only ASCII.
+/// of either. Every time is a whole millisecond, cut from its nanosecond value
+/// on its own. The nanosecond entries add up to the nanosecond total, but the
+/// printed stages can add up to one millisecond per stage, ten in all, below
+/// total_ms. The text holds only ASCII.
 [[nodiscard]] inline std::string
 structured_reduction_timing_record(const StructuredReductionTiming& timing, size_t passes,
                                    size_t commits) {
