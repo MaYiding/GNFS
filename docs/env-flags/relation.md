@@ -139,6 +139,13 @@ corpus；上述重复 prefix 扫描、corpus-scale metadata 和未测 RSS 仍阻
 profile factory 同时拒绝 worker=0 或 worker>4，因此 4-worker ceiling 是 API
 invariant，不只是 production caller 的约定。
 
+budgeted parallel driver 的候选枚举与批次选择不是每轮全量。第一轮 planning pass 为每个
+LP 列构造 two-way 或 tree-basis 候选并记下排序键；一轮提交之后，下一轮只重新检查该批
+消费的行、追加的行以及随后的 singleton 剥离移除的行所在的列，其余列的活跃成员没有变，
+候选与排序键沿用上一轮。批次按同一顺序取到够一批为止，只为取到的候选构造完整的计划。
+候选序列、预算、cap、stop 规则与提交语义都不变：枚举的开销只与本轮实际变动的列成正比，
+批次选择不再构造全部计划。`validate`、`commit`、`peel` 三个阶段仍按整状态计量，不受影响。
+
 每次 structured generation 发出一条 `schema=1` relation-graph
 `structured_filter` 记录。记录包含 policy reason、generation、route、source/output
 backend、输入/输出 rows 与 LP columns、raw/output digest、raw duplicates、输入 LP
@@ -155,7 +162,7 @@ snapshot、direct OOC route；它与 stage telemetry 开关无关，和 `structu
 发到日志回调与 stderr，不新增开关，也不改变归约的预算、默认值与输出：
 
 ```text
-Reduction timings: passes=<n> commits=<n> candidate_ms=<ms> select_ms=<ms> admit_ms=<ms> plan_check_ms=<ms> materialize_ms=<ms> commit_check_ms=<ms> commit_ms=<ms> peel_ms=<ms> validate_ms=<ms> other_ms=<ms> total_ms=<ms> pass_ms_min=<ms> pass_ms_median=<ms> pass_ms_max=<ms> clock_samples=<n>
+Reduction timings: passes=<n> commits=<n> candidate_ms=<ms> select_ms=<ms> admit_ms=<ms> plan_check_ms=<ms> materialize_ms=<ms> commit_check_ms=<ms> commit_ms=<ms> peel_ms=<ms> validate_ms=<ms> other_ms=<ms> total_ms=<ms> pass_ms_min=<ms> pass_ms_median=<ms> pass_ms_max=<ms> clock_samples=<n> candidate_scans=<n> candidate_rebuilds=<n>
 ```
 
 `passes` 与 `commits` 就是同一归约的 `planning_passes` 与 `commits` 计数，日志不另设计数。
@@ -166,8 +173,9 @@ Reduction timings: passes=<n> commits=<n> candidate_ms=<ms> select_ms=<ms> admit
 `materialize_ms` 当作 CPU 时间。日志把每个阶段与总量各自截断成整毫秒，所以各阶段文本之和可能比
 `total_ms` 少几毫秒（十个阶段各不到 1 毫秒）；只有在纳秒记录里各阶段之和才恒等于 `total`。
 阶段按 `src/relation/structured_reduction.cpp` 的 `reduce_budgeted_parallel()` 划分：
-`candidate` 构造并排序一轮的全部 two-way 与 tree-basis 候选；`select` 选取冲突无关批次并维护
-候选表；`admit` 做候选的预算元数据与策略拒绝，以及物化后的预算复核与 payload 检查；
+`candidate` 是候选枚举：第一轮构造每个 LP 列的 two-way 或 tree-basis 候选并记下排序键，
+之后的轮只重建上一轮提交与 singleton 剥离触碰到的列；`select` 按同一候选顺序取够一个
+冲突无关批次，只为取到的候选构造完整计划；`admit` 做候选的预算元数据与策略拒绝，以及物化后的预算复核与 payload 检查；
 `plan_check` 逐个精确校验派发批次的计划；`materialize` 并行物化该批次；`commit_check` 在提交前
 再校验每个已物化的结果，含与第二次物化的比对；`commit` 是发布本身；`peel` 是 driver 的
 singleton 剥离；`validate` 是 `validate_state()` 的整状态完整性校验，时间从触发它的阶段里扣除；
@@ -175,9 +183,14 @@ singleton 剥离；`validate` 是 `validate_state()` 的整状态完整性校验
 这一次 `reduce_budgeted_parallel()` 调用，不含 incidence 构建与输出物化，因此小于
 `reduction_engine_wall_us`。`pass_ms_min`、`pass_ms_median`、`pass_ms_max` 是各 planning pass
 墙钟时间的最小、中位与最大值，pass 数为偶数时中位取中间两个里较小的一个；`clock_samples`
-是读时钟的次数。整行是观测量，重复运行不逐值相同。`tests/test_structured_reduction_timing.cpp`
-核对这些字段之间的关系；`tests/test_api.cpp` 核对这行日志紧跟在 `structured_filter` 记录之后，
-并到达日志回调与 stderr。
+是读时钟的次数。`candidate_scans` 与 `candidate_rebuilds` 是增量候选枚举的两个计数，不是时间：
+第一轮之后各轮重新检查的 LP 列数，以及其中重新构造出的候选计划数。列的活跃度落在 [2, 8]
+之外时不构造计划，所以 `candidate_rebuilds` 不超过 `candidate_scans`；第一轮的全量枚举不计入。
+整行是观测量，重复运行不逐值相同，这两个计数除外：同一输入与配置下它们是确定的。
+`tests/test_structured_reduction_timing.cpp`
+核对字段的顺序和它们之间的关系，`tests/test_structured_candidate_index.cpp`
+把这两个计数与按提交批手算的结果对齐；`tests/test_api.cpp` 核对这行日志紧跟在
+`structured_filter` 记录之后，并到达日志回调与 stderr。
 
 ### Structured stage telemetry (GNFS_STRUCTURED_FILTER_STAGE_TELEMETRY)
 

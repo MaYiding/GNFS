@@ -286,6 +286,7 @@ ALL_TEST_BINARIES=(
     test_linalg
     test_sge_batch_pivots
     test_sge_timings
+    test_sge_column_row_lists
     test_sqrt
     test_sqrt_debug
     test_hensel_parallel
@@ -328,6 +329,7 @@ ALL_TEST_BINARIES=(
     test_structured_batch_commit
     test_structured_parallel_driver
     test_structured_parallel_failures
+    test_structured_candidate_index
     test_structured_incidence_builder
     test_structured_materialization
     test_structured_reduction_timing
@@ -626,6 +628,7 @@ TEST_TIMEOUT=(
     test_linalg              10
     test_sge_batch_pivots    60
     test_sge_timings         10
+    test_sge_column_row_lists 30
     test_sqrt                10
     test_sqrt_debug          10
     test_hensel_parallel     60
@@ -663,6 +666,7 @@ TEST_TIMEOUT=(
     test_structured_batch_commit 10
     test_structured_parallel_driver 10
     test_structured_parallel_failures 10
+    test_structured_candidate_index 10
     test_structured_incidence_builder 10
     test_structured_materialization 10
     test_structured_reduction_timing 10
@@ -900,6 +904,7 @@ TEST_TIER=(
     test_linalg              "instant"
     test_sge_batch_pivots    "instant"
     test_sge_timings         "instant"
+    test_sge_column_row_lists "instant"
     test_sqrt                "instant"
     test_sqrt_debug          "instant"
     test_hensel_parallel     "instant"
@@ -937,6 +942,7 @@ TEST_TIER=(
     test_structured_batch_commit "instant"
     test_structured_parallel_driver "instant"
     test_structured_parallel_failures "instant"
+    test_structured_candidate_index "instant"
     test_structured_incidence_builder "instant"
     test_structured_materialization "instant"
     test_structured_reduction_timing "instant"

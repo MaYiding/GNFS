@@ -2112,6 +2112,17 @@ if(GNFS_BUILD_TESTS)
     add_test(NAME SGETimings COMMAND test_sge_timings)
     set_tests_properties(SGETimings PROPERTIES LABELS "instant" TIMEOUT 10)
 
+    # SGE column-to-row index: the linked lists of preprocess() give the same
+    # reduced matrix, row compositions, column map, and counters as the vector
+    # index they replaced, which the test keeps as its reference. See
+    # include/gnfs/linalg/sge_column_row_lists.hpp.
+    add_executable(test_sge_column_row_lists
+        tests/test_sge_column_row_lists.cpp
+    )
+    target_link_libraries(test_sge_column_row_lists PRIVATE gnfs_core Threads::Threads)
+    add_test(NAME SGEColumnRowLists COMMAND test_sge_column_row_lists)
+    set_tests_properties(SGEColumnRowLists PROPERTIES LABELS "instant" TIMEOUT 30)
+
     add_executable(test_sqrt
         tests/test_sqrt.cpp
     )
@@ -2512,6 +2523,20 @@ if(GNFS_BUILD_TESTS)
     target_link_libraries(test_structured_parallel_failures PRIVATE gnfs_core Threads::Threads)
     add_test(NAME StructuredParallelFailures COMMAND test_structured_parallel_failures)
     set_tests_properties(StructuredParallelFailures PROPERTIES LABELS "instant" TIMEOUT 10)
+
+    # Incremental candidate enumeration of the parallel driver against its
+    # per-pass full rebuild. The implementation is compiled directly so the
+    # reference schedule stays behind the test hooks and out of gnfs_core.
+    add_executable(test_structured_candidate_index
+        tests/test_structured_candidate_index.cpp
+        src/relation/structured_reduction.cpp
+    )
+    target_compile_definitions(test_structured_candidate_index
+        PRIVATE GNFS_STRUCTURED_REDUCTION_TEST_HOOKS=1
+    )
+    target_link_libraries(test_structured_candidate_index PRIVATE gnfs_core Threads::Threads)
+    add_test(NAME StructuredCandidateIndex COMMAND test_structured_candidate_index)
+    set_tests_properties(StructuredCandidateIndex PROPERTIES LABELS "instant" TIMEOUT 10)
 
     # Deterministic bounded-shard construction of structured LP incidence.
     add_executable(test_structured_incidence_builder
