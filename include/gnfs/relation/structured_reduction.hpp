@@ -4,6 +4,7 @@
 #include "large_prime_key.hpp"
 #include "relation_corpus.hpp"
 #include "relation_source.hpp"
+#include "structured_reduction_telemetry.hpp"
 
 #include <array>
 #include <cstddef>
@@ -475,6 +476,10 @@ public:
     materialize_active_to(RelationSink& sink,
                           const std::function<void(const core::Relation&)>& observer = {}) const;
     [[nodiscard]] const StructuredReductionStats& stats() const noexcept;
+    /// Wall-clock breakdown of the latest reduce_budgeted_parallel() call.
+    /// The sequential reference drivers record no timing, so the record is
+    /// empty until the parallel driver has run.
+    [[nodiscard]] const StructuredReductionTiming& timing() const noexcept;
     /// Resource evidence snapshot for immutable initial-incidence construction.
     [[nodiscard]] StructuredIncidenceBuildStats incidence_build_stats() const noexcept;
 

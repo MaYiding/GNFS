@@ -5,7 +5,9 @@
 #include "gnfs/util/ordered_parallel_map.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -14,12 +16,14 @@
 #include <set>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace gnfs::relation {
 namespace {
 
 using core::PrimePower;
 using core::Relation;
+using TimingStage = StructuredReductionTimingStage;
 
 #if defined(GNFS_STRUCTURED_REDUCTION_TEST_HOOKS)
 using StructuredReductionTestEvent = structured_reduction_testing::Event;
@@ -462,6 +466,157 @@ void validate_prebuilt_incidence(const SourceCorpus& corpus,
     // inclusion without an O(E log B) second lookup pass.
 }
 
+[[nodiscard]] uint64_t saturating_add(uint64_t lhs, uint64_t rhs) noexcept {
+    constexpr uint64_t max = std::numeric_limits<uint64_t>::max();
+    return rhs > max - lhs ? max : lhs + rhs;
+}
+
+/// Reads std::chrono::steady_clock at the stage boundaries of the parallel
+/// budgeted driver and keeps the sums that finish_run() turns into a record.
+///
+/// enter(), begin_pass(), and close_pass() do nothing outside a run, so the
+/// sequential reference drivers and the read-only API never read the clock.
+/// The driver thread is the only caller while a run is open.
+class StructuredReductionTimingRecorder final {
+public:
+    using Clock = std::chrono::steady_clock;
+
+    /// Opens a run and discards the samples of the previous one.
+    void begin_run() noexcept {
+        stage_wall_ns_.fill(uint64_t{0});
+        pass_wall_ns_.clear();
+        total_wall_ns_ = 0;
+        clock_samples_ = 0;
+        current_stage_ = TimingStage::Other;
+        running_ = true;
+        run_begin_ = sample();
+        last_sample_ = run_begin_;
+    }
+
+    /// Closes the run and hands out its record, with one pass time per pass in
+    /// pass order.
+    [[nodiscard]] StructuredReductionTiming finish_run() noexcept {
+        if (running_) {
+            const Clock::time_point end = sample();
+            accumulate(end);
+            total_wall_ns_ = elapsed_ns(run_begin_, end);
+            running_ = false;
+        }
+        StructuredReductionTiming record;
+        record.total_wall_ns = total_wall_ns_;
+        record.stage_wall_ns = stage_wall_ns_;
+        record.pass_wall_ns = std::move(pass_wall_ns_);
+        record.clock_samples = clock_samples_;
+        return record;
+    }
+
+    /// Attributes the time since the last sample to the current stage, then
+    /// makes `stage` the current one.
+    void enter(TimingStage stage) noexcept {
+        if (!running_) {
+            return;
+        }
+        accumulate(sample());
+        current_stage_ = stage;
+    }
+
+    /// Opens one planning pass.
+    void begin_pass() noexcept {
+        if (!running_) {
+            return;
+        }
+        pass_begin_ = sample();
+    }
+
+    /// Closes the planning pass: attributes the time since the last sample to
+    /// the current stage, rests in Other, and files the wall time of the pass.
+    void close_pass() {
+        if (!running_) {
+            return;
+        }
+        const Clock::time_point end = sample();
+        accumulate(end);
+        current_stage_ = TimingStage::Other;
+        pass_wall_ns_.push_back(elapsed_ns(pass_begin_, end));
+    }
+
+    [[nodiscard]] TimingStage current_stage() const noexcept {
+        return current_stage_;
+    }
+
+private:
+    [[nodiscard]] Clock::time_point sample() noexcept {
+        ++clock_samples_;
+        return Clock::now();
+    }
+
+    void accumulate(const Clock::time_point& now) noexcept {
+        uint64_t& stage_ns = stage_wall_ns_[static_cast<size_t>(current_stage_)];
+        stage_ns = saturating_add(stage_ns, elapsed_ns(last_sample_, now));
+        last_sample_ = now;
+    }
+
+    [[nodiscard]] static uint64_t elapsed_ns(const Clock::time_point& begin,
+                                             const Clock::time_point& end) noexcept {
+        const auto elapsed =
+            std::chrono::duration_cast<std::chrono::nanoseconds>(end - begin).count();
+        return elapsed > 0 ? static_cast<uint64_t>(elapsed) : uint64_t{0};
+    }
+
+    bool running_ = false;
+    TimingStage current_stage_ = TimingStage::Other;
+    Clock::time_point run_begin_{};
+    Clock::time_point pass_begin_{};
+    Clock::time_point last_sample_{};
+    uint64_t total_wall_ns_ = 0;
+    uint64_t clock_samples_ = 0;
+    std::array<uint64_t, structured_reduction_timing_stage_count> stage_wall_ns_{};
+    std::vector<uint64_t> pass_wall_ns_;
+};
+
+/// Switches the recorder to one stage and restores the previous stage on every
+/// exit, including an exception.
+class StructuredTimingStageScope final {
+public:
+    StructuredTimingStageScope(StructuredReductionTimingRecorder& recorder, TimingStage stage)
+        : recorder_(recorder), previous_stage_(recorder.current_stage()) {
+        recorder_.enter(stage);
+    }
+
+    ~StructuredTimingStageScope() {
+        recorder_.enter(previous_stage_);
+    }
+
+    StructuredTimingStageScope(const StructuredTimingStageScope&) = delete;
+    StructuredTimingStageScope& operator=(const StructuredTimingStageScope&) = delete;
+
+private:
+    StructuredReductionTimingRecorder& recorder_;
+    TimingStage previous_stage_;
+};
+
+/// Owns one timed driver call: opens the recorder on construction and files
+/// its record on every exit, including an exception.
+class StructuredTimingRunScope final {
+public:
+    StructuredTimingRunScope(StructuredReductionTimingRecorder& recorder,
+                             StructuredReductionTiming& destination) noexcept
+        : recorder_(recorder), destination_(destination) {
+        recorder_.begin_run();
+    }
+
+    ~StructuredTimingRunScope() {
+        destination_ = recorder_.finish_run();
+    }
+
+    StructuredTimingRunScope(const StructuredTimingRunScope&) = delete;
+    StructuredTimingRunScope& operator=(const StructuredTimingRunScope&) = delete;
+
+private:
+    StructuredReductionTimingRecorder& recorder_;
+    StructuredReductionTiming& destination_;
+};
+
 } // namespace
 
 StructuredReductionError::StructuredReductionError(StructuredReductionErrorCode code,
@@ -897,6 +1052,9 @@ struct SequentialStructuredReducer::Impl final {
         if (validated_incidence_epoch.load(std::memory_order_relaxed) == epoch_to_validate)
             return;
 
+        // A cached validation reads no clock, so only the full pass is timed.
+        const StructuredTimingStageScope timing_scope(timing_recorder,
+                                                      TimingStage::StateValidation);
         if (bucket_active_degrees.size() != buckets.size()) {
             fail(StructuredReductionErrorCode::InvariantViolation,
                  "LP bucket degree storage size is inconsistent");
@@ -1854,6 +2012,8 @@ struct SequentialStructuredReducer::Impl final {
             result.output_offsets.push_back(staged_rows.size());
         }
 
+        // The loop above re-validates every prepared outcome; what follows publishes.
+        timing_recorder.enter(TimingStage::CommitPublish);
         result.committed_candidates =
             checked_resource_add(two_way_candidates, tree_candidates,
                                  "prepared batch committed-candidate count overflows");
@@ -2004,6 +2164,12 @@ struct SequentialStructuredReducer::Impl final {
     StructuredReductionStats statistics;
     StructuredIncidenceBuildStats incidence_build_statistics;
     std::set<PersistenceFailureKey> persistence_limited_plans;
+    // Observation of the parallel budgeted driver. The recorder is mutable
+    // because validate_state() is const and opens a stage scope. It is written
+    // only while a driver call is open, which already requires exclusive
+    // access; outside a call every recorder method leaves the state untouched.
+    mutable StructuredReductionTimingRecorder timing_recorder;
+    StructuredReductionTiming timing;
 };
 
 SequentialStructuredReducer::SequentialStructuredReducer(SourceCorpus corpus)
@@ -2357,6 +2523,8 @@ StructuredPreparedBatch prepare_conflict_free_batch(const SequentialStructuredRe
     const StructuredReductionTestHook* const test_hook = active_structured_reduction_test_hook;
 #endif
 
+    // Everything above this line validated the batch; the workers materialize it.
+    impl.timing_recorder.enter(TimingStage::Materialization);
     auto outcomes = gnfs::util::ordered_parallel_map<StructuredBatchPrepareOutcome>(
         validated.size(), worker_count, [&](size_t index) -> StructuredBatchPrepareOutcome {
 #if defined(GNFS_STRUCTURED_REDUCTION_TEST_HOOKS)
@@ -2774,6 +2942,10 @@ StructuredReductionRunResult SequentialStructuredReducer::reduce_budgeted_parall
              "unknown parallel structured-reduction planner");
     }
 
+    // Observation only: no decision below reads the timing.
+    StructuredTimingRunScope timing_scope(impl_->timing_recorder, impl_->timing);
+    StructuredReductionTimingRecorder& timing = impl_->timing_recorder;
+
     enum class BudgetRejection {
         None,
         PivotWeight,
@@ -3082,20 +3254,29 @@ StructuredReductionRunResult SequentialStructuredReducer::reduce_budgeted_parall
         return result;
     };
 
+    timing.enter(TimingStage::SingletonPeel);
     add_run_singletons(peel_singletons());
+    timing.enter(TimingStage::Other);
     while (true) {
+        timing.begin_pass();
         RoundAccounting accounting;
+        timing.enter(TimingStage::CandidateEnumeration);
         const auto two_way_plans = plan_two_way_merges();
         const auto tree_plans = plan_tree_basis_merges(planner);
+        timing.enter(TimingStage::BatchSelection);
         const size_t raw_candidate_count =
             checked_resource_add(two_way_plans.size(), tree_plans.size(),
                                  "parallel structured-reduction candidate count overflows");
-        if (raw_candidate_count == 0)
+        if (raw_candidate_count == 0) {
+            timing.close_pass();
             return finish(StructuredReductionStopReason::NoCandidates, false, false, accounting,
                           nullptr);
-        if (result.commits >= budget.max_commits)
+        }
+        if (result.commits >= budget.max_commits) {
+            timing.close_pass();
             return finish(StructuredReductionStopReason::BudgetLimit, false, true, accounting,
                           nullptr);
+        }
 
         std::vector<StructuredBatchCandidate> remaining_candidates;
         remaining_candidates.reserve(raw_candidate_count);
@@ -3131,6 +3312,7 @@ StructuredReductionRunResult SequentialStructuredReducer::reduce_budgeted_parall
             size_t processed_candidate_count = 0;
             size_t tentative_fill = result.lp_fill_growth;
             size_t tentative_emitted = result.emitted_rows;
+            timing.enter(TimingStage::BudgetAdmission);
             for (const auto& candidate : selected.candidates) {
                 const CandidateMetadata metadata = metadata_for_candidate(candidate);
                 const BudgetRejection rejection =
@@ -3188,6 +3370,7 @@ StructuredReductionRunResult SequentialStructuredReducer::reduce_budgeted_parall
                                          "parallel tentative emitted-row reservation overflows");
             }
 
+            timing.enter(TimingStage::BatchSelection);
             if (dispatch_candidates.empty()) {
                 if (candidate_limit_stop)
                     break;
@@ -3199,7 +3382,9 @@ StructuredReductionRunResult SequentialStructuredReducer::reduce_budgeted_parall
             auto dispatch = select_conflict_free_batch(snapshot, total_row_count(),
                                                        std::move(dispatch_candidates),
                                                        selected.candidates.size());
+            timing.enter(TimingStage::PlanValidation);
             auto prepared = prepare_conflict_free_batch(*this, dispatch, options.worker_count);
+            timing.enter(TimingStage::BudgetAdmission);
             std::vector<uint8_t> publish_mask(prepared.outcomes_.size(), 0);
             size_t next_commits = result.commits;
             size_t next_emitted_rows = result.emitted_rows;
@@ -3277,9 +3462,11 @@ StructuredReductionRunResult SequentialStructuredReducer::reduce_budgeted_parall
                 const NextSchedulerStats next_stats =
                     next_scheduler_stats(accounting, accepted_fill_growth);
 
+                timing.enter(TimingStage::CommitCheck);
                 (void)impl_->commit_prepared_batch(prepared.snapshot_, prepared.outcomes_,
                                                    publish_mask, prepared.prepared_candidate_count_,
                                                    prepared.persistence_limited_candidate_count_);
+                timing.enter(TimingStage::Other);
 
                 impl_->persistence_limited_plans.swap(staged_persistence_cache);
                 apply_scheduler_stats(next_stats);
@@ -3291,27 +3478,35 @@ StructuredReductionRunResult SequentialStructuredReducer::reduce_budgeted_parall
                     active_structured_reduction_test_hook,
                     StructuredReductionTestEvent::ParallelDriverBeforePostCommitPeel);
 #endif
+                timing.enter(TimingStage::SingletonPeel);
                 add_run_singletons(peel_singletons());
+                timing.enter(TimingStage::Other);
                 committed = true;
                 break;
             }
 
+            timing.enter(TimingStage::BatchSelection);
             for (size_t index = 0; index < processed_candidate_count; ++index)
                 std::erase(remaining_candidates, selected.candidates[index]);
             if (candidate_limit_stop)
                 break;
         }
 
-        if (committed)
+        if (committed) {
+            timing.close_pass();
             continue;
+        }
         if (candidate_limit_stop) {
+            timing.close_pass();
             return finish(StructuredReductionStopReason::BudgetLimit, true, false, accounting,
                           &staged_persistence_cache);
         }
         if (saw_persistence_limit) {
+            timing.close_pass();
             return finish(StructuredReductionStopReason::PersistenceLimit, false, false, accounting,
                           &staged_persistence_cache);
         }
+        timing.close_pass();
         return finish(StructuredReductionStopReason::BudgetLimit, false, false, accounting,
                       &staged_persistence_cache);
     }
@@ -3396,6 +3591,10 @@ size_t SequentialStructuredReducer::materialize_active_to(
 
 const StructuredReductionStats& SequentialStructuredReducer::stats() const noexcept {
     return impl_->statistics;
+}
+
+const StructuredReductionTiming& SequentialStructuredReducer::timing() const noexcept {
+    return impl_->timing;
 }
 
 StructuredIncidenceBuildStats SequentialStructuredReducer::incidence_build_stats() const noexcept {

@@ -374,6 +374,9 @@ public:
     uint64_t generation;
     RelationCorpus corpus;
     RelationReductionStats stats;
+    /// Wall-clock breakdown of the structured reduction. It is empty for the
+    /// legacy strategies, and it takes no part in the equality of `stats`.
+    StructuredReductionTiming structured_timing{};
 
     RelationReductionResult(uint64_t result_generation,
                             std::vector<core::Relation> result_relations,
@@ -1167,7 +1170,10 @@ private:
         stats.output_relations = output.count();
         stats.output_lp_columns = metrics.unique_lp_columns;
         stats.output_digest = metrics.digest;
-        return RelationReductionResult(std::move(output), std::move(stats));
+        RelationReductionResult result(std::move(output), std::move(stats));
+        // Observation only: the reduction above never read the recorder.
+        result.structured_timing = reducer.timing();
+        return result;
     }
 
     [[nodiscard]] static PreparedStructuredOOCInput
