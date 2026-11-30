@@ -430,7 +430,7 @@ flowchart LR
 | 1. Polynomial selection | Kleinjung lattice search and base-m | `SelectorDispatch` chooses by size; Murphy E scoring |
 | 2. Factor base | Cantor-Zassenhaus root finding | Multi-threaded; 25-digit factor base drops from 0.31 s to 0.02 s |
 | 3. Lattice sieve | Special-Q lattice sieve and bucket sieve | Multi-threaded scatter; `CompactSmallPrime` packs to 12 bytes |
-| 4. Cofactor | Trial division, then SQUFOF, then ECM Stage 1+2 | SQUFOF is 10 to 100 times faster than Pollard rho on 2-word cofactors; ECM uses D=2310 |
+| 4. Cofactor | Trial division, then Pollard rho, then SQUFOF, then ECM Stage 1+2 | In the 2LP window Pollard rho needs a few thousand evaluations and SQUFOF is the fallback; ECM uses D=2310 |
 | 5. Relations | V0 greedy and V3 BFS clique cascade | Adaptive activation; `GNFS_V0_BFS` enables BFS chain merge |
 | 6. Linear algebra | SGE preprocessing, then dense elimination (the `BlockLanczos` class) or Block Wiedemann | SGE reduces matrices by 30–60%; thin matrix BW handles rank-deficient cases |
 | 7. Square root | Nguyen Hybrid primary path and Couveignes fallback | K small primes with Hensel lift and CRT, 200 times faster than a large-prime CRT |

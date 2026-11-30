@@ -1020,7 +1020,8 @@ classify_cofactor_impl_v1(const Integer& cofactor, uint64_t large_prime_bound, b
         end_step(steps.power_ns);
 
         // 检查是否是半素数 (p * q)
-        // 分层策略: 小素数试除 → 中素数试除 → SQUFOF → Pollard rho → ECM
+        // Layered strategy: trial division by the small and the mid primes,
+        // then Pollard rho, SQUFOF, and ECM.
         {
             // Phase 1: 小素数预筛 (2,3,5,...,97)
             // 很多 semiprime 有小因子，25 次除法比 Pollard rho 快 100-1000×
@@ -1051,7 +1052,53 @@ classify_cofactor_impl_v1(const Integer& cofactor, uint64_t large_prime_bound, b
             end_step(steps.trial_ns);
             ++steps.trial_calls;
 
-            // Phase 3a: SQUFOF (O(N^{1/4}))
+            // Phase 3: Pollard rho comes before SQUFOF. In the 2LP window
+            // (c <= B^2) a cofactor with two prime factors has the smaller one
+            // at most isqrt(B), and rho finds a prime factor p after about
+            // 1.2 * sqrt(p) evaluations of f, a few nanoseconds each: for
+            // B = 2^23 that is about 3,500. The budgets keep their values, and
+            // the first polynomial gets half of each: 5,000 evaluations below
+            // 2^40, where p < 2^20 needs about 1,200, and 50,000 above, where
+            // p <= isqrt(B) needs at most 1.2 * isqrt(B). With SQUFOF first, a
+            // 50-digit run with B = 2^23 spent 96% of its cofactorization
+            // time in this classification, 0.94 ms per candidate: a composite
+            // that SQUFOF does not split costs the iteration cap on each of
+            // its eleven multipliers before rho runs. ClassifyStepCounters
+            // shows how often each stage runs and fails. Every method stays
+            // in the chain, so a cofactor keeps its class and factors: they
+            // depend on the factorization alone.
+            //
+            // Phase 3a: BrentPollardRho. The legacy path keeps its cached
+            // GNFS_COFACTOR_BRENT gate and fixed integer seed. The explicit
+            // path consumes only its frozen gate, budget, and Seed256 provider.
+            if (factor == 1 && brent_stage_enabled_v1(seeded_randomness)) {
+                const uint64_t bp_max = (c < (UINT64_C(1) << 40)) ? 20000 : 200000;
+                auto sp = brent_split_with_seeded_randomness_v1(c, bp_max, seeded_randomness);
+                if (sp && sp->first.fits_uint64()) {
+                    uint64_t f = sp->first.to_uint64();
+                    if (f > 1 && f < c && c % f == 0) {
+                        factor = f;
+                    }
+                }
+                ++steps.brent_calls;
+                if (factor == 1) {
+                    ++steps.brent_fail;
+                }
+                end_step(steps.brent_ns);
+            }
+
+            // Phase 3b: Pollard rho (Brent variant)
+            if (factor == 1) {
+                size_t max_iter = (c < (UINT64_C(1) << 40)) ? 10000 : 100000;
+                factor = pollard_rho(c, max_iter);
+                ++steps.rho_calls;
+                if (factor == 1) {
+                    ++steps.rho_fail;
+                }
+                end_step(steps.rho_ns);
+            }
+
+            // Phase 4: SQUFOF (O(N^{1/4})), after both rho stages.
             // Limit iterations: for 2LP cofactors (~10^12), O(N^{1/4}) ≈ 1000 iters.
             // Cap at 2000 to avoid spending too long on hard composites.
             if (factor == 1 && c < (UINT64_C(1) << 62)) {
@@ -1072,36 +1119,6 @@ classify_cofactor_impl_v1(const Integer& cofactor, uint64_t large_prime_bound, b
                 end_step(steps.squfof_ns);
             }
 
-            // Phase 3a-1: BrentPollardRho. The legacy path keeps its cached
-            // GNFS_COFACTOR_BRENT gate and fixed integer seed. The explicit
-            // path consumes only its frozen gate, budget, and Seed256 provider.
-            if (factor == 1 && brent_stage_enabled_v1(seeded_randomness)) {
-                const uint64_t bp_max = (c < (UINT64_C(1) << 40)) ? 20000 : 200000;
-                auto sp = brent_split_with_seeded_randomness_v1(c, bp_max, seeded_randomness);
-                if (sp && sp->first.fits_uint64()) {
-                    uint64_t f = sp->first.to_uint64();
-                    if (f > 1 && f < c && c % f == 0) {
-                        factor = f;
-                    }
-                }
-                ++steps.brent_calls;
-                if (factor == 1) {
-                    ++steps.brent_fail;
-                }
-                end_step(steps.brent_ns);
-            }
-
-            // Phase 3b: Pollard rho (Brent variant) — fallback if SQUFOF fails
-            if (factor == 1) {
-                size_t max_iter = (c < (UINT64_C(1) << 40)) ? 10000 : 100000;
-                factor = pollard_rho(c, max_iter);
-                ++steps.rho_calls;
-                if (factor == 1) {
-                    ++steps.rho_fail;
-                }
-                end_step(steps.rho_ns);
-            }
-
             if (factor != 1 && factor != c) {
                 uint64_t other = c / factor;
                 if (is_probable_prime_u64(factor) && is_probable_prime_u64(other)) {
@@ -1117,7 +1134,7 @@ classify_cofactor_impl_v1(const Integer& cofactor, uint64_t large_prime_bound, b
             }
         }
 
-        // Phase 4: ECM 回退 (仅 Pollard rho 失败时)
+        // Phase 5: the ECM fallback, after both rho stages and SQUFOF failed
         {
             Integer c_int(static_cast<unsigned long long>(c));
             auto ecm_result = quick_factor_with_seeded_randomness_v1(c_int, seeded_randomness);

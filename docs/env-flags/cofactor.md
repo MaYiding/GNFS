@@ -98,6 +98,31 @@ $$
 
 ---
 
+## 余因子分类的分层策略（2LP 窗口）
+
+`classify_cofactor()`（`include/gnfs/cofactor/smooth_check.hpp`）对能放进 uint64、且不超过 $B^2$ 的余因子 $c$ 依次做下面六步，$B$ 是大素数上界：
+
+1. 素性检验。素数不超过 $B$ 记为 `Prime`，超过记为 `TooLarge`。
+2. 素数幂检验。底数是素数且不超过 $B$ 记为 `PrimePower`，底数超过 $B$ 记为 `TooLarge`。
+3. 试除：97 以内的 25 个素数；$c<2^{32}$ 时再对 65521 以内的素数表试除到 $\sqrt{c}$。
+4. Pollard rho。配置里带种子的 Brent 阶段启用时先走它，再走 legacy 的 Brent 变体 `pollard_rho()`。预算沿用原值：$c<2^{40}$ 时 10,000 次求值，否则 100,000 次。
+5. SQUFOF，迭代上限沿用原值：$c<2^{40}$ 时 2000，$c<2^{50}$ 时 5000，否则 20000。
+6. ECM 回退。
+
+试除找到因子即停。rho 与 SQUFOF 依次尝试，前一步没有给出因子才走下一步。超过 $B^2$ 的窗口（3LP）、超出 uint64 的路径和 3LP 的 `try_classify_three_lp()` 保持原来的顺序。本节不新增开关。
+
+**为什么 rho 在 SQUFOF 之前**。窗口内 $c\le B^2$，两个素数因子里较小的一个不超过 $\operatorname{isqrt}(B)$。rho 找到素因子 $p$ 平均只要约 $1.2\sqrt{p}$ 次 $f$ 的求值，每次求值按几个纳秒计，所以 $B=2^{23}$ 时约 3,500 次、几十微秒。预算没有改：第一个多项式拿到预算的一半，$c\ge 2^{40}$ 时是 50,000 次，约为 $1.2\operatorname{isqrt}(B)$ 的 14 倍。$t$ 步内模 $p$ 没有碰撞的概率约为 $e^{-t^2/(2p)}$，取 $p=B$、$t=50{,}000$ 得 $e^{-149}$；$c<2^{40}$ 时 $p<2^{20}$、$t=5{,}000$，得 $e^{-11.9}$。SQUFOF 排在前面时，一个它分不开的合数要先把迭代上限花在乘子表的每一个乘子上：上限按 $c$ 的大小取 2000、5000 或 20000，乘子表有 11 个乘子。
+
+**依据的数字**。2026-11-30 在 main `c3b3c7f0` 上用分步计时量 Nightly 46329708819 的 50 位作业（4 核）：余因子分解处理了 12,476,312 个候选，线程时间 19,304 秒，其中有理侧分类 10,203 秒（53%）、代数侧分类 8,287 秒（43%），有理试除 387 秒、代数试除 416 秒。约 1,090 万次分类平均每次 0.94 毫秒，代数侧 1.43 毫秒。因子基有理侧 7,837 个素数、代数侧 14,735 个，$B=2^{23}$。35 位时分类合计只有 0.8 秒，所以这是 50 位规模特有的。
+
+**SQUFOF 的上限在大的余因子上不够**。把 `pollard_rho()` 与 SQUFOF 逐行改写成 Python，与 `tests/test_squfof.cpp` 和 `test_pollard_rho` 的已知向量核对后，在 $2^{50}$ 到 $2^{60}$ 之间取 829 个半素数 $pq$（$2^{29}\le p<2^{30}<q$）。rho 在其中 325 个上用完 100,000 次求值也没有结果；SQUFOF 在这 325 个里又有 323 个同样失败，每次都是放得进 uint64 的 6 或 7 个乘子各用满 20,000 次迭代，另外 2 个在乘子 15 上分开。这说明 SQUFOF 的失败来自上限而不是个别输入。它的算法和上限这里都不改，`Cofactor timings` 行的计数会给出生产里的失败率。
+
+**结果不变**。分类的类型与 `factor1`、`factor2` 只取决于余因子本身：试除、rho、SQUFOF 找到的都是同一个余因子的真因子，两个因子是否都是不超过 $B$ 的素数与用哪个方法找到无关；$B^2$ 以内的非半素数合数不管怎么分，两边至少一边是合数，都记为 `Composite`。方法一个也没有去掉，只是换了顺序，所以关系的集合不变。`tests/test_cofactor.cpp` 的 `test_cofactor_classification_rho_first_matches_squfof_first` 用一批覆盖各类的余因子，对照一份保持 SQUFOF 在前的参照实现核对类型与两个因子。
+
+**分步计数**。[sieve.md](sieve.md#cofactor-step-timings-cofactor-timings) 的 `Cofactor timings` 行末尾有上面每一步的线程时间（第 4 步的两个阶段各占一项），以及 `squfof_calls`、`squfof_fail`、`squfof_iters`、`brent_fail`、`rho_fail`、`ecm_calls`：`squfof_fail` 与 `squfof_calls` 之比是 SQUFOF 的失败率，`squfof_iters` 除以调用数是每次调用的前向迭代数。`tests/test_cofactor.cpp` 的 `test_cofactorizer_classify_step_counters` 用三个固定的余因子核对各步的次数：rho 分开一个，另一个上 rho 失败后 SQUFOF 以乘子 15 分开，第三个上两者都失败、SQUFOF 在 7 个乘子上各用满 20,000 次迭代，最后交给 ECM。
+
+---
+
 ## Batch Trial Division (GNFS_COFACTOR_BATCH_SIZE)
 
 批量试除 API `batch_trial_divide(cofactors, prime_bound)` 处理调用方传入的整批余因子，批大小由 `cofactors.size()` 决定。当前 `gnfs` CLI 的余因子试除仍使用单候选路径。
@@ -120,7 +145,7 @@ $$
 
 **ENV `GNFS_SURVIVAL_FILTER={0,1}`** + **`GNFS_SURVIVAL_THRESHOLD=<double>`** (2026-05-21 实施, default OFF):
 余因子分类入口 (`classify_cofactor`) 用 Dickman ρ 函数估算 cofactor 通过整条
-cofactor pipeline (trial division → SQUFOF → Brent-Pollard rho → legacy Pollard rho → ECM)
+cofactor pipeline (trial division → Brent-Pollard rho → legacy Pollard rho → SQUFOF → ECM)
 的 survival 概率. 概率低于阈值时 zero-cost 早 reject (CofactorClass::TooLarge),
 跳过昂贵的分解尝试.
 
@@ -160,11 +185,11 @@ survival_predictor (W5 T5, BEFORE) -- 最前面的早 reject
   ↓ (predictor passes)
 trial division (small primes)
   ↓
-SQUFOF
-  ↓
 BrentPollardRho (W5 T4, GNFS_COFACTOR_BRENT=1)
   ↓
 Pollard rho (legacy)
+  ↓
+SQUFOF
   ↓
 ECM Stage 1+2
 ```
@@ -356,7 +381,7 @@ for (uint64_t pe : *powers) {
 deterministic pure function (固定 process 全局 state 时). 真实 GNFS sieve loop
 中相同 `(cofactor, B, lp_bound)` tuple 会被反复查询 —— adaptive sieve 多 round
 重复访问同一小余因子, bucket merge 再 flush 同一 residual cofactor.
-每次查询走完整 cofactor pipeline (trial → SQUFOF → Brent rho → Pollard rho
+每次查询走完整 cofactor pipeline (trial → Brent rho → Pollard rho → SQUFOF
 → ECM Stage 1+2) 是 µs 到 ms 量级. opt-in LRU cache 让重复查询 O(1) hash
 lookup 直接返回, 跳过整个 pipeline.
 
@@ -800,8 +825,8 @@ GNFS_COFACTOR_BRENT=1 GNFS_BRENT_POLLARD_RHO_THREADS=4 ./gnfs <N>
 
 **与 GNFS_COFACTOR_BRENT 的关系 (正交两个 ENV)**:
 - `GNFS_COFACTOR_BRENT=1` 切换主 pipeline cofactor dispatch chain 在
-  SQUFOF 之后是否调用 Brent rho (vs 直接 fall through 到 legacy Pollard rho /
-  ECM). 单一布尔 gate, 与并发度无关.
+  试除之后、legacy Pollard rho 之前是否调用 Brent rho (关闭时直接走 legacy
+  Pollard rho / SQUFOF / ECM). 单一布尔 gate, 与并发度无关.
 - `GNFS_BRENT_POLLARD_RHO_THREADS=N` 控制 batched 调用 `BrentPollardRho::split`
   时的并发度. helper 是 opt-in 工具, 调用方需要自己构造 `(c, x0)` batch +
   调 `parallel_brent_pollard_rho`. 默认 N=1 即 sequential, 与 legacy 行为

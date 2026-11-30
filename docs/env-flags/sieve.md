@@ -323,7 +323,8 @@ RSS 采样策略为 `first_max_candidates`。Pipeline 只在当前批次候选�
   调用线程的线程局部累加器；`Cofactorizer` 在每次分类前后各读一次，把差值加进自己的
   `CofactorStepTimings::classify`，所以跨工作线程、跨批次求和的方式与七步时间相同。步骤依次是
   素性检验、素数幂检验（含对底数的素性检验）、试除（97 以内的 25 个素数，余因子小于 $2^{32}$ 时
-  再试除到 65521 的素数表）、SQUFOF、带种子的 Brent 阶段、legacy Pollard rho、ECM 回退。每个候选
+  再试除到 65521 的素数表）、带种子的 Brent 阶段、legacy Pollard rho、SQUFOF、ECM 回退，顺序与
+  [cofactor.md](cofactor.md) 的「余因子分类的分层策略（2LP 窗口）」一节一致。每个候选
   在素性检验前后各读一次时钟，之后每走一步再读一次：素数两次，依次走完其余五步到 ECM 的合数七次，
   带种子的 Brent 阶段启用时再多一次，余因子为 1 的候选不读。SQUFOF 走
   `factor_with_diagnostics()`，它与 `factor()` 返回同一个因子，并累计每个乘子的前向迭代数。3LP

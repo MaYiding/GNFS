@@ -2214,7 +2214,8 @@ struct Pipeline::SieveRunContext final {
         // Cofactorizer
         cofac_config.large_prime_bound = factor_base.params().large_prime_bound;
         cofac_config.allow_1lp = true;
-        // 2LP requires SQUFOF which is expensive for large LP ranges.
+        // 2LP requires factoring the cofactors above B (Pollard rho, SQUFOF,
+        // ECM), which is expensive for large LP ranges.
         // Only enable for ≥50 digits where the LP key space is large enough to benefit.
         cofac_config.allow_2lp = (params.digits >= 50);
         // 3LP cofactor + filter/merge upgrade (BACKLOG #1 algo breakthrough route).
@@ -3540,8 +3541,8 @@ void Pipeline::report_sieve_collection_summary(SieveRunContext& run,
                                       run.fb.sieve_algebraic_count(), cofactor_large_prime_bound));
 
     // Emit BrentPollardRho stats when the ENV-gated path is enabled.
-    // `tried==0` if either ENV is unset or every candidate took the SQUFOF
-    // fast path; skip the line in those cases to avoid noise.
+    // `tried==0` if the ENV is unset or the stage cofactorized nothing;
+    // skip the line in those cases to avoid noise.
     if (cofactor::brent_pollard_enabled()) {
         const auto& bp_stats = cofactor::BrentPollardRho::global_stats();
         uint64_t tried = bp_stats.tried.load(std::memory_order_relaxed);
