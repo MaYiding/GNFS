@@ -1054,19 +1054,25 @@ classify_cofactor_impl_v1(const Integer& cofactor, uint64_t large_prime_bound, b
 
             // Phase 3: Pollard rho comes before SQUFOF. In the 2LP window
             // (c <= B^2) a cofactor with two prime factors has the smaller one
-            // at most isqrt(B), and rho finds a prime factor p after about
-            // 1.2 * sqrt(p) evaluations of f, a few nanoseconds each: for
-            // B = 2^23 that is about 3,500. The budgets keep their values, and
-            // the first polynomial gets half of each: 5,000 evaluations below
-            // 2^40, where p < 2^20 needs about 1,200, and 50,000 above, where
-            // p <= isqrt(B) needs at most 1.2 * isqrt(B). With SQUFOF first, a
-            // 50-digit run with B = 2^23 spent 96% of its cofactorization
-            // time in this classification, 0.94 ms per candidate: a composite
-            // that SQUFOF does not split costs the iteration cap on each of
-            // its eleven multipliers before rho runs. ClassifyStepCounters
-            // shows how often each stage runs and fails. Every method stays
-            // in the chain, so a cofactor keeps its class and factors: they
-            // depend on the factorization alone.
+            // at most sqrt(c), hence at most B, and rho finds a prime factor
+            // p after about 1.2 * sqrt(p) evaluations of f, a few nanoseconds
+            // each: about 3,500 for p near B = 2^23, the bound of a 50-digit
+            // run. The budgets keep their values, and the first polynomial
+            // gets half of each: 5,000 evaluations below 2^40, where p is
+            // below 2^20, and 50,000 above. That budget was measured, with a
+            // line-by-line port of pollard_rho() to Python, on balanced
+            // semiprimes p * q with p and q in [B/2, B) only: none of 120
+            // exhausted it below 2^40 or at B = 2^23 and 2^26, and from
+            // B = 2^28 on a growing share did (2, 16, and 40 of 120 at 2^28,
+            // 2^29, and 2^30, the largest lp_bits); such a cofactor goes on
+            // to SQUFOF and ECM as before. With SQUFOF first, a 50-digit run
+            // with B = 2^23 spent 96% of its cofactorization time in this
+            // classification, 0.94 ms per candidate: a composite that SQUFOF
+            // does not split costs the iteration cap on each of its eleven
+            // multipliers before rho runs. ClassifyStepCounters shows how
+            // often each stage runs and fails. Every method stays in the
+            // chain, so a cofactor keeps its class and factors: they depend
+            // on the factorization alone.
             //
             // Phase 3a: BrentPollardRho. The legacy path keeps its cached
             // GNFS_COFACTOR_BRENT gate and fixed integer seed. The explicit
