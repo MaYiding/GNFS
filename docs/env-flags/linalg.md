@@ -452,6 +452,14 @@ SGE timings: passes=<n> batch_pivots=<n> w1_ms=<ms> w2_ms=<ms> other_ms=<ms> w1_
 - 矩阵没有行或没有列时 `SGE::preprocess()` 在计时开始前返回：三个时间为 0，`batch_pivots=0`。
 - 测试：`tests/test_sge_timings.cpp` 在手算的小矩阵上核对各项计数。
 
+**列的行表**（2026-11-30，只记录，不是开关）：`SGE::preprocess()` 给每一列保存仍在这一列有非零元的行，顺序是行加入这一列的顺序。权重 1 列的唯一一行和权重 2 列的两行都按这个顺序取，所以它决定约简矩阵。
+
+- 原先每列一个 `std::vector<size_t>`，每次消去与合并都用 `erase(remove)` 扫过并搬移整列，代价是该行每一列的列权重之和，而合并越往后列越重。
+- 现在每个非零元一个结点，按加入顺序链接成双向链表（`include/gnfs/linalg/sge_column_row_lists.hpp`）；每个工作行另有一份与它排好序的列索引平行的结点编号数组。删行是 O(1)，追加仍是尾插，每个 pivot 的代价降到该行的权重。
+- 内存：每个结点 12 字节、行侧编号 4 字节，结点数不超过非零元数加 `merged_weight`，50 位的 17,030,030 个非零元至多约 355MB；原来的向量是每个非零元 8 字节，`erase` 不缩容量。
+- 算法、默认值、批处理规则和 `SGE timings` 行都不变，输出逐位相同。
+- 测试：`tests/test_sge_column_row_lists.cpp` 把向量版实现留在测试里作参照，对空列、重复行、权重很大的列、链式合并、矩阵外的列索引和两个驱动，逐项比对约简矩阵、`row_composition`、`col_map` 与各项计数。
+
 ---
 
 ## Cache-blocked GF(2) matrix transpose (GNFS_MATRIX_TRANSPOSE_BLOCKED)
