@@ -2143,23 +2143,22 @@ struct Pipeline::SieveRunContext final {
     size_t initial_target = 0;
     size_t batch_target = 0;
 
-    SieveRunContext(const PolynomialContext& ctx, const FactorBase& fb,
-                    const StructuredRouteSnapshot& structured_preflight,
-                    SieveCollectionOptions options,
-                    std::chrono::high_resolution_clock::time_point started_at,
+    SieveRunContext(const PolynomialContext& context, const FactorBase& factor_base,
+                    const StructuredRouteSnapshot& preflight,
+                    SieveCollectionOptions collection_options,
+                    std::chrono::high_resolution_clock::time_point started,
                     const GNFSParams& params)
-        : ctx(ctx), fb(fb), structured_preflight(structured_preflight), options(options),
-          started_at(started_at),
-          adaptive_round_limit(static_cast<int>(options.adaptive_round_limit)),
+        : ctx(context), fb(factor_base), structured_preflight(preflight),
+          options(collection_options), started_at(started),
+          adaptive_round_limit(static_cast<int>(collection_options.adaptive_round_limit)),
           frozen_cascade_v3_mode(cascade_v3_mode()),
           frozen_merge_policy(relation::relation_merge_policy_from_environment()),
-          sq_range(sieve_special_q_range(params)), sq_gen(fb, sq_range),
-          lp_enabled(structured_preflight.large_primes_enabled),
-          structured_policy(structured_preflight.policy),
-          distributed_workers(structured_preflight.distributed_workers),
-          distributed_size_gate_ok(structured_preflight.distributed_size_gate_ok),
-          distributed_force_small(structured_preflight.distributed_force_small),
-          distributed_route_selected(structured_preflight.distributed_route_selected) {
+          sq_range(sieve_special_q_range(params)), sq_gen(factor_base, sq_range),
+          lp_enabled(preflight.large_primes_enabled), structured_policy(preflight.policy),
+          distributed_workers(preflight.distributed_workers),
+          distributed_size_gate_ok(preflight.distributed_size_gate_ok),
+          distributed_force_small(preflight.distributed_force_small),
+          distributed_route_selected(preflight.distributed_route_selected) {
         // Freeze every relation-acceptance/reduction policy before callbacks can
         // mutate process ENV. The same effective values are hashed into the sieve
         // run identity, so restart with a different policy fails before OOC
@@ -2170,14 +2169,14 @@ struct Pipeline::SieveRunContext final {
             .merge_weight3 = frozen_merge_policy.merge_weight3,
             .weight_cutoff = static_cast<uint32_t>(frozen_merge_policy.weight_cutoff),
             .drop_residual = frozen_merge_policy.drop_residual,
-            .structured_filter_selection =
-                static_cast<uint8_t>(structured_preflight.policy.selection),
+            .structured_filter_selection = static_cast<uint8_t>(preflight.policy.selection),
         };
 
         // Bind every persisted Special-Q cursor to the exact mathematical inputs
         // that produced its relation prefix. This is computed once per sieve run
         // after polynomial and factor-base construction.
-        run_identity = sieve::make_sieve_run_identity(ctx, fb, params, run_policy_identity);
+        run_identity =
+            sieve::make_sieve_run_identity(context, factor_base, params, run_policy_identity);
 
         // Sieve params
         sieve_params.log_scale = core::SIEVE_LOG_SCALE;
@@ -2190,7 +2189,7 @@ struct Pipeline::SieveRunContext final {
         sieve_region.j_max = params.sieve_j_max;
 
         // Cofactorizer
-        cofac_config.large_prime_bound = fb.params().large_prime_bound;
+        cofac_config.large_prime_bound = factor_base.params().large_prime_bound;
         cofac_config.allow_1lp = true;
         // 2LP requires SQUFOF which is expensive for large LP ranges.
         // Only enable for ≥50 digits where the LP key space is large enough to benefit.
