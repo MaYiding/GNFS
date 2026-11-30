@@ -286,6 +286,7 @@ ALL_TEST_BINARIES=(
     test_linalg
     test_sge_batch_pivots
     test_sge_timings
+    test_sge_column_row_lists
     test_sqrt
     test_sqrt_debug
     test_hensel_parallel
@@ -626,6 +627,7 @@ TEST_TIMEOUT=(
     test_linalg              10
     test_sge_batch_pivots    60
     test_sge_timings         10
+    test_sge_column_row_lists 30
     test_sqrt                10
     test_sqrt_debug          10
     test_hensel_parallel     60
@@ -900,6 +902,7 @@ TEST_TIER=(
     test_linalg              "instant"
     test_sge_batch_pivots    "instant"
     test_sge_timings         "instant"
+    test_sge_column_row_lists "instant"
     test_sqrt                "instant"
     test_sqrt_debug          "instant"
     test_hensel_parallel     "instant"
