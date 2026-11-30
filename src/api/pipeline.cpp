@@ -2443,7 +2443,8 @@ private:
         return reduction_config;
     }
 
-    // Emit the record of a structured reduction.
+    // Emit the record of a structured reduction, then the stage timings of the
+    // reduction that it describes.
     void publish_structured_reduction(const relation::RelationReductionResult& reduction,
                                       const relation::RelationReductionConfig& reduction_config,
                                       const StructuredFilterRuntimeTelemetry& telemetry) const {
@@ -2452,6 +2453,13 @@ private:
                 run.structured_policy, reduction, *reduction_config.structured, telemetry);
             pipeline.emit_log(LogLevel::Info, Phase::Sieving, record);
             std::fprintf(stderr, "[%s]\n", record.c_str());
+            // As with the record, the line goes to the log callback and to
+            // stderr, because a caller may install no callback that prints.
+            const std::string timings = relation::structured_reduction_timing_record(
+                reduction.structured_timing, reduction.stats.structured.planning_passes,
+                reduction.stats.structured_run.commits);
+            pipeline.emit_log(LogLevel::Info, Phase::Sieving, timings);
+            std::fprintf(stderr, "[%s]\n", timings.c_str());
         }
     }
 };
