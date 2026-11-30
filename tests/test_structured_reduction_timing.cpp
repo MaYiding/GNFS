@@ -7,6 +7,7 @@
 //     and the text reports the engine's commits counter
 //   * the stage entries add up to the total wall time
 //   * the median pass lies between the smallest and the largest pass
+//   * the median of an even pass count is the lower middle pass, not the mean
 //   * every pass and every stage fits in the total
 //   * the text keeps its fixed field order, and every value is ASCII digits
 //   * the sequential reference driver records no timing
@@ -253,6 +254,35 @@ void test_legacy_result_and_empty_record_report_no_time() {
     check_timing_text(empty, 1, 0);
 }
 
+// The median rule on pass times that no clock produced: an even count takes
+// the lower of the two middle passes and never their mean, an odd count takes
+// the middle pass, and the rule does not depend on the pass order.
+void test_median_rule_of_hand_filled_record() {
+    constexpr uint64_t ms = UINT64_C(1000000);
+    StructuredReductionTiming timing;
+
+    timing.pass_wall_ns = {7 * ms, 3 * ms, 5 * ms, 1 * ms};
+    TEST_ASSERT(timing.pass_wall_min_ns() == 1 * ms);
+    TEST_ASSERT(timing.pass_wall_max_ns() == 7 * ms);
+    TEST_ASSERT(timing.pass_wall_median_ns() == 3 * ms);
+    const std::string even = structured_reduction_timing_record(timing, 4, 0);
+    TEST_ASSERT(even.find(" pass_ms_min=1 pass_ms_median=3 pass_ms_max=7 ") != std::string::npos);
+    TEST_ASSERT((timing.pass_wall_ns == std::vector<uint64_t>{7 * ms, 3 * ms, 5 * ms, 1 * ms}));
+
+    timing.pass_wall_ns = {8 * ms, 2 * ms, 6 * ms, 4 * ms, 10 * ms};
+    TEST_ASSERT(timing.pass_wall_min_ns() == 2 * ms);
+    TEST_ASSERT(timing.pass_wall_max_ns() == 10 * ms);
+    TEST_ASSERT(timing.pass_wall_median_ns() == 6 * ms);
+    const std::string odd = structured_reduction_timing_record(timing, 5, 0);
+    TEST_ASSERT(odd.find(" pass_ms_min=2 pass_ms_median=6 pass_ms_max=10 ") != std::string::npos);
+
+    // One pass is its own median, and the lower middle of two is the smaller.
+    timing.pass_wall_ns = {4 * ms};
+    TEST_ASSERT(timing.pass_wall_median_ns() == 4 * ms);
+    timing.pass_wall_ns = {9 * ms, 2 * ms};
+    TEST_ASSERT(timing.pass_wall_median_ns() == 2 * ms);
+}
+
 } // namespace
 
 int main() {
@@ -260,7 +290,8 @@ int main() {
     failures += !run_case(test_engine_timing_matches_counters);
     failures += !run_case(test_sequential_driver_records_no_timing);
     failures += !run_case(test_legacy_result_and_empty_record_report_no_time);
+    failures += !run_case(test_median_rule_of_hand_filled_record);
 
-    std::cout << "Structured reduction timing: " << (3 - failures) << " of 3 cases passed\n";
+    std::cout << "Structured reduction timing: " << (4 - failures) << " of 4 cases passed\n";
     return failures == 0 ? 0 : 1;
 }
