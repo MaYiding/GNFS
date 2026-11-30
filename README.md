@@ -38,7 +38,7 @@ GNFS（General Number Field Sieve）是目前已知最强的经典大整数分�
 | 指标 | 数值 |
 |---|---|
 | 验证规模上限 | 65 位十进制（213 bit）平衡半素数，SIQS 路径 24 秒 |
-| 并行模型 | 多线程格筛、`ThreadPool` 驱动的 Block Lanczos / Cantor-Zassenhaus |
+| 并行模型 | 多线程格筛、`ThreadPool` 驱动的稠密消元 / Cantor-Zassenhaus |
 | 内存扩展 | mmap 后端的 CSR 矩阵、关系存储、BW Krylov 序列；筛中检查点 |
 | 发布平台 | macOS 13+ CLI、macOS 26+ Workbench、Linux glibc 2.31+、Windows 10+ / Server 2016+ UCRT64 |
 
@@ -414,7 +414,7 @@ flowchart LR
 | ③ 格筛 | Special-Q 格筛 + bucket sieve | 多线程 scatter；`CompactSmallPrime` 12 B 紧凑表示 |
 | ④ 余因子 | 试除 → SQUFOF → ECM Stage 1+2 | SQUFOF 比 Pollard rho 快 10–100 倍；ECM D=2310 |
 | ⑤ 关系收集 | V0 贪心 + V3 BFS clique | 自适应 cascade；`GNFS_V0_BFS` 启用 BFS chain |
-| ⑥ 线性代数 | SGE → Block Lanczos / Wiedemann | SGE 缩减 30–60%；thin matrix BW 处理 NO_EXCESS |
+| ⑥ 线性代数 | SGE → 稠密消元（`BlockLanczos`）/ Block Wiedemann | SGE 缩减 30–60%；thin matrix BW 处理 NO_EXCESS |
 | ⑦ 平方根 | Nguyen Hybrid（主） + Couveignes（备选） | K 小素数 + Hensel + CRT，比大素数 CRT 快 200 倍 |
 | ⑧ GCD | gcd(a ± b, N) | 多依赖回退 |
 
@@ -426,7 +426,7 @@ flowchart LR
 
 **整数类型**：`gnfs::core::Integer` 封装 GMP `mpz_class` 用于所有大整数运算；`uint64_t` 用于因子基素数与筛索引；`__uint128_t` 用于可能溢出的中间乘积；`Integer` 用于 Hensel 提升等更高精度场景。
 
-**线程安全**：`RelationCollector` 使用 `std::atomic` 计数器与线程局部缓冲；`LatticeSieve::sieve_parallel()` 在工作线程间分配 Special-Q 素数；`BlockLanczos` 与 `BlockWiedemann` 共享 `ThreadPool` 进行并行 SpMV；`FactorBaseBuilder` 并行化 Cantor-Zassenhaus 求根。
+**线程安全**：`RelationCollector` 使用 `std::atomic` 计数器与线程局部缓冲；`LatticeSieve::sieve_parallel()` 在工作线程间分配 Special-Q 素数；`BlockLanczos` 用 `ThreadPool` 并行做消元的行异或，`BlockWiedemann` 用 `ThreadPool` 并行做 SpMV；`FactorBaseBuilder` 并行化 Cantor-Zassenhaus 求根。
 
 **命名**：函数与变量 `snake_case`，类型与类 `PascalCase`，命名空间 `gnfs::core` / `gnfs::linalg` / `gnfs::sieve` 等。
 

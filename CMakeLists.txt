@@ -208,8 +208,9 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # warm-cache run of the Windows CI build, where ccache answered 389 of 389
 # compiles, about 36 /LTCG links of test executables took 40 to 84 seconds
 # each and about nine tenths of the 14.9-minute build step (16.4 minutes for
-# the job). The Windows CI row runs the instant tier and one fast contract,
-# and no test executable that kept LTO is in either, so the workflow now
+# the job). The Windows CI row runs the instant and fast tiers. Of the test
+# executables that keep LTO with GCC and Clang, only test_gnfs_progressive is
+# in them, and it links plain objects on MSVC. The workflow therefore still
 # runs the product configuration itself with scripts/release_smoke.py.
 # Keeping /GL in the libraries and linking the tests with /LTCG:OFF is not an
 # alternative. The MSVC linker processes /GL objects slowly in a link that
@@ -1950,6 +1951,15 @@ if(GNFS_BUILD_TESTS)
     add_test(NAME TrialWheel COMMAND test_trial_wheel)
     set_tests_properties(TrialWheel PROPERTIES LABELS "instant" TIMEOUT 10)
 
+    # Reciprocal pre-check of TrialDivider against `%`: the remainder helper,
+    # then the rational and the algebraic path against a norm-first reference.
+    add_executable(test_trial_division_reciprocal
+        tests/test_trial_division_reciprocal.cpp
+    )
+    target_link_libraries(test_trial_division_reciprocal PRIVATE gnfs_core)
+    add_test(NAME TrialDivisionReciprocal COMMAND test_trial_division_reciprocal)
+    set_tests_properties(TrialDivisionReciprocal PROPERTIES LABELS "instant" TIMEOUT 30)
+
     # Micro-benchmark: not run by default test suites (label "bench")
     # Invoke manually:  ./build-release/test_trial_wheel_bench [count] [seed]
     add_executable(test_trial_wheel_bench
@@ -2939,6 +2949,15 @@ if(GNFS_BUILD_TESTS)
     target_link_libraries(test_linalg_mmap_policy PRIVATE gnfs_core)
     add_test(NAME LinalgMmapPolicy COMMAND test_linalg_mmap_policy)
     set_tests_properties(LinalgMmapPolicy PROPERTIES LABELS "instant" TIMEOUT 10)
+
+    # GNFS_LINALG_SOLVER parser and dispatch, and both dependency solvers on
+    # one small matrix with v^T * M = 0 checked for every returned vector.
+    add_executable(test_linalg_solver_choice
+        tests/test_linalg_solver_choice.cpp
+    )
+    target_link_libraries(test_linalg_solver_choice PRIVATE gnfs_core Threads::Threads)
+    add_test(NAME LinalgSolverChoice COMMAND test_linalg_solver_choice)
+    set_tests_properties(LinalgSolverChoice PROPERTIES LABELS "instant" TIMEOUT 60)
 
     # Metal SpMV (correctness) — runs on every platform. The test itself
     # short-circuits the "Metal unavailable" path on non-Apple/Linux CI,
@@ -3967,13 +3986,13 @@ if(GNFS_BUILD_TESTS)
         # or its definitions say. Each /LTCG link of a test executable took
         # 40 to 84 seconds. A warm-cache Windows CI build spent about nine
         # tenths of its 14.9-minute build step (16.4 minutes for the job) on
-        # about 36 of them. The Windows CI row runs the instant tier and one
-        # fast contract, and neither holds an executable that the next
-        # branch selects, so the links built binaries that the row never ran.
-        # The workflow runs the product configuration instead, with
-        # scripts/release_smoke.py on the gnfs executable. The empty list
-        # leaves every test with plain objects: no /GL, no /LTCG, and no link
-        # to gnfs_lto_objects.
+        # about 36 of them. The Windows CI row runs the instant and fast
+        # tiers. Of the executables that the next branch selects, only
+        # test_gnfs_progressive is in them, and it links plain objects on
+        # MSVC, so the row still runs no LTO-linked test. The workflow runs
+        # the product configuration instead, with scripts/release_smoke.py on
+        # the gnfs executable. The empty list leaves every test with plain
+        # objects: no /GL, no /LTCG, and no link to gnfs_lto_objects.
         set(_gnfs_lto_targets "")
     else()
         set(_gnfs_lto_targets ${GNFS_LTO_TEST_TARGETS})

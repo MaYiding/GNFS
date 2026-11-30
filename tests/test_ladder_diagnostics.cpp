@@ -874,23 +874,26 @@ parse_linalg_timings(std::string_view message, LogLevel level = LogLevel::Info) 
 void test_linalg_timings_log_parsing() {
     using Timings = diag::LinalgTimings;
     // The texts come from src/api/pipeline.cpp. A matrix with excess: the
-    // build, the trim, SGE, and Block Lanczos ran, and Block Lanczos found
-    // the dependencies, so Block Wiedemann stayed at zero.
+    // build, the trim, SGE, and the dense elimination behind the
+    // block_lanczos field ran, and it found the dependencies, so Block
+    // Wiedemann stayed at zero.
     const std::string lanczos = "Linear algebra timings: build=1203ms trim=640ms sge=311ms "
                                 "block_lanczos=8420ms block_wiedemann=0ms expand=12ms "
                                 "rows=96103 cols=76096";
     const auto solved = parse_linalg_timings(lanczos);
     TEST_ASSERT(solved.has_value());
     TEST_ASSERT(*solved == (Timings{1203U, 640U, 311U, 8420U, 0U, 12U, 96103U, 76096U}));
-    // A thin SGE-reduced matrix skips Block Lanczos, and Block Wiedemann
-    // finds the dependencies. A matrix with little excess skips the trim.
+    // A thin SGE-reduced matrix skips the dense elimination, and Block
+    // Wiedemann finds the dependencies. A matrix with little excess skips the
+    // trim.
     const std::string thin = "Linear algebra timings: build=1500ms trim=0ms sge=280ms "
                              "block_lanczos=0ms block_wiedemann=20500ms expand=9ms "
                              "rows=9000 cols=40000";
     const auto thin_solve = parse_linalg_timings(thin);
     TEST_ASSERT(thin_solve.has_value());
     TEST_ASSERT(*thin_solve == (Timings{1500U, 0U, 280U, 0U, 20500U, 9U, 9000U, 40000U}));
-    // Block Lanczos ran and found nothing, so Block Wiedemann ran as well.
+    // The dense elimination ran and found nothing, so Block Wiedemann ran as
+    // well.
     const auto both_solvers = parse_linalg_timings(
         "Linear algebra timings: build=88ms trim=0ms sge=15ms block_lanczos=400ms "
         "block_wiedemann=900ms expand=1ms rows=300 cols=200");
