@@ -1,6 +1,7 @@
 #pragma once
 
 #include "sge_batch_pivots.hpp"
+#include "sge_column_row_lists.hpp"
 #include "sparse_matrix.hpp"
 
 #include <algorithm>
@@ -235,13 +236,36 @@ public:
         // 操作。100 passes × 1e7 nnz = 1e9 push_back。
         //
         // 新实现 (v15): pass 0 之前构建一次,后续 Phase 1/2 增量。
-        std::vector<std::vector<size_t>> col_to_rows(n_cols);
+        //
+        // The lists are linked (sge_column_row_lists.hpp), and a row is
+        // appended at the tail of its column, so the order of every list is
+        // the order of the former `push_back` calls. `row_nodes[r]` holds the
+        // node of every entry of working row `r`, parallel to the sorted
+        // column indices of that row; an entry outside the matrix has kNone.
+        // Both arrays are built in the same pass, and the node of the entry
+        // (r, c) is therefore `row_nodes[r][j]` for the position j of c in the
+        // row, without a search.
+        //
+        // The row numbers and the column numbers are 32-bit in the index;
+        // SparseMatrix already bounds the column count.
+        if (n_rows > static_cast<size_t>(SGEColumnRowLists::kNone)) {
+            throw std::length_error(
+                "SGE::preprocess: the matrix has more rows than the column index holds");
+        }
+        SGEColumnRowLists col_to_rows(static_cast<std::uint32_t>(n_cols));
+        col_to_rows.reserve_nodes(matrix.total_weight());
+        std::vector<std::vector<SGEColumnRowLists::NodeId>> row_nodes(n_rows);
         for (size_t r = 0; r < n_rows; ++r) {
             if (!row_alive[r])
                 continue;
-            for (auto c : working_rows[r].indices()) {
+            const auto& indices = working_rows[r].indices();
+            auto& nodes = row_nodes[r];
+            nodes.reserve(indices.size());
+            for (auto c : indices) {
                 if (c < n_cols && col_alive[c]) {
-                    col_to_rows[c].push_back(r);
+                    nodes.push_back(col_to_rows.push_back(c, r));
+                } else {
+                    nodes.push_back(SGEColumnRowLists::kNone);
                 }
             }
         }
@@ -252,9 +276,9 @@ public:
         // both the sequential and batched drivers below can dispatch through a
         // shared implementation. Each lambda mutates the working state
         // (`working_rows`, `composition`, `row_alive`, `col_alive`,
-        // `alive_rows`, `alive_cols`, `col_to_rows`, `result`) exactly the
-        // same way the original inline code did. Conflict detection (the
-        // "batched" property) is applied externally by the caller via the
+        // `alive_rows`, `alive_cols`, `col_to_rows`, `row_nodes`, `result`)
+        // exactly the same way the original inline code did. Conflict detection
+        // (the "batched" property) is applied externally by the caller via the
         // pivot-selection loop; each apply itself runs as if it were the only
         // pivot in flight, which is safe because batches are chosen so the
         // affected row sets are disjoint.
@@ -270,10 +294,10 @@ public:
         auto apply_w1_pivot = [&](uint32_t c) -> bool {
             if (c >= n_cols || !col_alive[c])
                 return false;
-            if (col_to_rows[c].size() != 1)
+            if (col_to_rows.size(c) != 1)
                 return false;
 
-            const size_t r = col_to_rows[c][0];
+            const size_t r = col_to_rows.first_row(c);
             if (!row_alive[r])
                 return false;
 
@@ -282,14 +306,15 @@ public:
             --alive_rows;
             --alive_cols;
 
-            for (auto c2 : working_rows[r].indices()) {
+            const auto& r_indices = working_rows[r].indices();
+            for (size_t j = 0; j < r_indices.size(); ++j) {
+                const uint32_t c2 = r_indices[j];
                 if (c2 >= n_cols || !col_alive[c2])
                     continue;
-                auto& rows = col_to_rows[c2];
-                rows.erase(std::remove(rows.begin(), rows.end(), r), rows.end());
-                if (rows.size() == 1 && col_alive[c2])
+                col_to_rows.erase(c2, row_nodes[r][j]);
+                if (col_to_rows.size(c2) == 1 && col_alive[c2])
                     w1_work.push_back(c2);
-                else if (rows.empty() && col_alive[c2]) {
+                else if (col_to_rows.size(c2) == 0 && col_alive[c2]) {
                     col_alive[c2] = false;
                     --alive_cols;
                 }
@@ -304,11 +329,11 @@ public:
         auto apply_w2_pivot = [&](uint32_t c) -> bool {
             if (!col_alive[c])
                 return false;
-            if (col_to_rows[c].size() != 2)
+            if (col_to_rows.size(c) != 2)
                 return false;
 
-            size_t r1 = col_to_rows[c][0];
-            size_t r2 = col_to_rows[c][1];
+            size_t r1 = col_to_rows.first_row(c);
+            size_t r2 = col_to_rows.second_row(c);
             if (!row_alive[r1] || !row_alive[r2])
                 return false;
 
@@ -325,8 +350,30 @@ public:
 
             auto old_r1_indices = working_rows[r1].indices();
             auto old_r2_indices = working_rows[r2].indices();
+            const auto old_r1_nodes = row_nodes[r1];
+            const auto old_r2_nodes = row_nodes[r2];
 
             working_rows[r1].xor_with(working_rows[r2]);
+
+            // The merge replaced the column indices of r1, so its node ids
+            // follow the new order. An entry that r1 kept keeps its node; one
+            // that the merge brought in has kNone here and gets its node in
+            // the loop below, when r1 joins its column.
+            const auto& new_r1_indices = working_rows[r1].indices();
+            std::vector<SGEColumnRowLists::NodeId> new_r1_nodes;
+            new_r1_nodes.reserve(new_r1_indices.size());
+            size_t kept = 0;
+            for (uint32_t col : new_r1_indices) {
+                while (kept < old_r1_indices.size() && old_r1_indices[kept] < col)
+                    ++kept;
+                if (kept < old_r1_indices.size() && old_r1_indices[kept] == col) {
+                    new_r1_nodes.push_back(old_r1_nodes[kept]);
+                    ++kept;
+                } else {
+                    new_r1_nodes.push_back(SGEColumnRowLists::kNone);
+                }
+            }
+            row_nodes[r1] = std::move(new_r1_nodes);
 
             auto& comp1 = composition[r1];
             auto& comp2 = composition[r2];
@@ -346,29 +393,32 @@ public:
             }
             comp1 = std::move(deduped);
 
-            auto it1 = old_r1_indices.begin();
-            for (auto c2_raw : old_r2_indices) {
+            size_t it1 = 0;
+            // Position, in the new row of r1, of the next entry that r2 brought in.
+            size_t brought = 0;
+            for (size_t j2 = 0; j2 < old_r2_indices.size(); ++j2) {
+                const uint32_t c2_raw = old_r2_indices[j2];
                 if (c2_raw >= n_cols)
                     continue;
                 size_t c2 = static_cast<size_t>(c2_raw);
                 if (!col_alive[c2])
                     continue;
 
-                while (it1 != old_r1_indices.end() && *it1 < c2_raw)
+                while (it1 < old_r1_indices.size() && old_r1_indices[it1] < c2_raw)
                     ++it1;
-                bool was_in_r1 = (it1 != old_r1_indices.end() && *it1 == c2_raw);
+                bool was_in_r1 = (it1 < old_r1_indices.size() && old_r1_indices[it1] == c2_raw);
 
-                auto& rows = col_to_rows[c2];
-
-                rows.erase(std::remove(rows.begin(), rows.end(), r2), rows.end());
+                col_to_rows.erase(c2_raw, old_r2_nodes[j2]);
 
                 if (was_in_r1) {
-                    rows.erase(std::remove(rows.begin(), rows.end(), r1), rows.end());
+                    col_to_rows.erase(c2_raw, old_r1_nodes[it1]);
                 } else {
-                    rows.push_back(r1);
+                    while (new_r1_indices[brought] < c2_raw)
+                        ++brought;
+                    row_nodes[r1][brought] = col_to_rows.push_back(c2_raw, r1);
                 }
 
-                if (rows.empty() && col_alive[c2] && c2 != c) {
+                if (col_to_rows.size(c2_raw) == 0 && col_alive[c2] && c2 != c) {
                     col_alive[c2] = false;
                     --alive_cols;
                 }
@@ -396,7 +446,7 @@ public:
                 const auto weight1_started = std::chrono::steady_clock::now();
                 w1_work.clear();
                 for (uint32_t c = 0; c < n_cols; ++c) {
-                    if (col_alive[c] && col_to_rows[c].size() == 1)
+                    if (col_alive[c] && col_to_rows.size(c) == 1)
                         w1_work.push_back(c);
                 }
 
@@ -448,9 +498,9 @@ public:
                             w1_work.pop_back();
                             if (c >= n_cols || !col_alive[c])
                                 continue;
-                            if (col_to_rows[c].size() != 1)
+                            if (col_to_rows.size(c) != 1)
                                 continue;
-                            size_t r = col_to_rows[c][0];
+                            size_t r = col_to_rows.first_row(c);
                             if (!row_alive[r])
                                 continue;
                             bool conflict = false;
@@ -543,10 +593,10 @@ public:
                              ++c) {
                             if (!col_alive[c])
                                 continue;
-                            if (col_to_rows[c].size() != 2)
+                            if (col_to_rows.size(c) != 2)
                                 continue;
-                            size_t r1 = col_to_rows[c][0];
-                            size_t r2 = col_to_rows[c][1];
+                            size_t r1 = col_to_rows.first_row(c);
+                            size_t r2 = col_to_rows.second_row(c);
                             if (!row_alive[r1] || !row_alive[r2])
                                 continue;
 
