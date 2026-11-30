@@ -30,6 +30,10 @@ namespace gnfs::linalg {
 struct SGEResult;
 }
 
+namespace gnfs::sieve {
+struct SpecialQ;
+}
+
 namespace gnfs::api {
 
 namespace detail {
@@ -353,6 +357,12 @@ private:
     void run_local_special_q_batches(SieveRunContext& run, SieveCollectionStorage& storage,
                                      SieveReductionPlan& reduction_plan, SieveRunState& state,
                                      SieveCollectionOutcome& outcome);
+    void process_special_q_batch(SieveRunContext& run, SieveCollectionStorage& storage,
+                                 SieveRunState& state, size_t local_sieve_thread_budget,
+                                 std::span<const sieve::SpecialQ> sq_batch, int round);
+    void publish_sieve_checkpoint(SieveRunContext& run, SieveCollectionStorage& storage,
+                                  SieveRunState& state, int checkpoint_round,
+                                  bool terminal_boundary);
 
     static void refresh_relation_corpus_checked(relation::RelationCorpus& corpus,
                                                 const relation::CorpusDigest& expected,
