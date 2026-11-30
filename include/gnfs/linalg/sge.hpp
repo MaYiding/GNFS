@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <iostream>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace gnfs::linalg {
