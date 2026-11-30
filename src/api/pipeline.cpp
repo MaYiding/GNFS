@@ -2547,458 +2547,9 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
         return dist_reduction;
     }
 
-    // Adaptive sieve-filter-merge loop:
-    // Collect raw relations, filter+merge, check if enough usable.
-    // If not, increase target and continue sieving.
     SieveCollectionOutcome outcome;
 
-    // BACKLOG #11e: checkpoint write 频率. Every N SQ batches (each batch
-    // 2-4 SQs) we persist state. N=25 → ~50-100 SQs/checkpoint.
-    // Trade-off: 频繁 → 多 disk IO; 稀疏 → resume 时丢更多 SQ.
-    constexpr size_t CHECKPOINT_BATCH_INTERVAL = 25;
-
-    auto publish_sieve_checkpoint = [&](int checkpoint_round, bool terminal_boundary) {
-        const auto descriptor = storage.collector.checkpoint_ooc();
-        const auto sequence_receipt = storage.collector.ooc_accepted_sequence_receipt();
-        if (sequence_receipt.relation_count != descriptor.count) {
-            throw std::logic_error("OOC checkpoint receipt count differs from its descriptor");
-        }
-
-        sieve::SieveCheckpoint checkpoint;
-        checkpoint.sq_count = state.sq_count;
-        checkpoint.current_index = run.sq_gen.current_index();
-        checkpoint.round = checkpoint_round;
-        checkpoint.batch_target = run.batch_target;
-        checkpoint.candidates_total = state.candidates_total;
-        checkpoint.run_n = run.run_identity.run_n;
-        checkpoint.run_fingerprint_lo = run.run_identity.fingerprint_lo;
-        checkpoint.run_fingerprint_hi = run.run_identity.fingerprint_hi;
-        checkpoint.ooc_base_path = storage.sieve_resume_path;
-        checkpoint.ooc_format_version = descriptor.format_version;
-        checkpoint.ooc_store_id = descriptor.store_id;
-        checkpoint.ooc_generation = descriptor.generation;
-        checkpoint.ooc_relation_count = descriptor.count;
-        checkpoint.ooc_data_end = descriptor.data_end;
-        checkpoint.ooc_sequence_receipt_low = sequence_receipt.low;
-        checkpoint.ooc_sequence_receipt_high = sequence_receipt.high;
-        checkpoint.collection_complete = terminal_boundary;
-
-        const std::string checkpoint_path = storage.sieve_resume_path + ".sieve_ckpt";
-        const std::string checkpoint_temporary =
-            sieve::SieveCheckpoint::temporary_path(checkpoint_path);
-        bool checkpoint_published = false;
-        bool checkpoint_proven_absent = false;
-        bool recovered_postpublication_error = false;
-        std::string checkpoint_error;
-        // From this point onward, a save failure may mean rename succeeded but
-        // the directory durability barrier failed. Preserve the suspended raw
-        // prefix until both official checkpoint paths are strictly proven
-        // absent.
-        storage.preserve_ooc_for_resume = true;
-        try {
-            checkpoint.save(checkpoint_path);
-            checkpoint_published = true;
-        } catch (const std::exception& error) {
-            checkpoint_error = error.what();
-        } catch (...) {
-            checkpoint_error = "unknown error";
-        }
-
-        if (!checkpoint_published) {
-            // POSIX rename precedes the parent-directory fsync. If that
-            // durability step reports an error, the intended checkpoint may
-            // already be the visible official file.
-            try {
-                const auto visible = sieve::SieveCheckpoint::load(checkpoint_path);
-                if (visible == checkpoint) {
-                    checkpoint_published = true;
-                    recovered_postpublication_error = true;
-                }
-            } catch (...) {
-                // The intended checkpoint is not provably visible.
-            }
-        }
-
-        if (!checkpoint_published && !storage.terminal_checkpoint.has_value() &&
-            !sieve::SieveCheckpoint::exists(checkpoint_path) &&
-            !sieve::SieveCheckpoint::exists(checkpoint_temporary)) {
-            checkpoint_proven_absent = true;
-        }
-
-        if (!checkpoint_published && !checkpoint_proven_absent) {
-            throw std::runtime_error("checkpoint publication outcome is uncertain; preserving the "
-                                     "suspended OOC prefix for restart: " +
-                                     checkpoint_error);
-        }
-
-        if (checkpoint_proven_absent) {
-            // Reopen this durable prefix. A periodic checkpoint can retry on a
-            // later batch, but the terminal boundary must not finalize a raw
-            // prefix that has no exact durable receipt.
-            storage.preserve_ooc_for_resume = false;
-            try {
-                storage.collector.resume_ooc(descriptor);
-            } catch (const std::exception& resume_error) {
-                throw std::runtime_error("checkpoint save failed (" + checkpoint_error +
-                                         ") and OOC append recovery also failed (" +
-                                         resume_error.what() + ")");
-            }
-            if (terminal_boundary) {
-                throw std::runtime_error(
-                    "terminal checkpoint publication failed before becoming visible; "
-                    "refusing to finalize an unbound OOC prefix: " +
-                    checkpoint_error);
-            }
-            emit_log(LogLevel::Warn, Phase::Sieving,
-                     "checkpoint publication failed before the intended checkpoint became "
-                     "visible; OOC prefix reopened for retry: " +
-                         checkpoint_error);
-            return;
-        }
-
-        // A published checkpoint and its suspended prefix form the durable
-        // pair. Periodic publication reopens it for append; terminal
-        // publication deliberately remains suspended so finalize commits the
-        // exact descriptor generation recorded by the checkpoint.
-        storage.terminal_checkpoint = checkpoint;
-        if (!terminal_boundary) {
-            storage.collector.resume_ooc(descriptor);
-        }
-        state.last_checkpoint_batch = 0;
-        if (recovered_postpublication_error) {
-            emit_log(LogLevel::Warn, Phase::Sieving,
-                     "checkpoint save reported a post-publication durability error, but the "
-                     "intended checkpoint is visible and valid: " +
-                         checkpoint_error);
-        }
-    };
-
-    const size_t local_sieve_thread_budget = params_.max_local_sieve_threads;
-    if (local_sieve_thread_budget == 0) {
-        throw std::logic_error("max_local_sieve_threads must be frozen before sieving");
-    }
-    const size_t configured_batch_workers = params_.max_special_q_batch_workers;
-    if (configured_batch_workers < 1 || configured_batch_workers > 4) {
-        throw std::logic_error("max_special_q_batch_workers must be in [1, 4]");
-    }
-    stats_.local_sieve_thread_budget = local_sieve_thread_budget;
-    stats_.special_q_batch_worker_limit =
-        std::min(local_sieve_thread_budget, configured_batch_workers);
-    for (int round = state.round_start; round < run.adaptive_round_limit; ++round) {
-        state.last_reduction_round = round;
-        stats_.relations_found = storage.collector.size();
-        stats_.special_q_processed = state.sq_count;
-        relations_target_ = run.batch_target;
-        emit_progress(Phase::Sieving, "Collecting relations");
-        // ── Batch SQ processing: sieve + cofac in parallel ──
-        // Collect a batch of SQ primes, sieve them in parallel (each thread
-        // owns its own LatticeSieve copy), then cofac results in parallel.
-        while (!storage.recovered_finalized_ooc && !storage.recovered_terminal_checkpoint &&
-               run.sq_gen.has_next() && storage.collector.size() < run.batch_target &&
-               state.sq_count < state.max_sq) {
-            // Collect a batch of SQs for parallel processing
-            // Batch width freezes membership and checkpoint cadence independently
-            // from the configured worker cap. Each active worker owns a sieve array.
-            // Larger inputs retain the existing two-SQ memory bound.
-            const size_t fixed_batch_width = (params_.digits <= 50) ? 4 : 2;
-            const size_t remaining_special_q = state.max_sq - state.sq_count;
-            const size_t batch_limit = std::min(fixed_batch_width, remaining_special_q);
-            std::vector<sieve::SpecialQ> sq_batch;
-            sq_batch.reserve(batch_limit);
-            while (sq_batch.size() < batch_limit && run.sq_gen.has_next()) {
-                auto sq = run.sq_gen.next();
-                if (!sq)
-                    break;
-                sq_batch.push_back(*sq);
-            }
-            if (sq_batch.empty())
-                break;
-
-            bool candidate_rss_sample_selected = false;
-            size_t candidate_rss_sample_candidates = 0;
-            std::optional<uint64_t> candidate_after_generation_current_rss;
-            std::optional<uint64_t> candidate_after_cofactor_current_rss;
-            {
-                // Stage 1 retains one result per canonical special-Q slot. Sieve
-                // arrays are worker-local and are destroyed before candidate-level
-                // cofactor work begins, so the two parallel regions never overlap.
-                // Divide the total compute-lane budget across the active outer
-                // workers. A one-lane LatticeSieve executes inline; a multi-lane
-                // instance blocks its outer worker while its inner workers run.
-                const sieve::LocalSieveThreadPlan thread_plan = sieve::plan_local_sieve_threads(
-                    local_sieve_thread_budget, stats_.special_q_batch_worker_limit,
-                    sq_batch.size());
-                const size_t n_workers = thread_plan.threads_per_worker.size();
-                std::vector<size_t> configured_sieve_threads(n_workers, 0);
-
-                ++stats_.special_q_batch_count;
-                stats_.special_q_batch_peak_size =
-                    std::max(stats_.special_q_batch_peak_size, sq_batch.size());
-                stats_.special_q_batch_peak_workers =
-                    std::max(stats_.special_q_batch_peak_workers, n_workers);
-
-                // Launch outer batch workers. The lane assignment above bounds
-                // their combined local sieve compute parallelism. Dynamic claiming
-                // drains every special-Q before the lowest canonical failure is
-                // surfaced, while fixed result slots preserve input order.
-                const auto candidate_generation_started = std::chrono::high_resolution_clock::now();
-                auto batch_sieve_results = util::ordered_work_stealing_map<sieve::SieveResult>(
-                    sq_batch.size(), static_cast<uint32_t>(n_workers),
-                    [&](size_t worker_index) {
-                        auto local_sieve = std::make_unique<sieve::LatticeSieve>(run.ctx, run.fb,
-                                                                                 run.sieve_params);
-                        local_sieve->set_region(run.sieve_region);
-                        local_sieve->set_max_threads(thread_plan.threads_per_worker[worker_index]);
-                        configured_sieve_threads[worker_index] =
-                            local_sieve->configured_max_threads();
-                        local_sieve->set_adaptive_manager(&state.adaptive_mgr);
-                        return local_sieve;
-                    },
-                    [&](std::unique_ptr<sieve::LatticeSieve>& local_sieve, size_t special_q_index) {
-                        return local_sieve->sieve_special_q(sq_batch[special_q_index]);
-                    });
-                stats_.timings.candidate_generation_s +=
-                    std::chrono::duration<double>(std::chrono::high_resolution_clock::now() -
-                                                  candidate_generation_started)
-                        .count();
-                for (const auto& sieve_result : batch_sieve_results) {
-                    state.sieve_thread_time.accumulate(sieve_result.timings);
-                    add_sieve_geometry(state.sieve_geometries, sieve_result);
-                }
-
-                size_t generated_candidates = 0;
-                for (const auto& sieve_result : batch_sieve_results) {
-                    if (sieve_result.candidates.size() >
-                        std::numeric_limits<size_t>::max() - generated_candidates) {
-                        throw std::overflow_error("generated candidate total exceeds size_t");
-                    }
-                    generated_candidates += sieve_result.candidates.size();
-                }
-                candidate_rss_sample_selected =
-                    generated_candidates > stats_.candidate_batch_rss_sample_candidates;
-                if (candidate_rss_sample_selected) {
-                    candidate_rss_sample_candidates = generated_candidates;
-                    candidate_after_generation_current_rss =
-                        util::process_memory_snapshot().current_rss_bytes;
-                }
-
-                size_t configured_thread_total = 0;
-                size_t configured_worker_peak = 0;
-                for (size_t worker_index = 0; worker_index < n_workers; ++worker_index) {
-                    if (configured_sieve_threads[worker_index] !=
-                        thread_plan.threads_per_worker[worker_index]) {
-                        throw std::logic_error(
-                            "local sieve thread plan was not applied to its worker");
-                    }
-                    configured_thread_total += configured_sieve_threads[worker_index];
-                    configured_worker_peak =
-                        std::max(configured_worker_peak, configured_sieve_threads[worker_index]);
-                }
-                stats_.special_q_batch_peak_assigned_threads =
-                    std::max(stats_.special_q_batch_peak_assigned_threads, configured_thread_total);
-                stats_.special_q_worker_peak_sieve_threads =
-                    std::max(stats_.special_q_worker_peak_sieve_threads, configured_worker_peak);
-
-                // Stage 2 reuses the complete compute-lane budget after every
-                // LatticeSieve has been destroyed. Results are folded by special-Q
-                // and candidate ordinal, independent of worker completion order.
-                cofactor::CandidateBatchOptions cofactor_batch_options;
-                cofactor_batch_options.max_workers =
-                    static_cast<uint32_t>(local_sieve_thread_budget);
-                const auto candidate_cofactor_started = std::chrono::high_resolution_clock::now();
-                auto cofactor_batch = cofactor::verify_candidate_batch(
-                    run.ctx, run.fb, run.cofac_config, batch_sieve_results, cofactor_batch_options);
-                stats_.timings.candidate_cofactor_s +=
-                    std::chrono::duration<double>(std::chrono::high_resolution_clock::now() -
-                                                  candidate_cofactor_started)
-                        .count();
-                if (cofactor_batch.total_candidates != generated_candidates) {
-                    throw std::logic_error(
-                        "candidate batch total differs from generated candidate corpus");
-                }
-                if (candidate_rss_sample_selected) {
-                    candidate_after_cofactor_current_rss =
-                        util::process_memory_snapshot().current_rss_bytes;
-                }
-
-                stats_.candidate_batch_peak_workers =
-                    std::max(stats_.candidate_batch_peak_workers, cofactor_batch.workers_used);
-                state.cofactor_timings.accumulate(cofactor_batch.timings);
-                stats_.candidate_batch_peak_chunks =
-                    std::max(stats_.candidate_batch_peak_chunks, cofactor_batch.planned_chunks);
-                stats_.candidate_batch_peak_candidates = std::max(
-                    stats_.candidate_batch_peak_candidates, cofactor_batch.total_candidates);
-                if (cofactor_batch.planned_chunks >
-                    std::numeric_limits<size_t>::max() - stats_.candidate_batch_total_chunks) {
-                    throw std::overflow_error("cofactor chunk total exceeds size_t");
-                }
-                stats_.candidate_batch_total_chunks += cofactor_batch.planned_chunks;
-                if (cofactor_batch.total_candidates >
-                    std::numeric_limits<size_t>::max() - state.candidates_total) {
-                    throw std::overflow_error("candidate total exceeds size_t");
-                }
-                state.candidates_total += cofactor_batch.total_candidates;
-
-                // Preserve the historical collector order: special-Q first, then
-                // candidate order within that special-Q.
-                for (auto& relations : cofactor_batch.relations_by_special_q) {
-                    for (auto& rel : relations)
-                        storage.collector.add(std::move(rel));
-                }
-            }
-            if (candidate_rss_sample_selected) {
-                stats_.candidate_batch_rss_sample_candidates = candidate_rss_sample_candidates;
-                const auto candidate_after_release_current_rss =
-                    util::process_memory_snapshot().current_rss_bytes;
-                if (candidate_after_generation_current_rss &&
-                    candidate_after_cofactor_current_rss && candidate_after_release_current_rss) {
-                    stats_.candidate_batch_after_generation_current_rss_bytes =
-                        candidate_after_generation_current_rss;
-                    stats_.candidate_batch_after_cofactor_current_rss_bytes =
-                        candidate_after_cofactor_current_rss;
-                    stats_.candidate_batch_after_release_current_rss_bytes =
-                        candidate_after_release_current_rss;
-                } else {
-                    stats_.candidate_batch_after_generation_current_rss_bytes.reset();
-                    stats_.candidate_batch_after_cofactor_current_rss_bytes.reset();
-                    stats_.candidate_batch_after_release_current_rss_bytes.reset();
-                }
-            }
-            state.sq_count += sq_batch.size();
-
-            // ── Periodic checkpoint write (BACKLOG #11e) ──
-            // Persist sieve state every CHECKPOINT_BATCH_INTERVAL batches when
-            // GNFS_SIEVE_RESUME enabled. Crash mid-batch → next resume rewinds to
-            // last successful checkpoint, drops ≤25 batches of work (acceptable).
-            if (!storage.sieve_resume_path.empty()) {
-                ++state.last_checkpoint_batch;
-                if (state.last_checkpoint_batch >= CHECKPOINT_BATCH_INTERVAL) {
-                    publish_sieve_checkpoint(round, false);
-                }
-            }
-
-            // Progress report
-            if (state.sq_count % params_.progress_interval == 0 || state.sq_count <= 8) {
-                auto now = std::chrono::high_resolution_clock::now();
-                double elapsed = std::chrono::duration<double>(now - run.started_at).count();
-                size_t rels_per_sec =
-                    (elapsed > 0.01) ? static_cast<size_t>(
-                                           static_cast<double>(storage.collector.size()) / elapsed)
-                                     : 0;
-                double pct = static_cast<double>(storage.collector.size()) /
-                             static_cast<double>(run.batch_target);
-                stats_.relations_found = storage.collector.size();
-                stats_.special_q_processed = state.sq_count;
-                relations_target_ = run.batch_target;
-                emit_progress(Phase::Sieving,
-                              "SQ=" + std::to_string(state.sq_count) +
-                                  " rels=" + std::to_string(storage.collector.size()) + " " +
-                                  std::to_string(rels_per_sec) + "/s",
-                              std::min(pct, 1.0));
-            }
-        }
-
-        if (storage.collector.size() < 10 && !storage.recovered_finalized_ooc &&
-            !storage.recovered_terminal_checkpoint) {
-            stats_.sieve_stop_reason =
-                state.sq_count >= state.max_sq
-                    ? SieveStopReason::SpecialQBudgetReached
-                    : (!run.sq_gen.has_next() ? SieveStopReason::SpecialQRangeExhausted
-                                              : SieveStopReason::InsufficientRawRelations);
-            break;
-        }
-
-        // Filter + merge a stable snapshot to check usable relation count. OOC
-        // collection must remain appendable when another adaptive round is needed.
-        const bool use_v3 =
-            run.lp_enabled && cascade_v3_enabled_for_round(run.frozen_cascade_v3_mode, round);
-        const auto strategy = !run.lp_enabled
-                                  ? relation::ReductionStrategy::NoLargePrimes
-                                  : (use_v3 ? relation::ReductionStrategy::StandardV0WithV3
-                                            : relation::ReductionStrategy::StandardV0);
-        // Avoid retaining the previous reduced corpus while materializing the next probe.
-        outcome.last_reduction.reset();
-        outcome.last_reduction.emplace(reduction_plan.measure_reduction(
-            [&] { return reduction_plan.reduce_collector_snapshot(strategy); }));
-        ++stats_.sieve_rounds_completed;
-        const auto& reduction_stats = outcome.last_reduction->stats;
-
-        // V3 cascade (GNFS_CASCADE_V3=1): engine runs it after V0 on a
-        // partial-relation copy; preserve the existing progress diagnostics.
-        if (use_v3 && reduction_stats.separated_partial_relations > 0) {
-            emit_log(LogLevel::Info, Phase::Sieving,
-                     "v3_cascade(sieve_loop): " + reduction_stats.v3.to_string() +
-                         " added=" + std::to_string(reduction_stats.v3_relations_added));
-            // stderr fallback when log_cb_ not registered (for stress/progressive)
-            std::fprintf(stderr, "[v3_cascade.sieve] %s added=%zu\n",
-                         reduction_stats.v3.to_string().c_str(),
-                         reduction_stats.v3_relations_added);
-        }
-
-        // Accurate effective_cols = matrix_cols + actual LP keys
-        // (matrix builder will create one column per odd-exp unique LP key).
-        // 50d/60d 实测 lp_cols ratio = 64% of usable, far above 旧 5% guess.
-        const size_t lp_cols = reduction_stats.output_lp_columns;
-        const size_t effective_cols = relation::effective_column_count(run.matrix_cols, lp_cols);
-
-        // Check: enough usable relations?
-        if (storage.recovered_finalized_ooc) {
-            stats_.sieve_stop_reason = SieveStopReason::RecoveredFinalizedCorpus;
-            break;
-        }
-        if (storage.recovered_terminal_checkpoint) {
-            stats_.sieve_stop_reason = SieveStopReason::RecoveredTerminalCheckpoint;
-            break;
-        }
-        if (relation::has_effective_column_excess(outcome.last_reduction->size(), run.matrix_cols,
-                                                  lp_cols)) {
-            stats_.sieve_stop_reason = SieveStopReason::EffectiveColumnExcess;
-            break;
-        }
-
-        // Not enough — increase target and continue if SQs available
-        if (!run.sq_gen.has_next() || state.sq_count >= state.max_sq) {
-            stats_.sieve_stop_reason = state.sq_count >= state.max_sq
-                                           ? SieveStopReason::SpecialQBudgetReached
-                                           : SieveStopReason::SpecialQRangeExhausted;
-            break;
-        }
-
-        double merge_rate = (storage.collector.size() > 0)
-                                ? static_cast<double>(outcome.last_reduction->size()) /
-                                      static_cast<double>(storage.collector.size())
-                                : 0.01;
-        const size_t target_usable = scale_by_tenths_floor(effective_cols, 11);
-        const size_t needed_raw = gnfs::util::size_from_nonnegative_double_floor(
-            static_cast<double>(target_usable) / std::max(merge_rate, 0.001));
-        // Raise cap: for low merge rates (~2%), need up to 100× initial target
-        run.batch_target =
-            std::min(std::max(gnfs::util::saturating_size_product(run.batch_target, 2), needed_raw),
-                     gnfs::util::saturating_size_product(run.initial_target,
-                                                         100)); // generous cap for low merge rates
-        relations_target_ = run.batch_target;
-
-        // β = lp_cols / usable (BACKLOG #1 diagnostic). β << 1 means matrix
-        // build has excess and BW can find dependencies; β >= 1 means LP cols
-        // dominate matrix and we're in the plateau regime.
-        double beta =
-            (outcome.last_reduction->size() > 0)
-                ? static_cast<double>(lp_cols) / static_cast<double>(outcome.last_reduction->size())
-                : 0.0;
-        emit_log(LogLevel::Info, Phase::Sieving,
-                 "round " + std::to_string(round + 1) +
-                     ": usable=" + std::to_string(outcome.last_reduction->size()) + "/" +
-                     std::to_string(run.matrix_cols) + " lp_cols=" + std::to_string(lp_cols) +
-                     " eff_cols=" + std::to_string(effective_cols) +
-                     " merge_rate=" + std::to_string(merge_rate) + " beta=" + std::to_string(beta) +
-                     " new_target=" + std::to_string(run.batch_target));
-        // stderr fallback for stress/progressive runs (no log_cb_ registered)
-        std::fprintf(stderr,
-                     "[round %d] usable=%zu/%zu lp_cols=%zu eff_cols=%zu merge_rate=%.4f beta=%.4f "
-                     "new_target=%zu\n",
-                     round + 1, outcome.last_reduction->size(), run.matrix_cols, lp_cols,
-                     effective_cols, merge_rate, beta, run.batch_target);
-    }
+    run_local_special_q_batches(run, storage, reduction_plan, state, outcome);
 
     if (stats_.sieve_stop_reason == SieveStopReason::NotStarted) {
         stats_.sieve_stop_reason = SieveStopReason::AdaptiveRoundLimitReached;
@@ -3024,7 +2575,7 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
         // checkpoint removal. Bind the complete terminal relation sequence and
         // logical sieve cursor first; finalized recovery therefore never
         // adopts an extension beyond the checkpoint receipt.
-        publish_sieve_checkpoint(state.last_reduction_round, true);
+        publish_sieve_checkpoint(run, storage, state, state.last_reduction_round, true);
     }
     // The adaptive loop is the last append boundary. Finalize OOC storage only
     // after every possible continuation has been decided. A structured OOC
@@ -3538,6 +3089,462 @@ Pipeline::run_distributed_sieve_stage(SieveRunContext& run, SieveCollectionStora
                  dist_reduction.size(), state.sq_count);
     emit_progress(Phase::Sieving, "Sieving complete (distributed)", 1.0);
     return dist_reduction;
+}
+
+// Adaptive sieve-filter-merge loop:
+// Collect raw relations, filter+merge, check if enough usable.
+// If not, increase target and continue sieving.
+void Pipeline::run_local_special_q_batches(SieveRunContext& run, SieveCollectionStorage& storage,
+                                           SieveReductionPlan& reduction_plan, SieveRunState& state,
+                                           SieveCollectionOutcome& outcome) {
+    const size_t local_sieve_thread_budget = params_.max_local_sieve_threads;
+    if (local_sieve_thread_budget == 0) {
+        throw std::logic_error("max_local_sieve_threads must be frozen before sieving");
+    }
+    const size_t configured_batch_workers = params_.max_special_q_batch_workers;
+    if (configured_batch_workers < 1 || configured_batch_workers > 4) {
+        throw std::logic_error("max_special_q_batch_workers must be in [1, 4]");
+    }
+    stats_.local_sieve_thread_budget = local_sieve_thread_budget;
+    stats_.special_q_batch_worker_limit =
+        std::min(local_sieve_thread_budget, configured_batch_workers);
+
+    for (int round = state.round_start; round < run.adaptive_round_limit; ++round) {
+        state.last_reduction_round = round;
+        stats_.relations_found = storage.collector.size();
+        stats_.special_q_processed = state.sq_count;
+        relations_target_ = run.batch_target;
+        emit_progress(Phase::Sieving, "Collecting relations");
+        // ── Batch SQ processing: sieve + cofac in parallel ──
+        // Collect a batch of SQ primes, sieve them in parallel (each thread
+        // owns its own LatticeSieve copy), then cofac results in parallel.
+        while (!storage.recovered_finalized_ooc && !storage.recovered_terminal_checkpoint &&
+               run.sq_gen.has_next() && storage.collector.size() < run.batch_target &&
+               state.sq_count < state.max_sq) {
+            // Collect a batch of SQs for parallel processing
+            // Batch width freezes membership and checkpoint cadence independently
+            // from the configured worker cap. Each active worker owns a sieve array.
+            // Larger inputs retain the existing two-SQ memory bound.
+            const size_t fixed_batch_width = (params_.digits <= 50) ? 4 : 2;
+            const size_t remaining_special_q = state.max_sq - state.sq_count;
+            const size_t batch_limit = std::min(fixed_batch_width, remaining_special_q);
+            std::vector<sieve::SpecialQ> sq_batch;
+            sq_batch.reserve(batch_limit);
+            while (sq_batch.size() < batch_limit && run.sq_gen.has_next()) {
+                auto sq = run.sq_gen.next();
+                if (!sq)
+                    break;
+                sq_batch.push_back(*sq);
+            }
+            if (sq_batch.empty())
+                break;
+
+            bool candidate_rss_sample_selected = false;
+            size_t candidate_rss_sample_candidates = 0;
+            std::optional<uint64_t> candidate_after_generation_current_rss;
+            std::optional<uint64_t> candidate_after_cofactor_current_rss;
+            {
+                // Stage 1 retains one result per canonical special-Q slot. Sieve
+                // arrays are worker-local and are destroyed before candidate-level
+                // cofactor work begins, so the two parallel regions never overlap.
+                // Divide the total compute-lane budget across the active outer
+                // workers. A one-lane LatticeSieve executes inline; a multi-lane
+                // instance blocks its outer worker while its inner workers run.
+                const sieve::LocalSieveThreadPlan thread_plan = sieve::plan_local_sieve_threads(
+                    local_sieve_thread_budget, stats_.special_q_batch_worker_limit,
+                    sq_batch.size());
+                const size_t n_workers = thread_plan.threads_per_worker.size();
+                std::vector<size_t> configured_sieve_threads(n_workers, 0);
+
+                ++stats_.special_q_batch_count;
+                stats_.special_q_batch_peak_size =
+                    std::max(stats_.special_q_batch_peak_size, sq_batch.size());
+                stats_.special_q_batch_peak_workers =
+                    std::max(stats_.special_q_batch_peak_workers, n_workers);
+
+                // Launch outer batch workers. The lane assignment above bounds
+                // their combined local sieve compute parallelism. Dynamic claiming
+                // drains every special-Q before the lowest canonical failure is
+                // surfaced, while fixed result slots preserve input order.
+                const auto candidate_generation_started = std::chrono::high_resolution_clock::now();
+                auto batch_sieve_results = util::ordered_work_stealing_map<sieve::SieveResult>(
+                    sq_batch.size(), static_cast<uint32_t>(n_workers),
+                    [&](size_t worker_index) {
+                        auto local_sieve = std::make_unique<sieve::LatticeSieve>(run.ctx, run.fb,
+                                                                                 run.sieve_params);
+                        local_sieve->set_region(run.sieve_region);
+                        local_sieve->set_max_threads(thread_plan.threads_per_worker[worker_index]);
+                        configured_sieve_threads[worker_index] =
+                            local_sieve->configured_max_threads();
+                        local_sieve->set_adaptive_manager(&state.adaptive_mgr);
+                        return local_sieve;
+                    },
+                    [&](std::unique_ptr<sieve::LatticeSieve>& local_sieve, size_t special_q_index) {
+                        return local_sieve->sieve_special_q(sq_batch[special_q_index]);
+                    });
+                stats_.timings.candidate_generation_s +=
+                    std::chrono::duration<double>(std::chrono::high_resolution_clock::now() -
+                                                  candidate_generation_started)
+                        .count();
+                for (const auto& sieve_result : batch_sieve_results) {
+                    state.sieve_thread_time.accumulate(sieve_result.timings);
+                    add_sieve_geometry(state.sieve_geometries, sieve_result);
+                }
+
+                size_t generated_candidates = 0;
+                for (const auto& sieve_result : batch_sieve_results) {
+                    if (sieve_result.candidates.size() >
+                        std::numeric_limits<size_t>::max() - generated_candidates) {
+                        throw std::overflow_error("generated candidate total exceeds size_t");
+                    }
+                    generated_candidates += sieve_result.candidates.size();
+                }
+                candidate_rss_sample_selected =
+                    generated_candidates > stats_.candidate_batch_rss_sample_candidates;
+                if (candidate_rss_sample_selected) {
+                    candidate_rss_sample_candidates = generated_candidates;
+                    candidate_after_generation_current_rss =
+                        util::process_memory_snapshot().current_rss_bytes;
+                }
+
+                size_t configured_thread_total = 0;
+                size_t configured_worker_peak = 0;
+                for (size_t worker_index = 0; worker_index < n_workers; ++worker_index) {
+                    if (configured_sieve_threads[worker_index] !=
+                        thread_plan.threads_per_worker[worker_index]) {
+                        throw std::logic_error(
+                            "local sieve thread plan was not applied to its worker");
+                    }
+                    configured_thread_total += configured_sieve_threads[worker_index];
+                    configured_worker_peak =
+                        std::max(configured_worker_peak, configured_sieve_threads[worker_index]);
+                }
+                stats_.special_q_batch_peak_assigned_threads =
+                    std::max(stats_.special_q_batch_peak_assigned_threads, configured_thread_total);
+                stats_.special_q_worker_peak_sieve_threads =
+                    std::max(stats_.special_q_worker_peak_sieve_threads, configured_worker_peak);
+
+                // Stage 2 reuses the complete compute-lane budget after every
+                // LatticeSieve has been destroyed. Results are folded by special-Q
+                // and candidate ordinal, independent of worker completion order.
+                cofactor::CandidateBatchOptions cofactor_batch_options;
+                cofactor_batch_options.max_workers =
+                    static_cast<uint32_t>(local_sieve_thread_budget);
+                const auto candidate_cofactor_started = std::chrono::high_resolution_clock::now();
+                auto cofactor_batch = cofactor::verify_candidate_batch(
+                    run.ctx, run.fb, run.cofac_config, batch_sieve_results, cofactor_batch_options);
+                stats_.timings.candidate_cofactor_s +=
+                    std::chrono::duration<double>(std::chrono::high_resolution_clock::now() -
+                                                  candidate_cofactor_started)
+                        .count();
+                if (cofactor_batch.total_candidates != generated_candidates) {
+                    throw std::logic_error(
+                        "candidate batch total differs from generated candidate corpus");
+                }
+                if (candidate_rss_sample_selected) {
+                    candidate_after_cofactor_current_rss =
+                        util::process_memory_snapshot().current_rss_bytes;
+                }
+
+                stats_.candidate_batch_peak_workers =
+                    std::max(stats_.candidate_batch_peak_workers, cofactor_batch.workers_used);
+                state.cofactor_timings.accumulate(cofactor_batch.timings);
+                stats_.candidate_batch_peak_chunks =
+                    std::max(stats_.candidate_batch_peak_chunks, cofactor_batch.planned_chunks);
+                stats_.candidate_batch_peak_candidates = std::max(
+                    stats_.candidate_batch_peak_candidates, cofactor_batch.total_candidates);
+                if (cofactor_batch.planned_chunks >
+                    std::numeric_limits<size_t>::max() - stats_.candidate_batch_total_chunks) {
+                    throw std::overflow_error("cofactor chunk total exceeds size_t");
+                }
+                stats_.candidate_batch_total_chunks += cofactor_batch.planned_chunks;
+                if (cofactor_batch.total_candidates >
+                    std::numeric_limits<size_t>::max() - state.candidates_total) {
+                    throw std::overflow_error("candidate total exceeds size_t");
+                }
+                state.candidates_total += cofactor_batch.total_candidates;
+
+                // Preserve the historical collector order: special-Q first, then
+                // candidate order within that special-Q.
+                for (auto& relations : cofactor_batch.relations_by_special_q) {
+                    for (auto& rel : relations)
+                        storage.collector.add(std::move(rel));
+                }
+            }
+            if (candidate_rss_sample_selected) {
+                stats_.candidate_batch_rss_sample_candidates = candidate_rss_sample_candidates;
+                const auto candidate_after_release_current_rss =
+                    util::process_memory_snapshot().current_rss_bytes;
+                if (candidate_after_generation_current_rss &&
+                    candidate_after_cofactor_current_rss && candidate_after_release_current_rss) {
+                    stats_.candidate_batch_after_generation_current_rss_bytes =
+                        candidate_after_generation_current_rss;
+                    stats_.candidate_batch_after_cofactor_current_rss_bytes =
+                        candidate_after_cofactor_current_rss;
+                    stats_.candidate_batch_after_release_current_rss_bytes =
+                        candidate_after_release_current_rss;
+                } else {
+                    stats_.candidate_batch_after_generation_current_rss_bytes.reset();
+                    stats_.candidate_batch_after_cofactor_current_rss_bytes.reset();
+                    stats_.candidate_batch_after_release_current_rss_bytes.reset();
+                }
+            }
+            state.sq_count += sq_batch.size();
+
+            // ── Periodic checkpoint write (BACKLOG #11e) ──
+            // Persist sieve state every CHECKPOINT_BATCH_INTERVAL batches when
+            // GNFS_SIEVE_RESUME enabled. Crash mid-batch → next resume rewinds to
+            // last successful checkpoint, drops ≤25 batches of work (acceptable).
+            if (!storage.sieve_resume_path.empty()) {
+                ++state.last_checkpoint_batch;
+                if (state.last_checkpoint_batch >= CHECKPOINT_BATCH_INTERVAL) {
+                    publish_sieve_checkpoint(run, storage, state, round, false);
+                }
+            }
+
+            // Progress report
+            if (state.sq_count % params_.progress_interval == 0 || state.sq_count <= 8) {
+                auto now = std::chrono::high_resolution_clock::now();
+                double elapsed = std::chrono::duration<double>(now - run.started_at).count();
+                size_t rels_per_sec =
+                    (elapsed > 0.01) ? static_cast<size_t>(
+                                           static_cast<double>(storage.collector.size()) / elapsed)
+                                     : 0;
+                double pct = static_cast<double>(storage.collector.size()) /
+                             static_cast<double>(run.batch_target);
+                stats_.relations_found = storage.collector.size();
+                stats_.special_q_processed = state.sq_count;
+                relations_target_ = run.batch_target;
+                emit_progress(Phase::Sieving,
+                              "SQ=" + std::to_string(state.sq_count) +
+                                  " rels=" + std::to_string(storage.collector.size()) + " " +
+                                  std::to_string(rels_per_sec) + "/s",
+                              std::min(pct, 1.0));
+            }
+        }
+
+        if (storage.collector.size() < 10 && !storage.recovered_finalized_ooc &&
+            !storage.recovered_terminal_checkpoint) {
+            stats_.sieve_stop_reason =
+                state.sq_count >= state.max_sq
+                    ? SieveStopReason::SpecialQBudgetReached
+                    : (!run.sq_gen.has_next() ? SieveStopReason::SpecialQRangeExhausted
+                                              : SieveStopReason::InsufficientRawRelations);
+            break;
+        }
+
+        // Filter + merge a stable snapshot to check usable relation count. OOC
+        // collection must remain appendable when another adaptive round is needed.
+        const bool use_v3 =
+            run.lp_enabled && cascade_v3_enabled_for_round(run.frozen_cascade_v3_mode, round);
+        const auto strategy = !run.lp_enabled
+                                  ? relation::ReductionStrategy::NoLargePrimes
+                                  : (use_v3 ? relation::ReductionStrategy::StandardV0WithV3
+                                            : relation::ReductionStrategy::StandardV0);
+        // Avoid retaining the previous reduced corpus while materializing the next probe.
+        outcome.last_reduction.reset();
+        outcome.last_reduction.emplace(reduction_plan.measure_reduction(
+            [&] { return reduction_plan.reduce_collector_snapshot(strategy); }));
+        ++stats_.sieve_rounds_completed;
+        const auto& reduction_stats = outcome.last_reduction->stats;
+
+        // V3 cascade (GNFS_CASCADE_V3=1): engine runs it after V0 on a
+        // partial-relation copy; preserve the existing progress diagnostics.
+        if (use_v3 && reduction_stats.separated_partial_relations > 0) {
+            emit_log(LogLevel::Info, Phase::Sieving,
+                     "v3_cascade(sieve_loop): " + reduction_stats.v3.to_string() +
+                         " added=" + std::to_string(reduction_stats.v3_relations_added));
+            // stderr fallback when log_cb_ not registered (for stress/progressive)
+            std::fprintf(stderr, "[v3_cascade.sieve] %s added=%zu\n",
+                         reduction_stats.v3.to_string().c_str(),
+                         reduction_stats.v3_relations_added);
+        }
+
+        // Accurate effective_cols = matrix_cols + actual LP keys
+        // (matrix builder will create one column per odd-exp unique LP key).
+        // 50d/60d 实测 lp_cols ratio = 64% of usable, far above 旧 5% guess.
+        const size_t lp_cols = reduction_stats.output_lp_columns;
+        const size_t effective_cols = relation::effective_column_count(run.matrix_cols, lp_cols);
+
+        // Check: enough usable relations?
+        if (storage.recovered_finalized_ooc) {
+            stats_.sieve_stop_reason = SieveStopReason::RecoveredFinalizedCorpus;
+            break;
+        }
+        if (storage.recovered_terminal_checkpoint) {
+            stats_.sieve_stop_reason = SieveStopReason::RecoveredTerminalCheckpoint;
+            break;
+        }
+        if (relation::has_effective_column_excess(outcome.last_reduction->size(), run.matrix_cols,
+                                                  lp_cols)) {
+            stats_.sieve_stop_reason = SieveStopReason::EffectiveColumnExcess;
+            break;
+        }
+
+        // Not enough — increase target and continue if SQs available
+        if (!run.sq_gen.has_next() || state.sq_count >= state.max_sq) {
+            stats_.sieve_stop_reason = state.sq_count >= state.max_sq
+                                           ? SieveStopReason::SpecialQBudgetReached
+                                           : SieveStopReason::SpecialQRangeExhausted;
+            break;
+        }
+
+        double merge_rate = (storage.collector.size() > 0)
+                                ? static_cast<double>(outcome.last_reduction->size()) /
+                                      static_cast<double>(storage.collector.size())
+                                : 0.01;
+        const size_t target_usable = scale_by_tenths_floor(effective_cols, 11);
+        const size_t needed_raw = gnfs::util::size_from_nonnegative_double_floor(
+            static_cast<double>(target_usable) / std::max(merge_rate, 0.001));
+        // Raise cap: for low merge rates (~2%), need up to 100× initial target
+        run.batch_target =
+            std::min(std::max(gnfs::util::saturating_size_product(run.batch_target, 2), needed_raw),
+                     gnfs::util::saturating_size_product(run.initial_target,
+                                                         100)); // generous cap for low merge rates
+        relations_target_ = run.batch_target;
+
+        // β = lp_cols / usable (BACKLOG #1 diagnostic). β << 1 means matrix
+        // build has excess and BW can find dependencies; β >= 1 means LP cols
+        // dominate matrix and we're in the plateau regime.
+        double beta =
+            (outcome.last_reduction->size() > 0)
+                ? static_cast<double>(lp_cols) / static_cast<double>(outcome.last_reduction->size())
+                : 0.0;
+        emit_log(LogLevel::Info, Phase::Sieving,
+                 "round " + std::to_string(round + 1) +
+                     ": usable=" + std::to_string(outcome.last_reduction->size()) + "/" +
+                     std::to_string(run.matrix_cols) + " lp_cols=" + std::to_string(lp_cols) +
+                     " eff_cols=" + std::to_string(effective_cols) +
+                     " merge_rate=" + std::to_string(merge_rate) + " beta=" + std::to_string(beta) +
+                     " new_target=" + std::to_string(run.batch_target));
+        // stderr fallback for stress/progressive runs (no log_cb_ registered)
+        std::fprintf(stderr,
+                     "[round %d] usable=%zu/%zu lp_cols=%zu eff_cols=%zu merge_rate=%.4f beta=%.4f "
+                     "new_target=%zu\n",
+                     round + 1, outcome.last_reduction->size(), run.matrix_cols, lp_cols,
+                     effective_cols, merge_rate, beta, run.batch_target);
+    }
+}
+
+// Suspend the OOC prefix of the collector and publish the checkpoint that
+// pairs with it. A periodic publication reopens the prefix for append; the
+// terminal one leaves it suspended for the finalization.
+void Pipeline::publish_sieve_checkpoint(SieveRunContext& run, SieveCollectionStorage& storage,
+                                        SieveRunState& state, int checkpoint_round,
+                                        bool terminal_boundary) {
+    const auto descriptor = storage.collector.checkpoint_ooc();
+    const auto sequence_receipt = storage.collector.ooc_accepted_sequence_receipt();
+    if (sequence_receipt.relation_count != descriptor.count) {
+        throw std::logic_error("OOC checkpoint receipt count differs from its descriptor");
+    }
+
+    sieve::SieveCheckpoint checkpoint;
+    checkpoint.sq_count = state.sq_count;
+    checkpoint.current_index = run.sq_gen.current_index();
+    checkpoint.round = checkpoint_round;
+    checkpoint.batch_target = run.batch_target;
+    checkpoint.candidates_total = state.candidates_total;
+    checkpoint.run_n = run.run_identity.run_n;
+    checkpoint.run_fingerprint_lo = run.run_identity.fingerprint_lo;
+    checkpoint.run_fingerprint_hi = run.run_identity.fingerprint_hi;
+    checkpoint.ooc_base_path = storage.sieve_resume_path;
+    checkpoint.ooc_format_version = descriptor.format_version;
+    checkpoint.ooc_store_id = descriptor.store_id;
+    checkpoint.ooc_generation = descriptor.generation;
+    checkpoint.ooc_relation_count = descriptor.count;
+    checkpoint.ooc_data_end = descriptor.data_end;
+    checkpoint.ooc_sequence_receipt_low = sequence_receipt.low;
+    checkpoint.ooc_sequence_receipt_high = sequence_receipt.high;
+    checkpoint.collection_complete = terminal_boundary;
+
+    const std::string checkpoint_path = storage.sieve_resume_path + ".sieve_ckpt";
+    const std::string checkpoint_temporary =
+        sieve::SieveCheckpoint::temporary_path(checkpoint_path);
+    bool checkpoint_published = false;
+    bool checkpoint_proven_absent = false;
+    bool recovered_postpublication_error = false;
+    std::string checkpoint_error;
+    // From this point onward, a save failure may mean rename succeeded but
+    // the directory durability barrier failed. Preserve the suspended raw
+    // prefix until both official checkpoint paths are strictly proven
+    // absent.
+    storage.preserve_ooc_for_resume = true;
+    try {
+        checkpoint.save(checkpoint_path);
+        checkpoint_published = true;
+    } catch (const std::exception& error) {
+        checkpoint_error = error.what();
+    } catch (...) {
+        checkpoint_error = "unknown error";
+    }
+
+    if (!checkpoint_published) {
+        // POSIX rename precedes the parent-directory fsync. If that
+        // durability step reports an error, the intended checkpoint may
+        // already be the visible official file.
+        try {
+            const auto visible = sieve::SieveCheckpoint::load(checkpoint_path);
+            if (visible == checkpoint) {
+                checkpoint_published = true;
+                recovered_postpublication_error = true;
+            }
+        } catch (...) {
+            // The intended checkpoint is not provably visible.
+        }
+    }
+
+    if (!checkpoint_published && !storage.terminal_checkpoint.has_value() &&
+        !sieve::SieveCheckpoint::exists(checkpoint_path) &&
+        !sieve::SieveCheckpoint::exists(checkpoint_temporary)) {
+        checkpoint_proven_absent = true;
+    }
+
+    if (!checkpoint_published && !checkpoint_proven_absent) {
+        throw std::runtime_error("checkpoint publication outcome is uncertain; preserving the "
+                                 "suspended OOC prefix for restart: " +
+                                 checkpoint_error);
+    }
+
+    if (checkpoint_proven_absent) {
+        // Reopen this durable prefix. A periodic checkpoint can retry on a
+        // later batch, but the terminal boundary must not finalize a raw
+        // prefix that has no exact durable receipt.
+        storage.preserve_ooc_for_resume = false;
+        try {
+            storage.collector.resume_ooc(descriptor);
+        } catch (const std::exception& resume_error) {
+            throw std::runtime_error("checkpoint save failed (" + checkpoint_error +
+                                     ") and OOC append recovery also failed (" +
+                                     resume_error.what() + ")");
+        }
+        if (terminal_boundary) {
+            throw std::runtime_error(
+                "terminal checkpoint publication failed before becoming visible; "
+                "refusing to finalize an unbound OOC prefix: " +
+                checkpoint_error);
+        }
+        emit_log(LogLevel::Warn, Phase::Sieving,
+                 "checkpoint publication failed before the intended checkpoint became "
+                 "visible; OOC prefix reopened for retry: " +
+                     checkpoint_error);
+        return;
+    }
+
+    // A published checkpoint and its suspended prefix form the durable
+    // pair. Periodic publication reopens it for append; terminal
+    // publication deliberately remains suspended so finalize commits the
+    // exact descriptor generation recorded by the checkpoint.
+    storage.terminal_checkpoint = checkpoint;
+    if (!terminal_boundary) {
+        storage.collector.resume_ooc(descriptor);
+    }
+    state.last_checkpoint_batch = 0;
+    if (recovered_postpublication_error) {
+        emit_log(LogLevel::Warn, Phase::Sieving,
+                 "checkpoint save reported a post-publication durability error, but the "
+                 "intended checkpoint is visible and valid: " +
+                     checkpoint_error);
+    }
 }
 
 // ============================================================

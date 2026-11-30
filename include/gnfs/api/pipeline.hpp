@@ -350,6 +350,9 @@ private:
     [[nodiscard]] relation::RelationReductionResult
     run_distributed_sieve_stage(SieveRunContext& run, SieveCollectionStorage& storage,
                                 SieveReductionPlan& reduction_plan, SieveRunState& state);
+    void run_local_special_q_batches(SieveRunContext& run, SieveCollectionStorage& storage,
+                                     SieveReductionPlan& reduction_plan, SieveRunState& state,
+                                     SieveCollectionOutcome& outcome);
 
     static void refresh_relation_corpus_checked(relation::RelationCorpus& corpus,
                                                 const relation::CorpusDigest& expected,
