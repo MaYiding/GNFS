@@ -435,6 +435,23 @@ unset GNFS_SGE_BATCH_PIVOTS           # 同 default 1
 **Default OFF (N=1)**: 任何 caller 不设 ENV 也不传 `config.batch_pivots > 0` 时
 完全跑历史序列 path, 零行为变化. 仅 50d+ 用户 explicit opt-in 时启用.
 
+**SGE 计时日志**（2026-11-30，只记录，不是开关）：`Pipeline::matrix_phase()` 在 `SGE:` 行之后发一行
+`Info` 日志，并像 `SGE:` 行一样写到 stderr（前缀 `[sge]`），所以没有日志回调的测试进程也能在它的
+输出里读到：
+
+```text
+SGE timings: passes=<n> batch_pivots=<n> w1_ms=<ms> w2_ms=<ms> other_ms=<ms> w1_eliminated=<n> w2_merged=<n> w2_cap_skips=<n> merged_weight=<n>
+```
+
+- `passes`：`SGE::preprocess()` 走过的轮数；循环因某一轮没有消去任何行列而结束时，这一轮也计入。
+- `batch_pivots`：实际驱动循环的批大小，即 ENV 或 `SGEConfig.batch_pivots` 截到 1 到 64 之后的值。
+- `w1_ms`、`w2_ms`、`other_ms`：权重 1 级联阶段、权重 2 合并阶段、其余部分的墙钟时间。`w1_ms` 含每轮开头扫全部列找权重 1 列的那一遍；其余部分是工作副本与列索引的建立、约简矩阵的构建。三个数由 `std::chrono::steady_clock` 的纳秒向下取整到整毫秒，之和不大于 `Linear algebra timings` 里的 `sge`。
+- `w1_eliminated`、`w2_merged`：消去的权重 1 列数、成功的权重 2 合并次数。
+- `w2_cap_skips`：被 `SGEConfig.row_composition_cap` 放弃的合并次数。按尝试计，同一列在后面的轮里会再次计入。
+- `merged_weight`：每次合并时被并入的那一行在当时的权重之和，只计成功的合并。
+- 矩阵没有行或没有列时 `SGE::preprocess()` 在计时开始前返回：三个时间为 0，`batch_pivots=0`。
+- 测试：`tests/test_sge_timings.cpp` 在手算的小矩阵上核对各项计数。
+
 ---
 
 ## Cache-blocked GF(2) matrix transpose (GNFS_MATRIX_TRANSPOSE_BLOCKED)
@@ -1375,7 +1392,7 @@ Linear algebra timings: build=<ms>ms trim=<ms>ms sge=<ms>ms block_lanczos=<ms>ms
     `[mat-diag]`、Schirokauer 的两行）也计入。
   - `trim`：行数超过列数的 1.3 倍时，从 `Trimming excess` 日志起，重建矩阵并输出裁剪
     后的诊断；不需要裁剪时为 0。
-  - `sge`：`SGE::preprocess()` 及其后的 `SGE:` 与 `[mat-diag post-sge]` 诊断。
+  - `sge`：`SGE::preprocess()` 及其后的 `SGE:`、`SGE timings` 与 `[mat-diag post-sge]` 诊断。
   - `block_lanczos`：`BlockLanczos::find_dependencies()`，即稠密消元。类名沿用自已经移除的
     Montgomery Block Lanczos，字段名跟着类名保留。增广矩阵超过 4 GiB 时该函数自己改调区块
     Wiedemann，时间仍记在这里。SGE 约简矩阵是薄矩阵（行数不大于列数），或

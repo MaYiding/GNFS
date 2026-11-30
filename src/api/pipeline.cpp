@@ -3807,6 +3807,28 @@ struct LinalgStepTimings final {
            "ms rows=" + std::to_string(reduced_rows) + " cols=" + std::to_string(reduced_cols);
 }
 
+// The stage split of the structured Gaussian elimination that
+// Pipeline::matrix_phase logs right after the `SGE:` shape line. The counts
+// and the nanoseconds come from SGE::preprocess(). The three times are whole
+// milliseconds cut down from the nanoseconds, so their sum never exceeds the
+// `sge` step of the summary above. The text is fixed:
+//   SGE timings: passes=<n> batch_pivots=<n> w1_ms=<ms> w2_ms=<ms> other_ms=<ms>
+//   w1_eliminated=<n> w2_merged=<n> w2_cap_skips=<n> merged_weight=<n>
+[[nodiscard]] std::string sge_timings_message(const linalg::SGEResult& sge) {
+    const auto milliseconds = [](std::int64_t nanoseconds) {
+        return std::to_string(static_cast<long long>(nanoseconds / 1'000'000));
+    };
+    return "SGE timings: passes=" + std::to_string(sge.passes) +
+           " batch_pivots=" + std::to_string(sge.effective_batch_pivots) +
+           " w1_ms=" + milliseconds(sge.weight1_cascade_ns) +
+           " w2_ms=" + milliseconds(sge.weight2_merge_ns) +
+           " other_ms=" + milliseconds(sge.other_ns) +
+           " w1_eliminated=" + std::to_string(sge.weight1_eliminated) +
+           " w2_merged=" + std::to_string(sge.weight2_merged) +
+           " w2_cap_skips=" + std::to_string(sge.weight2_skipped_cap) +
+           " merged_weight=" + std::to_string(sge.weight2_merged_weight);
+}
+
 } // namespace
 
 Pipeline::MatrixResult Pipeline::matrix_phase(relation::RelationReductionResult& reduction,
@@ -4225,6 +4247,15 @@ Pipeline::MatrixResult Pipeline::matrix_phase(relation::RelationReductionResult&
         // 50d empirical (CLAUDE.md cites 30-60% reduction expectation).
         emit_log(LogLevel::Info, Phase::LinearAlgebra, std::string(buf));
         std::fprintf(stderr, "[sge] %s\n", buf);
+    }
+
+    // The stage split of the same call, right after the shape line. It goes to
+    // the log and to stderr like the shape line, so it also reaches the test
+    // log of a process that has no log callback.
+    {
+        const std::string timings = sge_timings_message(sge_result);
+        emit_log(LogLevel::Info, Phase::LinearAlgebra, timings);
+        std::fprintf(stderr, "[sge] %s\n", timings.c_str());
     }
 
     // For thin matrices (rows ≤ cols, BACKLOG #80), the dense elimination is
