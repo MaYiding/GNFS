@@ -53,6 +53,38 @@ void invoke_structured_reduction_test_hook(const StructuredReductionTestHook* ho
     if (hook != nullptr && hook->callback != nullptr)
         hook->callback(event, slot, hook->context);
 }
+
+// Appends one published batch to the commit trace of `hook`, if the hook has
+// one. The driver thread is the only caller.
+void trace_published_batch(const StructuredReductionTestHook* hook, size_t pass,
+                           const std::vector<StructuredBatchCandidate>& dispatch,
+                           const std::vector<uint8_t>& publish_mask,
+                           const std::vector<StructuredRowId>& output_rows,
+                           const std::vector<StructuredRowId>& peeled_rows) {
+    if (hook == nullptr || hook->commit_trace == nullptr)
+        return;
+    structured_reduction_testing::CommitTraceEntry entry;
+    entry.pass = pass;
+    for (size_t slot = 0; slot < dispatch.size(); ++slot) {
+        if (publish_mask[slot] == 0)
+            continue;
+        const StructuredBatchCandidate& candidate = dispatch[slot];
+        structured_reduction_testing::CommitTraceSlot slot_record;
+        if (const auto* two_way = std::get_if<TwoWayMergePlan>(&candidate)) {
+            slot_record.pivot = two_way->witness;
+            slot_record.members.assign(two_way->members.begin(), two_way->members.end());
+        } else {
+            const TreeBasisMergePlan& tree = std::get<TreeBasisMergePlan>(candidate);
+            slot_record.tree_basis = true;
+            slot_record.pivot = tree.pivot;
+            slot_record.members = tree.members;
+        }
+        entry.slots.push_back(std::move(slot_record));
+    }
+    entry.output_rows = output_rows;
+    entry.peeled_rows = peeled_rows;
+    hook->commit_trace->push_back(std::move(entry));
+}
 #endif
 
 [[noreturn]] void fail(StructuredReductionErrorCode code, const char* message) {
@@ -487,6 +519,8 @@ public:
         pass_wall_ns_.clear();
         total_wall_ns_ = 0;
         clock_samples_ = 0;
+        candidate_scans_ = 0;
+        candidate_rebuilds_ = 0;
         current_stage_ = TimingStage::Other;
         running_ = true;
         run_begin_ = sample();
@@ -507,7 +541,16 @@ public:
         record.stage_wall_ns = stage_wall_ns_;
         record.pass_wall_ns = std::move(pass_wall_ns_);
         record.clock_samples = clock_samples_;
+        record.candidate_scans = candidate_scans_;
+        record.candidate_rebuilds = candidate_rebuilds_;
         return record;
+    }
+
+    /// Counts the buckets that one incremental candidate refresh visited and
+    /// the candidate plans that it built for them.
+    void note_candidate_refresh(size_t scans, size_t rebuilds) noexcept {
+        candidate_scans_ = saturating_add(candidate_scans_, static_cast<uint64_t>(scans));
+        candidate_rebuilds_ = saturating_add(candidate_rebuilds_, static_cast<uint64_t>(rebuilds));
     }
 
     /// Attributes the time since the last sample to the current stage, then
@@ -570,6 +613,8 @@ private:
     Clock::time_point last_sample_{};
     uint64_t total_wall_ns_ = 0;
     uint64_t clock_samples_ = 0;
+    uint64_t candidate_scans_ = 0;
+    uint64_t candidate_rebuilds_ = 0;
     std::array<uint64_t, structured_reduction_timing_stage_count> stage_wall_ns_{};
     std::vector<uint64_t> pass_wall_ns_;
 };
@@ -971,6 +1016,50 @@ void validate_structured_reduction_budget(const StructuredReductionBudget& budge
     validate_budget(budget);
 }
 
+/// Candidate supply of the budgeted parallel driver.
+///
+/// The driver opens every planning pass with begin_pass(), which validates the
+/// whole state and returns the raw candidate count of the epoch. It then asks
+/// for successive conflict-free waves until the supply is exhausted, and
+/// reports the candidates that it processed without a publication so that the
+/// following waves skip them. After a publication it reports the rows that the
+/// batch consumed and appended and the rows that the peel removed; the supply
+/// of the next pass decides what to do with them.
+struct SequentialStructuredReducer::ParallelPassSchedule {
+    virtual ~ParallelPassSchedule() = default;
+
+    /// Raw number of candidate plans of the pass, duplicates included.
+    virtual size_t begin_pass() = 0;
+    /// True when no candidate of the pass is left for a later wave.
+    [[nodiscard]] virtual bool exhausted() = 0;
+    /// The next conflict-free wave of at most `batch_width` candidates, in
+    /// global candidate order. The result passed through
+    /// select_conflict_free_batch(), so an invalid candidate fails here.
+    [[nodiscard]] virtual StructuredConflictFreeBatchPlan
+    select_wave(StructuredIncidenceSnapshotId snapshot, size_t total_row_count,
+                size_t batch_width) = 0;
+    /// Takes the first `processed` candidates of `selected` out of the pass.
+    virtual void erase_processed(std::span<const StructuredBatchCandidate> selected,
+                                 size_t processed) {
+        (void)selected;
+        (void)processed;
+    }
+    /// The batch that the driver published: `publish_mask` holds one byte per
+    /// candidate of `dispatch`, and `output_rows` lists the rows that the
+    /// publication appended.
+    virtual void note_publish(std::span<const StructuredBatchCandidate> dispatch,
+                              std::span<const uint8_t> publish_mask,
+                              std::span<const StructuredRowId> output_rows) {
+        (void)dispatch;
+        (void)publish_mask;
+        (void)output_rows;
+    }
+    /// The rows that the singleton peel after a publication removed.
+    virtual void note_peel(const std::vector<StructuredRowId>& peeled_rows) {
+        (void)peeled_rows;
+    }
+};
+
 struct SequentialStructuredReducer::Impl final {
     struct Row final {
         SourceCombination sources;
@@ -1199,6 +1288,41 @@ struct SequentialStructuredReducer::Impl final {
                  "tree edge failed to eliminate its pivot");
         }
         return TreeBasisEdgePlan{{lhs, rhs}, std::move(sources), std::move(lp_keys)};
+    }
+
+    /// The 2-way plan of one active degree-two bucket. The members, the output
+    /// sources, and the output LP support depend on nothing but the two active
+    /// rows, which never change, so the plan is the same as long as the pair is.
+    [[nodiscard]] TwoWayMergePlan build_two_way_plan(size_t bucket_id) const {
+        const auto& bucket = buckets[bucket_id];
+        const auto members = active_pair(bucket);
+        const auto& lhs = row_at(members[0]);
+        const auto& rhs = row_at(members[1]);
+        auto sources = SourceCombination::symmetric_difference(lhs.sources, rhs.sources);
+        if (sources.empty()) {
+            fail(StructuredReductionErrorCode::InvariantViolation,
+                 "active degree-two rows have identical source transforms");
+        }
+        auto keys = symmetric_difference_lp_keys(lhs.lp_keys, rhs.lp_keys);
+        TwoWayMergePlan plan;
+        plan.generation = corpus.generation();
+        plan.incidence_epoch = incidence_epoch;
+        plan.members = members;
+        plan.witness = bucket.key;
+        plan.expected_sources = std::move(sources);
+        plan.expected_lp_keys = std::move(keys);
+        return plan;
+    }
+
+    /// Source atoms over every output row of a tree-basis plan. This is the
+    /// second key of the tree-basis candidate order.
+    [[nodiscard]] static size_t tree_source_nnz(const TreeBasisMergePlan& plan) {
+        size_t source_nnz = 0;
+        for (const auto& edge : plan.edges) {
+            source_nnz = checked_resource_add(source_nnz, edge.expected_sources.size(),
+                                              "tree-basis source metric overflows");
+        }
+        return source_nnz;
     }
 
     [[nodiscard]] TreeBasisMergePlan build_tree_plan(size_t bucket_id,
@@ -1604,11 +1728,7 @@ struct SequentialStructuredReducer::Impl final {
             if (active_degree < 3 || active_degree > 8)
                 continue;
             TreeBasisMergePlan plan = build_tree_plan(bucket_id, planner);
-            size_t source_nnz = 0;
-            for (const auto& edge : plan.edges) {
-                source_nnz = checked_resource_add(source_nnz, edge.expected_sources.size(),
-                                                  "tree-basis source metric overflows");
-            }
+            const size_t source_nnz = tree_source_nnz(plan);
             scored.push_back(ScoredPlan{std::move(plan), source_nnz});
         }
 
@@ -2152,6 +2272,402 @@ struct SequentialStructuredReducer::Impl final {
         return result;
     }
 
+    // Removes every active row that holds a column of active degree one, and
+    // repeats while the removals create new degree-one columns. A non-null
+    // `peeled_rows` receives the removed rows in removal order.
+    size_t peel_singletons(std::vector<StructuredRowId>* peeled_rows) {
+        validate_state();
+        std::vector<size_t> pending_storage;
+        pending_storage.reserve(buckets.size());
+        std::priority_queue<size_t, std::vector<size_t>, std::greater<size_t>> pending(
+            std::greater<size_t>{}, std::move(pending_storage));
+        for (size_t bucket_id = 0; bucket_id < buckets.size(); ++bucket_id) {
+            if (bucket_active_degrees[bucket_id] == 1) {
+                pending.push(bucket_id);
+            }
+        }
+        if (!pending.empty()) {
+            if (incidence_epoch == std::numeric_limits<uint64_t>::max()) {
+                fail(StructuredReductionErrorCode::InvariantViolation,
+                     "incidence epoch would overflow during singleton peeling");
+            }
+            (void)checked_resource_add(statistics.singleton_rows_removed, active_rows,
+                                       "singleton-removal statistics overflow");
+        }
+
+        size_t removed = 0;
+        while (!pending.empty()) {
+            const size_t bucket_id = pending.top();
+            pending.pop();
+            auto& bucket = buckets[bucket_id];
+            if (bucket_active_degrees[bucket_id] != 1)
+                continue;
+
+            StructuredRowId singleton{};
+            bool found = false;
+            for (const auto row_id : bucket.adjacency) {
+                if (!rows[static_cast<size_t>(row_id.value)].active)
+                    continue;
+                if (found) {
+                    fail(StructuredReductionErrorCode::InvariantViolation,
+                         "singleton bucket has multiple active rows");
+                }
+                singleton = row_id;
+                found = true;
+            }
+            if (!found) {
+                fail(StructuredReductionErrorCode::InvariantViolation,
+                     "singleton bucket has no active row");
+            }
+
+            auto& row = row_at(singleton);
+            if (removed == 0)
+                invalidate_state_validation_cache();
+            row.active = false;
+            if (peeled_rows != nullptr)
+                peeled_rows->push_back(singleton);
+            --active_rows;
+            ++removed;
+            for (const size_t affected_bucket : row.bucket_ids) {
+                auto& degree = bucket_active_degrees[affected_bucket];
+                if (degree == 0) {
+                    fail(StructuredReductionErrorCode::InvariantViolation,
+                         "LP bucket degree underflow during singleton peeling");
+                }
+                --degree;
+                if (degree == 1)
+                    pending.push(affected_bucket);
+            }
+        }
+
+        statistics.singleton_rows_removed = checked_resource_add(
+            statistics.singleton_rows_removed, removed, "singleton-removal statistics overflow");
+        statistics.output_rows = active_rows;
+        if (removed != 0)
+            ++incidence_epoch;
+        return removed;
+    }
+
+    /// Order of the candidates of one kind in the incremental schedule.
+    ///
+    /// The full sorts order two-way plans by (output LP keys, output source
+    /// atoms, witness, members) and tree-basis plans by (output LP NNZ, output
+    /// source atoms, pivot, members). The witness or pivot is the key of its
+    /// bucket, buckets are strictly sorted by key, and one bucket holds at most
+    /// one candidate, so the bucket index breaks a tie exactly as the pivot
+    /// does. The members never take part.
+    struct CandidateKeyLess final {
+        const std::vector<size_t>* key_lp = nullptr;
+        const std::vector<size_t>* key_src = nullptr;
+
+        [[nodiscard]] bool operator()(size_t lhs, size_t rhs) const noexcept {
+            if ((*key_lp)[lhs] != (*key_lp)[rhs])
+                return (*key_lp)[lhs] < (*key_lp)[rhs];
+            if ((*key_src)[lhs] != (*key_src)[rhs])
+                return (*key_src)[lhs] < (*key_src)[rhs];
+            return lhs < rhs;
+        }
+    };
+
+    using CandidateSet = std::set<size_t, CandidateKeyLess>;
+
+    /// Incremental candidate supply of the parallel driver.
+    ///
+    /// The first pass indexes every bucket: it builds the candidate plan of
+    /// each bucket of active degree two through eight and stores the two sizes
+    /// that order the plan. A later pass rebuilds only the buckets that the
+    /// previous publication and its peel touched. Every other bucket kept its
+    /// active members, and a plan depends on nothing else, so its stored key
+    /// still orders it where the full sort puts it. The plan itself is built on
+    /// demand, with the current epoch, when a wave visits the bucket.
+    ///
+    /// A wave walks both orders from the first candidate that is still in the
+    /// pass and takes every candidate whose members are free, which is the
+    /// greedy selection of select_conflict_free_batch() over the whole list. A
+    /// second candidate with the same members as an earlier live one shares
+    /// its rows, so the member test defers it exactly as the duplicate removal
+    /// of the full selection does.
+    struct IncrementalSchedule final : ParallelPassSchedule {
+        explicit IncrementalSchedule(Impl& impl, TreeBasisPlanner planner)
+            : impl_(impl), planner_(planner), two_way_(CandidateKeyLess{&key_lp_, &key_src_}),
+              tree_(CandidateKeyLess{&key_lp_, &key_src_}) {}
+
+        IncrementalSchedule(const IncrementalSchedule&) = delete;
+        IncrementalSchedule& operator=(const IncrementalSchedule&) = delete;
+
+        size_t begin_pass() override {
+            impl_.validate_state();
+            for (const size_t bucket : erased_buckets_)
+                erased_[bucket] = 0;
+            erased_buckets_.clear();
+            claimed_.assign(impl_.rows.size(), 0);
+            claimed_rows_.clear();
+            if (!built_) {
+                build_all();
+            } else {
+                refresh_dirty();
+            }
+            // The refresh may erase the node that a cursor of the previous
+            // pass still names, so both cursors start again after it.
+            two_way_done_ = false;
+            cursor_two_way_ = two_way_.cbegin();
+            cursor_tree_ = tree_.cbegin();
+            return checked_resource_add(two_way_.size(), tree_.size(),
+                                        "parallel structured-reduction candidate count overflows");
+        }
+
+        [[nodiscard]] bool exhausted() override {
+            advance_cursor();
+            return two_way_done_ && cursor_tree_ == tree_.cend();
+        }
+
+        [[nodiscard]] StructuredConflictFreeBatchPlan
+        select_wave(StructuredIncidenceSnapshotId snapshot, size_t total_row_count,
+                    size_t batch_width) override {
+            advance_cursor();
+            std::vector<StructuredBatchCandidate> wave;
+            scan_in_two_way_ = !two_way_done_;
+            scan_two_way_ = cursor_two_way_;
+            scan_tree_ = cursor_tree_;
+            for (;;) {
+                size_t bucket = 0;
+                bool tree = false;
+                if (!scan_next(bucket, tree))
+                    break;
+                const std::vector<StructuredRowId> members = candidate_members(bucket, tree);
+                const bool conflicts =
+                    std::any_of(members.begin(), members.end(), [&](StructuredRowId member) {
+                        return claimed_[static_cast<size_t>(member.value)] != 0;
+                    });
+                if (conflicts)
+                    continue;
+                wave.push_back(
+                    tree ? StructuredBatchCandidate(impl_.build_tree_plan(bucket, planner_))
+                         : StructuredBatchCandidate(impl_.build_two_way_plan(bucket)));
+                for (const StructuredRowId member : members) {
+                    claimed_[static_cast<size_t>(member.value)] = 1;
+                    claimed_rows_.push_back(static_cast<size_t>(member.value));
+                }
+                if (wave.size() == batch_width)
+                    break;
+            }
+            for (const size_t row : claimed_rows_)
+                claimed_[row] = 0;
+            claimed_rows_.clear();
+            return select_conflict_free_batch(snapshot, total_row_count, std::move(wave),
+                                              batch_width);
+        }
+
+        void erase_processed(std::span<const StructuredBatchCandidate> selected,
+                             size_t processed) override {
+            for (size_t index = 0; index < processed && index < selected.size(); ++index) {
+                const size_t bucket = impl_.find_bucket(candidate_pivot(selected[index]));
+                erased_[bucket] = 1;
+                erased_buckets_.push_back(bucket);
+            }
+        }
+
+        void note_publish(std::span<const StructuredBatchCandidate> dispatch,
+                          std::span<const uint8_t> publish_mask,
+                          std::span<const StructuredRowId> output_rows) override {
+            for (size_t slot = 0; slot < dispatch.size(); ++slot) {
+                if (publish_mask[slot] == 0)
+                    continue;
+                const StructuredBatchCandidate& candidate = dispatch[slot];
+                if (const auto* two_way = std::get_if<TwoWayMergePlan>(&candidate)) {
+                    for (const StructuredRowId member : two_way->members)
+                        touch_row(member);
+                } else {
+                    for (const StructuredRowId member :
+                         std::get<TreeBasisMergePlan>(candidate).members)
+                        touch_row(member);
+                }
+            }
+            for (const StructuredRowId output : output_rows)
+                touch_row(output);
+        }
+
+        void note_peel(const std::vector<StructuredRowId>& peeled_rows) override {
+            for (const StructuredRowId row : peeled_rows)
+                touch_row(row);
+        }
+
+    private:
+        // The next candidate of the pass that is still in it, or false at the
+        // end of both orders. The scan leaves the two-way order first.
+        [[nodiscard]] bool scan_next(size_t& bucket, bool& tree) {
+            while (scan_in_two_way_) {
+                if (scan_two_way_ == two_way_.cend()) {
+                    scan_in_two_way_ = false;
+                    break;
+                }
+                const size_t candidate = *scan_two_way_++;
+                if (!erased_[candidate]) {
+                    bucket = candidate;
+                    tree = false;
+                    return true;
+                }
+            }
+            while (scan_tree_ != tree_.cend()) {
+                const size_t candidate = *scan_tree_++;
+                if (!erased_[candidate]) {
+                    bucket = candidate;
+                    tree = true;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // Moves each cursor past the candidates that left the pass. The two-way
+        // cursor hands over to the tree-basis cursor at the end of its order.
+        void advance_cursor() {
+            if (!two_way_done_) {
+                while (cursor_two_way_ != two_way_.cend() && erased_[*cursor_two_way_])
+                    ++cursor_two_way_;
+                if (cursor_two_way_ != two_way_.cend())
+                    return;
+                two_way_done_ = true;
+            }
+            while (cursor_tree_ != tree_.cend() && erased_[*cursor_tree_])
+                ++cursor_tree_;
+        }
+
+        [[nodiscard]] std::vector<StructuredRowId> candidate_members(size_t bucket,
+                                                                     bool tree) const {
+            if (tree)
+                return impl_.active_members(bucket);
+            const std::array<StructuredRowId, 2> pair = impl_.active_pair(impl_.buckets[bucket]);
+            return std::vector<StructuredRowId>(pair.begin(), pair.end());
+        }
+
+        [[nodiscard]] static const LargePrimeKey&
+        candidate_pivot(const StructuredBatchCandidate& candidate) {
+            if (const auto* two_way = std::get_if<TwoWayMergePlan>(&candidate))
+                return two_way->witness;
+            return std::get<TreeBasisMergePlan>(candidate).pivot;
+        }
+
+        // Every bucket of a row whose active flag changed or that was appended
+        // holds a different active membership now, so its candidate is stale.
+        void touch_row(StructuredRowId row) {
+            for (const size_t bucket : impl_.rows[static_cast<size_t>(row.value)].bucket_ids)
+                dirty_.push_back(bucket);
+        }
+
+        // Builds the candidate of one bucket, stores the two sizes that order
+        // it, and files it. Returns false when the active degree is outside
+        // [2,8] and the bucket holds no candidate.
+        [[nodiscard]] bool index_bucket(size_t bucket) {
+            const size_t degree = impl_.bucket_active_degrees[bucket];
+            if (degree == 2) {
+                const TwoWayMergePlan plan = impl_.build_two_way_plan(bucket);
+                key_lp_[bucket] = plan.expected_lp_keys.size();
+                key_src_[bucket] = plan.expected_sources.size();
+                two_way_.insert(bucket);
+                return true;
+            }
+            if (degree >= 3 && degree <= 8) {
+                const TreeBasisMergePlan plan = impl_.build_tree_plan(bucket, planner_);
+                key_lp_[bucket] = plan.output_lp_nnz;
+                key_src_[bucket] = tree_source_nnz(plan);
+                tree_.insert(bucket);
+                return true;
+            }
+            return false;
+        }
+
+        void build_all() {
+            const size_t bucket_count = impl_.buckets.size();
+            key_lp_.assign(bucket_count, 0);
+            key_src_.assign(bucket_count, 0);
+            erased_.assign(bucket_count, 0);
+            for (size_t bucket = 0; bucket < bucket_count; ++bucket)
+                (void)index_bucket(bucket);
+            built_ = true;
+        }
+
+        void refresh_dirty() {
+            std::sort(dirty_.begin(), dirty_.end());
+            dirty_.erase(std::unique(dirty_.begin(), dirty_.end()), dirty_.end());
+            size_t rebuilds = 0;
+            for (const size_t bucket : dirty_) {
+                two_way_.erase(bucket);
+                tree_.erase(bucket);
+                if (index_bucket(bucket))
+                    ++rebuilds;
+            }
+            impl_.timing_recorder.note_candidate_refresh(dirty_.size(), rebuilds);
+            dirty_.clear();
+        }
+
+        Impl& impl_;
+        TreeBasisPlanner planner_;
+        std::vector<size_t> key_lp_;
+        std::vector<size_t> key_src_;
+        CandidateSet two_way_;
+        CandidateSet tree_;
+        std::vector<size_t> dirty_;
+        std::vector<uint8_t> erased_;
+        std::vector<size_t> erased_buckets_;
+        std::vector<uint8_t> claimed_;
+        std::vector<size_t> claimed_rows_;
+        bool built_ = false;
+        bool two_way_done_ = false;
+        CandidateSet::const_iterator cursor_two_way_;
+        CandidateSet::const_iterator cursor_tree_;
+        bool scan_in_two_way_ = false;
+        CandidateSet::const_iterator scan_two_way_;
+        CandidateSet::const_iterator scan_tree_;
+    };
+
+#if defined(GNFS_STRUCTURED_REDUCTION_TEST_HOOKS)
+    // Reference candidate supply for the tests: the per-pass full enumeration
+    // that the incremental schedule replaced. Every wave selects from a copy of
+    // the whole remaining list, and a processed candidate leaves that list.
+    struct FullRebuildSchedule final : ParallelPassSchedule {
+        FullRebuildSchedule(const SequentialStructuredReducer& reducer, TreeBasisPlanner planner)
+            : reducer_(reducer), planner_(planner) {}
+
+        size_t begin_pass() override {
+            two_way_ = reducer_.plan_two_way_merges();
+            tree_ = reducer_.plan_tree_basis_merges(planner_);
+            const size_t raw_candidate_count =
+                checked_resource_add(two_way_.size(), tree_.size(),
+                                     "parallel structured-reduction candidate count overflows");
+            remaining_.clear();
+            remaining_.reserve(raw_candidate_count);
+            for (const auto& plan : two_way_)
+                remaining_.emplace_back(plan);
+            for (const auto& plan : tree_)
+                remaining_.emplace_back(plan);
+            return raw_candidate_count;
+        }
+
+        [[nodiscard]] bool exhausted() override {
+            return remaining_.empty();
+        }
+
+        [[nodiscard]] StructuredConflictFreeBatchPlan
+        select_wave(StructuredIncidenceSnapshotId snapshot, size_t total_row_count,
+                    size_t batch_width) override {
+            return select_conflict_free_batch(snapshot, total_row_count, remaining_, batch_width);
+        }
+
+        void erase_processed(std::span<const StructuredBatchCandidate> selected,
+                             size_t processed) override {
+            for (size_t index = 0; index < processed; ++index)
+                std::erase(remaining_, selected[index]);
+        }
+
+        const SequentialStructuredReducer& reducer_;
+        TreeBasisPlanner planner_;
+        std::vector<TwoWayMergePlan> two_way_;
+        std::vector<TreeBasisMergePlan> tree_;
+        std::vector<StructuredBatchCandidate> remaining_;
+    };
+#endif
+
     SourceCorpus corpus;
     std::vector<Row> rows;
     std::vector<StructuredIncidenceBucket> buckets;
@@ -2258,94 +2774,16 @@ std::vector<StructuredRowId> SequentialStructuredReducer::active_row_ids() const
 }
 
 size_t SequentialStructuredReducer::peel_singletons() {
-    impl_->validate_state();
-    std::vector<size_t> pending_storage;
-    pending_storage.reserve(impl_->buckets.size());
-    std::priority_queue<size_t, std::vector<size_t>, std::greater<size_t>> pending(
-        std::greater<size_t>{}, std::move(pending_storage));
-    for (size_t bucket_id = 0; bucket_id < impl_->buckets.size(); ++bucket_id) {
-        if (impl_->bucket_active_degrees[bucket_id] == 1) {
-            pending.push(bucket_id);
-        }
-    }
-    if (!pending.empty()) {
-        if (impl_->incidence_epoch == std::numeric_limits<uint64_t>::max()) {
-            fail(StructuredReductionErrorCode::InvariantViolation,
-                 "incidence epoch would overflow during singleton peeling");
-        }
-        (void)checked_resource_add(impl_->statistics.singleton_rows_removed, impl_->active_rows,
-                                   "singleton-removal statistics overflow");
-    }
-
-    size_t removed = 0;
-    while (!pending.empty()) {
-        const size_t bucket_id = pending.top();
-        pending.pop();
-        auto& bucket = impl_->buckets[bucket_id];
-        if (impl_->bucket_active_degrees[bucket_id] != 1)
-            continue;
-
-        StructuredRowId singleton{};
-        bool found = false;
-        for (const auto row_id : bucket.adjacency) {
-            if (!impl_->rows[static_cast<size_t>(row_id.value)].active)
-                continue;
-            if (found) {
-                fail(StructuredReductionErrorCode::InvariantViolation,
-                     "singleton bucket has multiple active rows");
-            }
-            singleton = row_id;
-            found = true;
-        }
-        if (!found) {
-            fail(StructuredReductionErrorCode::InvariantViolation,
-                 "singleton bucket has no active row");
-        }
-
-        auto& row = impl_->row_at(singleton);
-        if (removed == 0)
-            impl_->invalidate_state_validation_cache();
-        row.active = false;
-        --impl_->active_rows;
-        ++removed;
-        for (const size_t affected_bucket : row.bucket_ids) {
-            auto& degree = impl_->bucket_active_degrees[affected_bucket];
-            if (degree == 0) {
-                fail(StructuredReductionErrorCode::InvariantViolation,
-                     "LP bucket degree underflow during singleton peeling");
-            }
-            --degree;
-            if (degree == 1)
-                pending.push(affected_bucket);
-        }
-    }
-
-    impl_->statistics.singleton_rows_removed = checked_resource_add(
-        impl_->statistics.singleton_rows_removed, removed, "singleton-removal statistics overflow");
-    impl_->statistics.output_rows = impl_->active_rows;
-    if (removed != 0)
-        ++impl_->incidence_epoch;
-    return removed;
+    return impl_->peel_singletons(nullptr);
 }
 
 std::vector<TwoWayMergePlan> SequentialStructuredReducer::plan_two_way_merges() const {
     impl_->validate_state();
     std::vector<TwoWayMergePlan> plans;
     for (size_t bucket_id = 0; bucket_id < impl_->buckets.size(); ++bucket_id) {
-        const auto& bucket = impl_->buckets[bucket_id];
         if (impl_->bucket_active_degrees[bucket_id] != 2)
             continue;
-        const auto members = impl_->active_pair(bucket);
-        const auto& lhs = impl_->row_at(members[0]);
-        const auto& rhs = impl_->row_at(members[1]);
-        auto sources = SourceCombination::symmetric_difference(lhs.sources, rhs.sources);
-        if (sources.empty()) {
-            fail(StructuredReductionErrorCode::InvariantViolation,
-                 "active degree-two rows have identical source transforms");
-        }
-        auto keys = symmetric_difference_lp_keys(lhs.lp_keys, rhs.lp_keys);
-        plans.push_back(TwoWayMergePlan{impl_->corpus.generation(), impl_->incidence_epoch, members,
-                                        bucket.key, std::move(sources), std::move(keys)});
+        plans.push_back(impl_->build_two_way_plan(bucket_id));
     }
 
     std::sort(plans.begin(), plans.end(),
@@ -2931,6 +3369,22 @@ SequentialStructuredReducer::reduce_budgeted(const StructuredReductionBudget& bu
 StructuredReductionRunResult SequentialStructuredReducer::reduce_budgeted_parallel(
     const StructuredReductionBudget& budget, const StructuredParallelReductionOptions& options,
     TreeBasisPlanner planner) {
+#if defined(GNFS_STRUCTURED_REDUCTION_TEST_HOOKS)
+    // Test-only reference path: the per-pass full enumeration that the
+    // incremental schedule replaced, through the same driver.
+    if (const StructuredReductionTestHook* const hook = active_structured_reduction_test_hook;
+        hook != nullptr && hook->full_rebuild_schedule) {
+        Impl::FullRebuildSchedule schedule(*this, planner);
+        return run_parallel_driver(budget, options, planner, schedule);
+    }
+#endif
+    Impl::IncrementalSchedule schedule(*impl_, planner);
+    return run_parallel_driver(budget, options, planner, schedule);
+}
+
+StructuredReductionRunResult SequentialStructuredReducer::run_parallel_driver(
+    const StructuredReductionBudget& budget, const StructuredParallelReductionOptions& options,
+    TreeBasisPlanner planner, ParallelPassSchedule& schedule) {
     validate_budget(budget);
     if (options.max_batch_candidates == 0 || options.worker_count == 0) {
         fail(StructuredReductionErrorCode::InvalidInput,
@@ -3257,16 +3711,18 @@ StructuredReductionRunResult SequentialStructuredReducer::reduce_budgeted_parall
     timing.enter(TimingStage::SingletonPeel);
     add_run_singletons(peel_singletons());
     timing.enter(TimingStage::Other);
+#if defined(GNFS_STRUCTURED_REDUCTION_TEST_HOOKS)
+    size_t pass_index = 0;
+#endif
     while (true) {
         timing.begin_pass();
+#if defined(GNFS_STRUCTURED_REDUCTION_TEST_HOOKS)
+        ++pass_index;
+#endif
         RoundAccounting accounting;
         timing.enter(TimingStage::CandidateEnumeration);
-        const auto two_way_plans = plan_two_way_merges();
-        const auto tree_plans = plan_tree_basis_merges(planner);
+        const size_t raw_candidate_count = schedule.begin_pass();
         timing.enter(TimingStage::BatchSelection);
-        const size_t raw_candidate_count =
-            checked_resource_add(two_way_plans.size(), tree_plans.size(),
-                                 "parallel structured-reduction candidate count overflows");
         if (raw_candidate_count == 0) {
             timing.close_pass();
             return finish(StructuredReductionStopReason::NoCandidates, false, false, accounting,
@@ -3277,13 +3733,6 @@ StructuredReductionRunResult SequentialStructuredReducer::reduce_budgeted_parall
             return finish(StructuredReductionStopReason::BudgetLimit, false, true, accounting,
                           nullptr);
         }
-
-        std::vector<StructuredBatchCandidate> remaining_candidates;
-        remaining_candidates.reserve(raw_candidate_count);
-        for (const auto& plan : two_way_plans)
-            remaining_candidates.emplace_back(plan);
-        for (const auto& plan : tree_plans)
-            remaining_candidates.emplace_back(plan);
 
         std::set<PersistenceFailureKey> staged_persistence_cache = impl_->persistence_limited_plans;
         bool candidate_limit_stop = false;
@@ -3297,11 +3746,10 @@ StructuredReductionRunResult SequentialStructuredReducer::reduce_budgeted_parall
                  "parallel scheduler has no commit capacity after preflight");
         }
 
-        while (!remaining_candidates.empty()) {
+        while (!schedule.exhausted()) {
             const StructuredIncidenceSnapshotId snapshot{impl_->corpus.generation(),
                                                          impl_->incidence_epoch};
-            auto selected = select_conflict_free_batch(snapshot, total_row_count(),
-                                                       remaining_candidates, batch_width);
+            const auto selected = schedule.select_wave(snapshot, total_row_count(), batch_width);
             if (selected.candidates.empty()) {
                 fail(StructuredReductionErrorCode::InvariantViolation,
                      "parallel scheduler failed to select a nonempty wave");
@@ -3374,8 +3822,7 @@ StructuredReductionRunResult SequentialStructuredReducer::reduce_budgeted_parall
             if (dispatch_candidates.empty()) {
                 if (candidate_limit_stop)
                     break;
-                for (size_t index = 0; index < processed_candidate_count; ++index)
-                    std::erase(remaining_candidates, selected.candidates[index]);
+                schedule.erase_processed(selected.candidates, processed_candidate_count);
                 continue;
             }
 
@@ -3463,11 +3910,13 @@ StructuredReductionRunResult SequentialStructuredReducer::reduce_budgeted_parall
                     next_scheduler_stats(accounting, accepted_fill_growth);
 
                 timing.enter(TimingStage::CommitCheck);
-                (void)impl_->commit_prepared_batch(prepared.snapshot_, prepared.outcomes_,
-                                                   publish_mask, prepared.prepared_candidate_count_,
-                                                   prepared.persistence_limited_candidate_count_);
+                const StructuredBatchCommitResult commit_result =
+                    impl_->commit_prepared_batch(prepared.snapshot_, prepared.outcomes_,
+                                                 publish_mask, prepared.prepared_candidate_count_,
+                                                 prepared.persistence_limited_candidate_count_);
                 timing.enter(TimingStage::Other);
 
+                schedule.note_publish(dispatch.candidates, publish_mask, commit_result.output_rows);
                 impl_->persistence_limited_plans.swap(staged_persistence_cache);
                 apply_scheduler_stats(next_stats);
                 result.commits = next_commits;
@@ -3479,15 +3928,21 @@ StructuredReductionRunResult SequentialStructuredReducer::reduce_budgeted_parall
                     StructuredReductionTestEvent::ParallelDriverBeforePostCommitPeel);
 #endif
                 timing.enter(TimingStage::SingletonPeel);
-                add_run_singletons(peel_singletons());
+                std::vector<StructuredRowId> peeled_rows;
+                add_run_singletons(impl_->peel_singletons(&peeled_rows));
+                schedule.note_peel(peeled_rows);
                 timing.enter(TimingStage::Other);
+#if defined(GNFS_STRUCTURED_REDUCTION_TEST_HOOKS)
+                trace_published_batch(active_structured_reduction_test_hook, pass_index,
+                                      dispatch.candidates, publish_mask, commit_result.output_rows,
+                                      peeled_rows);
+#endif
                 committed = true;
                 break;
             }
 
             timing.enter(TimingStage::BatchSelection);
-            for (size_t index = 0; index < processed_candidate_count; ++index)
-                std::erase(remaining_candidates, selected.candidates[index]);
+            schedule.erase_processed(selected.candidates, processed_candidate_count);
             if (candidate_limit_stop)
                 break;
         }

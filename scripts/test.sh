@@ -328,6 +328,7 @@ ALL_TEST_BINARIES=(
     test_structured_batch_commit
     test_structured_parallel_driver
     test_structured_parallel_failures
+    test_structured_candidate_index
     test_structured_incidence_builder
     test_structured_materialization
     test_structured_reduction_timing
@@ -663,6 +664,7 @@ TEST_TIMEOUT=(
     test_structured_batch_commit 10
     test_structured_parallel_driver 10
     test_structured_parallel_failures 10
+    test_structured_candidate_index 10
     test_structured_incidence_builder 10
     test_structured_materialization 10
     test_structured_reduction_timing 10
@@ -937,6 +939,7 @@ TEST_TIER=(
     test_structured_batch_commit "instant"
     test_structured_parallel_driver "instant"
     test_structured_parallel_failures "instant"
+    test_structured_candidate_index "instant"
     test_structured_incidence_builder "instant"
     test_structured_materialization "instant"
     test_structured_reduction_timing "instant"
