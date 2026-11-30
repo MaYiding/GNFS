@@ -39,6 +39,7 @@ int main() {
 #include <chrono>
 #include <csignal>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <fcntl.h>
 #include <filesystem>
@@ -461,14 +462,80 @@ flatten_and_sort_seed_records(const std::vector<SeedTraceFile>& traces) {
     return records;
 }
 
-void check_calibrated_seed_request(const ForkSeedRecord& record) {
-    CHECK(record.special_q_index == 1);
-    CHECK(record.candidate_ordinal == 5);
-    CHECK(record.side == static_cast<std::uint8_t>(gnfs::cofactor::CofactorSide::rational));
-    CHECK(record.domain ==
-          static_cast<std::uint8_t>(gnfs::cofactor::CofactorRandomDomainV1::brent_pollard_rho));
-    CHECK(record.algorithm_identity ==
-          gnfs::cofactor::COFACTOR_BRENT_POLLARD_RHO_SCHEDULE_ALGORITHM_IDENTITY_V1);
+// The seed requests that SeededFixture makes for special-q index 1: one per
+// composite cofactor, in candidate order and, within a candidate, on the
+// rational side before the algebraic side.
+//
+// The LLL basis of (q = 5, r = 1) is (1, 1), (2, -3), so a sieve candidate
+// (i, j) is (a, b) = (i + 2j, i - 3j) and a - b*m = 5*(3R*b - j) for
+// R = 93185905945582757. The sieve of the fixture region returns seven
+// candidates for this special-q, the lattice points above the threshold with
+// b > 0 and gcd(a, b) = 1:
+//
+//   ordinal  (a, b)     cofactor               class       requests
+//        0   (47, 2)    rejected on gcd(a - b*m, N) = 3    none
+//        1   (86, 41)   rejected on gcd(a - b*m, N) = 3    none
+//        2   (67, 12)   389 * 285285271361     Composite   rational
+//        3   (112, 47)  157 * 4993 * 124530569 Composite   rational
+//        4   (123, 58)  421 * 166349 * 1636043 Composite   rational
+//        5   (117, 37)  3217 * 61950729383     Composite   rational
+//        6   (134, 9)   733 * 429145987        Semiprime   rational, algebraic
+//
+// f is linear, so the two sides leave the same cofactor, and a Composite
+// rational side stops a candidate before its algebraic side. The seeded
+// Brent stage runs before legacy Pollard rho and SQUFOF, so each composite
+// cofactor requests a Brent seed. The Brent stage, rho, or SQUFOF then
+// splits each of them, and none reaches the ECM fallback.
+struct ExpectedSeedRequest final {
+    std::uint64_t candidate_ordinal = 0;
+    gnfs::cofactor::CofactorSide side = gnfs::cofactor::CofactorSide::rational;
+};
+
+[[nodiscard]] std::string describe_seed_request(const ForkSeedRecord& record) {
+    return "special_q_index=" + std::to_string(record.special_q_index) +
+           " candidate_ordinal=" + std::to_string(record.candidate_ordinal) +
+           " side=" + std::to_string(record.side) + " domain=" + std::to_string(record.domain) +
+           " algorithm_identity=" + std::to_string(record.algorithm_identity);
+}
+
+// Whether `record` is a request of the seeded Brent schedule of special-q
+// index 1 for the candidate and the side that `expected` names.
+[[nodiscard]] bool is_brent_seed_request(const ForkSeedRecord& record,
+                                         const ExpectedSeedRequest& expected) {
+    return record.special_q_index == 1 && record.candidate_ordinal == expected.candidate_ordinal &&
+           record.side == static_cast<std::uint8_t>(expected.side) &&
+           record.domain == static_cast<std::uint8_t>(
+                                gnfs::cofactor::CofactorRandomDomainV1::brent_pollard_rho) &&
+           record.algorithm_identity ==
+               gnfs::cofactor::COFACTOR_BRENT_POLLARD_RHO_SCHEDULE_ALGORITHM_IDENTITY_V1;
+}
+
+// Checks that `records` holds exactly `expected`, in order. A difference
+// throws with the request that the run recorded.
+void check_seed_request_stream(const std::vector<ForkSeedRecord>& records,
+                               const std::vector<ExpectedSeedRequest>& expected) {
+    if (records.size() != expected.size()) {
+        throw std::runtime_error("the run recorded " + std::to_string(records.size()) +
+                                 " seed requests where " + std::to_string(expected.size()) +
+                                 " were expected");
+    }
+    for (size_t index = 0; index < expected.size(); ++index) {
+        if (is_brent_seed_request(records[index], expected[index])) {
+            continue;
+        }
+        throw std::runtime_error(
+            "seed request " + std::to_string(index) + " is (" +
+            describe_seed_request(records[index]) +
+            "), expected candidate_ordinal=" + std::to_string(expected[index].candidate_ordinal) +
+            " side=" + std::to_string(static_cast<std::uint8_t>(expected[index].side)) +
+            " in the Brent domain");
+    }
+}
+
+// The first request of a run over special-q index 1: the Brent stage on the
+// rational cofactor of candidate 2.
+void check_first_seed_request(const ForkSeedRecord& record) {
+    check_seed_request_stream({record}, {{2, gnfs::cofactor::CofactorSide::rational}});
 }
 
 void write_text_file(const std::filesystem::path& path, std::string_view contents) {
@@ -1320,8 +1387,15 @@ void test_seeded_candidate_coordinates_are_semantic() {
     CHECK(run.stats[0].success);
     CHECK(run.stats[0].attempt_count == 1);
     CHECK(run.traces.size() == 1);
-    CHECK(run.traces[0].records.size() == 1);
-    check_calibrated_seed_request(run.traces[0].records[0]);
+    // The requests of the table above ExpectedSeedRequest: candidates 2 to 6
+    // on the rational side, then candidate 6 on the algebraic side.
+    check_seed_request_stream(run.traces[0].records,
+                              {{2, gnfs::cofactor::CofactorSide::rational},
+                               {3, gnfs::cofactor::CofactorSide::rational},
+                               {4, gnfs::cofactor::CofactorSide::rational},
+                               {5, gnfs::cofactor::CofactorSide::rational},
+                               {6, gnfs::cofactor::CofactorSide::rational},
+                               {6, gnfs::cofactor::CofactorSide::algebraic}});
     std::cout << "PASS\n";
 }
 
@@ -1415,8 +1489,10 @@ void test_seed_provider_failure_is_wave_fatal() {
     CHECK(stats[0].exit_status == 2);
     const auto traces = collect_seed_trace_files(trace_prefix);
     CHECK(traces.size() == 1);
+    // The provider throws on the first request, which stops the worker before
+    // it classifies any other cofactor.
     CHECK(traces[0].records.size() == 1);
-    check_calibrated_seed_request(traces[0].records[0]);
+    check_first_seed_request(traces[0].records[0]);
     check_worker_leases_removed(config.base_path, config.num_workers);
     cleanup_worker_test_artifacts(config.base_path, config.num_workers);
     std::cout << "PASS\n";
@@ -1504,8 +1580,9 @@ void test_seed_provider_failure_on_retry_is_wave_fatal() {
     CHECK(stats[0].exit_status == 2);
     const auto traces = collect_seed_trace_files(trace_prefix);
     CHECK(traces.size() == 1);
+    // Only the retry reaches the seeded path, and its first request stops it.
     CHECK(traces[0].records.size() == 1);
-    check_calibrated_seed_request(traces[0].records[0]);
+    check_first_seed_request(traces[0].records[0]);
     check_worker_leases_removed(config.base_path, config.num_workers);
     cleanup_worker_test_artifacts(config.base_path, config.num_workers);
     std::cout << "PASS\n";
