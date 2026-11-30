@@ -1040,7 +1040,7 @@ struct SequentialStructuredReducer::ParallelPassSchedule {
                 size_t batch_width) = 0;
     /// Takes the first `processed` candidates of `selected` out of the pass.
     virtual void erase_processed(std::span<const StructuredBatchCandidate> selected,
-                                 size_t processed) = 0 {
+                                 size_t processed) {
         (void)selected;
         (void)processed;
     }
