@@ -346,6 +346,10 @@ private:
     void reset_sieve_collection_stats();
     [[nodiscard]] SieveCollectionSetup configure_sieve_collection(SieveRunContext& run);
     void start_sieve_collection(SieveRunContext& run, SieveCollectionStorage& storage);
+    void report_distributed_sieve_size_gate(const SieveRunContext& run) const;
+    [[nodiscard]] relation::RelationReductionResult
+    run_distributed_sieve_stage(SieveRunContext& run, SieveCollectionStorage& storage,
+                                SieveReductionPlan& reduction_plan, SieveRunState& state);
 
     static void refresh_relation_corpus_checked(relation::RelationCorpus& corpus,
                                                 const relation::CorpusDigest& expected,

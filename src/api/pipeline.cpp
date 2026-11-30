@@ -2537,117 +2537,14 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
     SieveReductionPlan reduction_plan(*this, run, storage);
     SieveRunState state(*this, run, storage);
 
-    // ── Distributed sieve dispatch (ENV GNFS_DISTRIBUTED_SIEVE_WORKERS=N) ──
-    // When set, replace the in-process adaptive sieve loop with a single
-    // distributed run: master forks N child workers, each handles a chunk of
-    // the Special-Q index range, writes a per-worker OOC store. Master merges
-    // all worker stores into a single relation vector. Downstream filter+merge
-    // phases (Phase 4) then process those relations as usual.
-    //
-    // Limitations:
-    //   - One-shot only. The distributed wave processes up to max_special_q
-    //     SQs, evenly split across workers. The adaptive multi-round retry
-    //     loop is disabled — for under-sized SQ ranges the caller must rerun
-    //     with a wider sq_range / larger max_special_q.
-    //   - Incompatible with GNFS_SIEVE_RESUME / mid-flight checkpoints
-    //     (distributed workers do not write checkpoints — skipped when
-    //     sieve_resume_path is non-empty).
-    //   - Each worker maintains its own (a, b) seen set; the master dedups
-    //     cross-worker duplicates on merge.
-    {
-        // Size gate: distributed dispatch is only worthwhile for 30+ digit
-        // numbers where each worker chunk processes thousands of SQs. Below
-        // 30 digits the in-process adaptive loop converges in 10-100 SQs and
-        // distributed dispatch wastes work because workers cannot early-stop
-        // when the matrix target is already met.
-        // ENV GNFS_DISTRIBUTED_SIEVE_FORCE_SMALL=1 overrides the gate (test
-        // harness only).
-        if (run.distributed_workers > 0 && !run.distributed_size_gate_ok &&
-            !run.distributed_force_small) {
-            std::fprintf(stderr,
-                         "[dist_sieve] skip dispatch: digits=%zu < 30 "
-                         "(set GNFS_DISTRIBUTED_SIEVE_FORCE_SMALL=1 to override)\n",
-                         params_.digits);
-        }
-        if (run.distributed_route_selected) {
-            emit_log(LogLevel::Info, Phase::Sieving,
-                     "GNFS_DISTRIBUTED_SIEVE_WORKERS=" + std::to_string(run.distributed_workers) +
-                         " — dispatching distributed sieve");
-            std::fprintf(stderr, "[dist_sieve] dispatch: workers=%zu sq_range=[%u,%u] max_sq=%zu\n",
-                         run.distributed_workers, run.sq_range.min_q, run.sq_range.max_q,
-                         state.max_sq);
-
-            sieve::DistributedSieveConfig dist_cfg{
-                .num_workers = run.distributed_workers,
-                .base_path = run.structured_preflight.distributed_base_path,
-                .sq_per_worker = run.structured_preflight.distributed_sq_per_worker,
-                .worker_timeout_ms = run.structured_preflight.distributed_worker_timeout_ms,
-            };
-            // Cap each worker at ~max_special_q / num_workers SQs to avoid
-            // runaway sieve when the caller-specified sq_range covers vastly
-            // more primes than needed.
-            if (dist_cfg.sq_per_worker == 0 && state.max_sq > 0) {
-                dist_cfg.sq_per_worker =
-                    std::max<size_t>(1, state.max_sq / run.distributed_workers);
-            }
-
-            std::vector<sieve::DistributedSieveWorkerResult> wstats;
-            auto dist_rels = sieve::run_distributed_sieve(
-                dist_cfg, run.ctx, run.fb, run.sieve_params, run.sieve_region, run.cofac_config,
-                run.ctx.n(), run.ctx.m(), run.sq_range, &wstats);
-
-            // Sieve done — record stats.
-            for (const auto& w : wstats)
-                state.sq_count += w.sq_count;
-            stats_.timings.sieve_s = std::chrono::duration<double>(
-                                         std::chrono::high_resolution_clock::now() - run.started_at)
-                                         .count();
-            stats_.relations_found = dist_rels.size();
-            stats_.candidates_statistics_complete = false;
-            stats_.full_relations = stats_.partial_1lp = stats_.partial_2lp = 0;
-            for (const auto& relation : dist_rels) {
-                const auto count = relation.num_large_primes();
-                if (count == 0)
-                    ++stats_.full_relations;
-                else if (count == 1)
-                    ++stats_.partial_1lp;
-                else
-                    ++stats_.partial_2lp;
-            }
-            stats_.special_q_processed = state.sq_count;
-
-            // Run filter+merge once on collected relations (mirrors the
-            // adaptive-loop body but only one pass — no adaptive retry).
-            auto dist_reduction = reduction_plan.measure_reduction([&] {
-                return reduction_plan.reduce_vector(
-                    std::move(dist_rels), run.lp_enabled
-                                              ? relation::ReductionStrategy::StandardV0
-                                              : relation::ReductionStrategy::NoLargePrimes);
-            });
-            // The distributed workers own every relation payload; the eager
-            // master collector is unused. Remove its exact fresh empty pair
-            // before any success callback or normal return can strand it and
-            // block a same-path retry.
-            if (!storage.collector.discard_uncommitted_fresh_ooc_noexcept()) {
-                throw std::runtime_error(
-                    "distributed sieve could not remove its unused master OOC artifacts");
-            }
-            stats_.sieve_rounds_completed = 1;
-            stats_.sieve_stop_reason = SieveStopReason::DistributedWaveComplete;
-
-            emit_log(LogLevel::Info, Phase::Sieving,
-                     "distributed sieve done: raw=" + std::to_string(stats_.relations_found) +
-                         " usable=" + std::to_string(dist_reduction.size()) +
-                         " sq=" + std::to_string(state.sq_count));
-            std::fprintf(stderr, "[dist_sieve] done: raw=%zu usable=%zu sq=%zu\n",
-                         stats_.relations_found, dist_reduction.size(), state.sq_count);
-            emit_progress(Phase::Sieving, "Sieving complete (distributed)", 1.0);
-
-            callback_inputs.verify_before_publish();
-            dist_reduction.stage_input_fingerprint_ = input_fingerprint;
-            stats_rollback.commit();
-            return dist_reduction;
-        }
+    report_distributed_sieve_size_gate(run);
+    if (run.distributed_route_selected) {
+        relation::RelationReductionResult dist_reduction =
+            run_distributed_sieve_stage(run, storage, reduction_plan, state);
+        callback_inputs.verify_before_publish();
+        dist_reduction.stage_input_fingerprint_ = input_fingerprint;
+        stats_rollback.commit();
+        return dist_reduction;
     }
 
     // Adaptive sieve-filter-merge loop:
@@ -3532,6 +3429,115 @@ void Pipeline::start_sieve_collection(SieveRunContext& run, SieveCollectionStora
                  " matrix_cols=" + std::to_string(run.matrix_cols) + " sq_range=[" +
                  std::to_string(run.sq_range.min_q) + "," + std::to_string(run.sq_range.max_q) +
                  "]");
+}
+
+// The size gate of the distributed dispatch, reported on both routes.
+void Pipeline::report_distributed_sieve_size_gate(const SieveRunContext& run) const {
+    // Size gate: distributed dispatch is only worthwhile for 30+ digit
+    // numbers where each worker chunk processes thousands of SQs. Below
+    // 30 digits the in-process adaptive loop converges in 10-100 SQs and
+    // distributed dispatch wastes work because workers cannot early-stop
+    // when the matrix target is already met.
+    // ENV GNFS_DISTRIBUTED_SIEVE_FORCE_SMALL=1 overrides the gate (test
+    // harness only).
+    if (run.distributed_workers > 0 && !run.distributed_size_gate_ok &&
+        !run.distributed_force_small) {
+        std::fprintf(stderr,
+                     "[dist_sieve] skip dispatch: digits=%zu < 30 "
+                     "(set GNFS_DISTRIBUTED_SIEVE_FORCE_SMALL=1 to override)\n",
+                     params_.digits);
+    }
+}
+
+// ── Distributed sieve dispatch (ENV GNFS_DISTRIBUTED_SIEVE_WORKERS=N) ──
+// When set, replace the in-process adaptive sieve loop with a single
+// distributed run: master forks N child workers, each handles a chunk of
+// the Special-Q index range, writes a per-worker OOC store. Master merges
+// all worker stores into a single relation vector. Downstream filter+merge
+// phases (Phase 4) then process those relations as usual.
+//
+// Limitations:
+//   - One-shot only. The distributed wave processes up to max_special_q
+//     SQs, evenly split across workers. The adaptive multi-round retry
+//     loop is disabled — for under-sized SQ ranges the caller must rerun
+//     with a wider sq_range / larger max_special_q.
+//   - Incompatible with GNFS_SIEVE_RESUME / mid-flight checkpoints
+//     (distributed workers do not write checkpoints — skipped when
+//     sieve_resume_path is non-empty).
+//   - Each worker maintains its own (a, b) seen set; the master dedups
+//     cross-worker duplicates on merge.
+[[nodiscard]] relation::RelationReductionResult
+Pipeline::run_distributed_sieve_stage(SieveRunContext& run, SieveCollectionStorage& storage,
+                                      SieveReductionPlan& reduction_plan, SieveRunState& state) {
+    emit_log(LogLevel::Info, Phase::Sieving,
+             "GNFS_DISTRIBUTED_SIEVE_WORKERS=" + std::to_string(run.distributed_workers) +
+                 " — dispatching distributed sieve");
+    std::fprintf(stderr, "[dist_sieve] dispatch: workers=%zu sq_range=[%u,%u] max_sq=%zu\n",
+                 run.distributed_workers, run.sq_range.min_q, run.sq_range.max_q, state.max_sq);
+
+    sieve::DistributedSieveConfig dist_cfg{
+        .num_workers = run.distributed_workers,
+        .base_path = run.structured_preflight.distributed_base_path,
+        .sq_per_worker = run.structured_preflight.distributed_sq_per_worker,
+        .worker_timeout_ms = run.structured_preflight.distributed_worker_timeout_ms,
+    };
+    // Cap each worker at ~max_special_q / num_workers SQs to avoid
+    // runaway sieve when the caller-specified sq_range covers vastly
+    // more primes than needed.
+    if (dist_cfg.sq_per_worker == 0 && state.max_sq > 0) {
+        dist_cfg.sq_per_worker = std::max<size_t>(1, state.max_sq / run.distributed_workers);
+    }
+
+    std::vector<sieve::DistributedSieveWorkerResult> wstats;
+    auto dist_rels = sieve::run_distributed_sieve(dist_cfg, run.ctx, run.fb, run.sieve_params,
+                                                  run.sieve_region, run.cofac_config, run.ctx.n(),
+                                                  run.ctx.m(), run.sq_range, &wstats);
+
+    // Sieve done — record stats.
+    for (const auto& w : wstats)
+        state.sq_count += w.sq_count;
+    stats_.timings.sieve_s =
+        std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - run.started_at)
+            .count();
+    stats_.relations_found = dist_rels.size();
+    stats_.candidates_statistics_complete = false;
+    stats_.full_relations = stats_.partial_1lp = stats_.partial_2lp = 0;
+    for (const auto& relation : dist_rels) {
+        const auto count = relation.num_large_primes();
+        if (count == 0)
+            ++stats_.full_relations;
+        else if (count == 1)
+            ++stats_.partial_1lp;
+        else
+            ++stats_.partial_2lp;
+    }
+    stats_.special_q_processed = state.sq_count;
+
+    // Run filter+merge once on collected relations (mirrors the
+    // adaptive-loop body but only one pass — no adaptive retry).
+    auto dist_reduction = reduction_plan.measure_reduction([&] {
+        return reduction_plan.reduce_vector(
+            std::move(dist_rels), run.lp_enabled ? relation::ReductionStrategy::StandardV0
+                                                 : relation::ReductionStrategy::NoLargePrimes);
+    });
+    // The distributed workers own every relation payload; the eager
+    // master collector is unused. Remove its exact fresh empty pair
+    // before any success callback or normal return can strand it and
+    // block a same-path retry.
+    if (!storage.collector.discard_uncommitted_fresh_ooc_noexcept()) {
+        throw std::runtime_error(
+            "distributed sieve could not remove its unused master OOC artifacts");
+    }
+    stats_.sieve_rounds_completed = 1;
+    stats_.sieve_stop_reason = SieveStopReason::DistributedWaveComplete;
+
+    emit_log(LogLevel::Info, Phase::Sieving,
+             "distributed sieve done: raw=" + std::to_string(stats_.relations_found) + " usable=" +
+                 std::to_string(dist_reduction.size()) + " sq=" + std::to_string(state.sq_count));
+    std::fprintf(stderr, "[dist_sieve] done: raw=%zu usable=%zu sq=%zu\n", stats_.relations_found,
+                 dist_reduction.size(), state.sq_count);
+    emit_progress(Phase::Sieving, "Sieving complete (distributed)", 1.0);
+    return dist_reduction;
 }
 
 // ============================================================
