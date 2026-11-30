@@ -30,6 +30,10 @@ namespace gnfs::linalg {
 struct SGEResult;
 }
 
+namespace gnfs::sieve {
+struct SpecialQ;
+}
+
 namespace gnfs::api {
 
 namespace detail {
@@ -333,6 +337,39 @@ private:
     sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase& fb,
                            const StructuredRouteSnapshot& structured_route,
                            SieveCollectionOptions options);
+
+    // Phase 3 runs as one function per stage. sieve_and_collect_impl owns the
+    // rollback guards and passes the state between the stages in these structs.
+    struct SieveRunContext;
+    struct SieveCollectionSetup;
+    struct SieveCollectionStorage;
+    struct SieveReductionPlan;
+    struct SieveRunState;
+    struct SieveCollectionOutcome;
+
+    void reset_sieve_collection_stats();
+    [[nodiscard]] SieveCollectionSetup configure_sieve_collection(SieveRunContext& run);
+    void start_sieve_collection(SieveRunContext& run, SieveCollectionStorage& storage);
+    void report_distributed_sieve_size_gate(const SieveRunContext& run) const;
+    [[nodiscard]] relation::RelationReductionResult
+    run_distributed_sieve_stage(SieveRunContext& run, SieveCollectionStorage& storage,
+                                SieveReductionPlan& reduction_plan, SieveRunState& state);
+    void run_local_special_q_batches(SieveRunContext& run, SieveCollectionStorage& storage,
+                                     SieveReductionPlan& reduction_plan, SieveRunState& state,
+                                     SieveCollectionOutcome& outcome);
+    void process_special_q_batch(SieveRunContext& run, SieveCollectionStorage& storage,
+                                 SieveRunState& state, size_t local_sieve_thread_budget,
+                                 std::span<const sieve::SpecialQ> sq_batch, int round);
+    void publish_sieve_checkpoint(SieveRunContext& run, SieveCollectionStorage& storage,
+                                  SieveRunState& state, int checkpoint_round,
+                                  bool terminal_boundary);
+    void finalize_sieve_collection(SieveRunContext& run, SieveCollectionStorage& storage,
+                                   SieveReductionPlan& reduction_plan, SieveRunState& state,
+                                   SieveCollectionOutcome& outcome);
+    void report_sieve_collection_summary(SieveRunContext& run, SieveCollectionStorage& storage,
+                                         SieveReductionPlan& reduction_plan, SieveRunState& state,
+                                         relation::RelationReductionResult& last_reduction);
+
     static void refresh_relation_corpus_checked(relation::RelationCorpus& corpus,
                                                 const relation::CorpusDigest& expected,
                                                 const char* mismatch_message);
