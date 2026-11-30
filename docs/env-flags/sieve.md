@@ -350,7 +350,8 @@ RSS 采样策略为 `first_max_candidates`。Pipeline 只在当前批次候选�
   的划分一致，并核对 `reset_stats()` 同时清空两组计数；同一文件的
   `test_cofactorizer_classify_step_counters` 核对分类各步的次数经 `step_timings()` 汇总、相加与
   清零；`tests/test_candidate_batch.cpp` 核对
-  批次结果把每个候选恰好计一次、每个拒绝落在它那一步，带种子的路径计数相同；
+  批次结果把每个候选恰好计一次、每个拒绝落在它那一步，带种子的路径计数相同，分类各步的次数
+  在工作线程数 1、2、4、64 下都与单线程逐个验证的参照相同；
   `tests/test_integration.cpp` 核对被 $N$ 整除的候选计入 `gcd`；`tests/test_api.cpp` 的
   `test_pipeline_step_by_step` 核对这行日志出现一次、候选数与 `candidates_total` 一致；
   `tests/test_ladder_diagnostics.cpp` 解析它，含分类的十三项。阶梯记录把它写进
