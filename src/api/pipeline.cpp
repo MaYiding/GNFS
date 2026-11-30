@@ -542,6 +542,12 @@ detail::make_structured_ooc_run_paths(std::optional<std::string> configured_raw_
     };
 }
 
+// GNFS_CASCADE_V3 modes:
+//   unset / "0" / ""     → OFF (V0 only)
+//   "1" / "on" / "true"  → ON (V3 every round, original behavior)
+//   "auto" / "adaptive"  → AUTO (V3 only Round 2+; Round 1 too few LP overlaps for V3 ROI)
+enum class V3Mode { Off, On, Auto };
+
 // ============================================================
 // Fast path: trial division + Pollard rho for small N
 // ============================================================
@@ -648,12 +654,6 @@ finish_structured_filter_telemetry(std::string_view route,
     }
     return *telemetry.after.lifetime_peak_rss_bytes - *telemetry.before.lifetime_peak_rss_bytes;
 }
-
-// GNFS_CASCADE_V3 modes:
-//   unset / "0" / ""     → OFF (V0 only)
-//   "1" / "on" / "true"  → ON (V3 every round, original behavior)
-//   "auto" / "adaptive"  → AUTO (V3 only Round 2+; Round 1 too few LP overlaps for V3 ROI)
-enum class V3Mode { Off, On, Auto };
 
 inline V3Mode cascade_v3_mode() {
     const char* v = std::getenv("GNFS_CASCADE_V3");
@@ -1943,6 +1943,13 @@ FactorBase Pipeline::build_factor_base_impl(const PolynomialContext& ctx,
 // Phase 3: Sieving and Relation Collection
 // ============================================================
 
+// One geometry of the sieve region with the bucket entries of every special-q
+// that had it.
+struct SieveGeometryGroup final {
+    sieve::SieveGeometry geometry;
+    uint64_t bucket_entries = 0;
+};
+
 namespace {
 
 // The first two of the three summary logs that end the local sieve route of
@@ -1968,13 +1975,6 @@ namespace {
            " special-q: generation=" + fixed_seconds_text(generation_s) +
            "s cofactor=" + fixed_seconds_text(cofactor_s) + "s";
 }
-
-// One geometry of the sieve region with the bucket entries of every special-q
-// that had it.
-struct SieveGeometryGroup final {
-    sieve::SieveGeometry geometry;
-    uint64_t bucket_entries = 0;
-};
 
 // Keeps the geometry of one special-q in `groups`: its bucket entries join
 // the group of its geometry, and a geometry that no special-q had so far
@@ -2096,6 +2096,226 @@ relation::RelationReductionResult Pipeline::sieve_and_collect(const PolynomialCo
     return sieve_and_collect_impl(ctx, fb, structured_route, options);
 }
 
+namespace {
+
+// The Special-Q range that the sieve parameters select.
+[[nodiscard]] sieve::SpecialQRange sieve_special_q_range(const GNFSParams& params) {
+    sieve::SpecialQRange sq_range;
+    sq_range.min_q = params.special_q_min;
+    sq_range.max_q = params.special_q_max;
+    return sq_range;
+}
+
+} // namespace
+
+// What every stage of one sieve collection reads: the borrowed inputs of the
+// stage, the policies that are frozen before the first callback, the sieve and
+// cofactor parameters, the route flags, and the relation targets. Of these a
+// stage changes only batch_target and the Special-Q cursor.
+struct Pipeline::SieveRunContext final {
+    const PolynomialContext& ctx;
+    const FactorBase& fb;
+    const StructuredRouteSnapshot& structured_preflight;
+    const SieveCollectionOptions options;
+    const std::chrono::high_resolution_clock::time_point started_at;
+    const int adaptive_round_limit;
+
+    const V3Mode frozen_cascade_v3_mode;
+    const relation::RelationMergePolicy frozen_merge_policy;
+    sieve::SieveRunIdentity run_identity;
+
+    sieve::SieveParams sieve_params;
+    sieve::SieveRegion sieve_region;
+    cofactor::CofactorizerConfig cofac_config;
+    sieve::SpecialQRange sq_range;
+    sieve::SpecialQGenerator sq_gen;
+
+    const bool lp_enabled;
+    const relation::StructuredFilterPolicyDecision& structured_policy;
+    const size_t distributed_workers;
+    const bool distributed_size_gate_ok;
+    const bool distributed_force_small;
+    const bool distributed_route_selected;
+
+    size_t matrix_cols = 0;
+    size_t initial_target = 0;
+    size_t batch_target = 0;
+
+    SieveRunContext(const PolynomialContext& ctx, const FactorBase& fb,
+                    const StructuredRouteSnapshot& structured_preflight,
+                    SieveCollectionOptions options,
+                    std::chrono::high_resolution_clock::time_point started_at,
+                    const GNFSParams& params)
+        : ctx(ctx), fb(fb), structured_preflight(structured_preflight), options(options),
+          started_at(started_at),
+          adaptive_round_limit(static_cast<int>(options.adaptive_round_limit)),
+          frozen_cascade_v3_mode(cascade_v3_mode()),
+          frozen_merge_policy(relation::relation_merge_policy_from_environment()),
+          sq_range(sieve_special_q_range(params)), sq_gen(fb, sq_range),
+          lp_enabled(structured_preflight.large_primes_enabled),
+          structured_policy(structured_preflight.policy),
+          distributed_workers(structured_preflight.distributed_workers),
+          distributed_size_gate_ok(structured_preflight.distributed_size_gate_ok),
+          distributed_force_small(structured_preflight.distributed_force_small),
+          distributed_route_selected(structured_preflight.distributed_route_selected) {
+        // Freeze every relation-acceptance/reduction policy before callbacks can
+        // mutate process ENV. The same effective values are hashed into the sieve
+        // run identity, so restart with a different policy fails before OOC
+        // recovery mutation.
+        const sieve::SieveRunPolicyIdentity run_policy_identity{
+            .cascade_v3_mode = static_cast<uint8_t>(frozen_cascade_v3_mode),
+            .accept_3lp = frozen_merge_policy.accept_3lp,
+            .merge_weight3 = frozen_merge_policy.merge_weight3,
+            .weight_cutoff = static_cast<uint32_t>(frozen_merge_policy.weight_cutoff),
+            .drop_residual = frozen_merge_policy.drop_residual,
+            .structured_filter_selection =
+                static_cast<uint8_t>(structured_preflight.policy.selection),
+        };
+
+        // Bind every persisted Special-Q cursor to the exact mathematical inputs
+        // that produced its relation prefix. This is computed once per sieve run
+        // after polynomial and factor-base construction.
+        run_identity = sieve::make_sieve_run_identity(ctx, fb, params, run_policy_identity);
+
+        // Sieve params
+        sieve_params.log_scale = core::SIEVE_LOG_SCALE;
+        sieve_params.rational_threshold = params.rational_threshold;
+        sieve_params.algebraic_threshold = params.algebraic_threshold;
+
+        sieve_region.i_min = params.sieve_i_min;
+        sieve_region.i_max = params.sieve_i_max;
+        sieve_region.j_min = params.sieve_j_min;
+        sieve_region.j_max = params.sieve_j_max;
+
+        // Cofactorizer
+        cofac_config.large_prime_bound = fb.params().large_prime_bound;
+        cofac_config.allow_1lp = true;
+        // 2LP requires SQUFOF which is expensive for large LP ranges.
+        // Only enable for ≥50 digits where the LP key space is large enough to benefit.
+        cofac_config.allow_2lp = (params.digits >= 50);
+        // 3LP cofactor + filter/merge upgrade (BACKLOG #1 algo breakthrough route).
+        // Opt-in via ENV GNFS_3LP=1: 接受 (B², B³] cofactors 为 3LP relations,
+        // 拓宽 LP space. 50d β plateau ~121% 主因是 lp_bits=23 时 weight≥3 LP keys 占 30%,
+        // 接受 3LP 后 V3 cascade BFS spanning tree 处理 chain merge.
+        // 默认 OFF: 零回归. 启用 OPT-IN 时 cofactor + filter + clique_merger 三处同步.
+        cofac_config.allow_3lp = frozen_merge_policy.accept_3lp;
+    }
+
+    SieveRunContext(const SieveRunContext&) = delete;
+    SieveRunContext& operator=(const SieveRunContext&) = delete;
+};
+
+// What configure_sieve_collection decides before the relation store is opened:
+// the collector configuration, the checkpoint that a resume recovered, and
+// whether a callback requires the OOC payload to be verified again.
+struct Pipeline::SieveCollectionSetup final {
+    std::string sieve_resume_path;
+    relation::CollectorConfig coll_config;
+    std::optional<sieve::SieveCheckpoint> prior_ckpt;
+    std::optional<sieve::SieveCheckpoint> terminal_checkpoint;
+    bool verify_ooc_payload_after_callbacks = false;
+};
+
+// The relation store of one sieve collection. It is opened before the first
+// callback of the stage, so an invocation with a colliding raw base fails with
+// no callback, relation generation, or artifact mutation. The members are
+// destroyed in reverse declaration order: the guard that removes an
+// uncommitted fresh store runs before the collector that it borrows.
+struct Pipeline::SieveCollectionStorage final {
+    const std::string sieve_resume_path;
+    const relation::CollectorConfig coll_config;
+    const std::optional<sieve::SieveCheckpoint> prior_ckpt;
+    const bool verify_ooc_payload_after_callbacks;
+    // The guard below borrows this flag.
+    bool preserve_ooc_for_resume;
+    relation::RelationCollector collector;
+    FreshOOCExceptionCleanup fresh_ooc_exception_cleanup;
+    const bool recovered_finalized_ooc;
+    const bool recovered_terminal_checkpoint;
+    // The checkpoint that pairs with the durable prefix of the collector.
+    std::optional<sieve::SieveCheckpoint> terminal_checkpoint;
+
+    explicit SieveCollectionStorage(const SieveCollectionSetup& setup)
+        : sieve_resume_path(setup.sieve_resume_path), coll_config(setup.coll_config),
+          prior_ckpt(setup.prior_ckpt),
+          verify_ooc_payload_after_callbacks(setup.verify_ooc_payload_after_callbacks),
+          preserve_ooc_for_resume(setup.terminal_checkpoint.has_value()), collector(coll_config),
+          fresh_ooc_exception_cleanup(collector, preserve_ooc_for_resume),
+          recovered_finalized_ooc(collector.ooc_recovery_outcome() ==
+                                  relation::OOCRecoveryOutcome::FinalizedCorpus),
+          recovered_terminal_checkpoint(prior_ckpt.has_value() && prior_ckpt->collection_complete),
+          terminal_checkpoint(setup.terminal_checkpoint) {
+        if (recovered_finalized_ooc && !recovered_terminal_checkpoint) {
+            throw std::runtime_error(
+                "finalized OOC recovery requires a terminal collection checkpoint");
+        }
+    }
+
+    SieveCollectionStorage(const SieveCollectionStorage&) = delete;
+    SieveCollectionStorage& operator=(const SieveCollectionStorage&) = delete;
+};
+
+// The progress of one special-q run: the adaptive lattice manager, the
+// counters that a checkpoint restores, and the telemetry of the local batches.
+struct Pipeline::SieveRunState final {
+    // Shared AdaptiveBasisManager across all per-thread local_sieve instances
+    // so adaptive-lattice telemetry (special_qs, retries, rescues) aggregates
+    // across the entire sieve phase. When the manager is disabled (default),
+    // all worker calls are zero-overhead.
+    sieve::AdaptiveBasisManager adaptive_mgr{};
+    size_t sq_count = 0;
+    size_t candidates_total = 0;
+    size_t max_sq = 0;
+    int round_start = 0;
+    // Batches that passed since the last periodic checkpoint publication.
+    size_t last_checkpoint_batch = 0;
+    // The round of the last reduction probe. A run that never probed reports
+    // the round that it resumed from.
+    int last_reduction_round = 0;
+    // The lattice sieve steps of every special-q of the local route, summed
+    // over all batch workers and all rounds. Each worker measures its own
+    // steps, so the sum is a wall-clock time per worker added together, not
+    // the wall-clock time of the stage; the summary log at the end reports it.
+    sieve::SieveTimings sieve_thread_time;
+    // The geometries that the special-q of the local route sieved with, each
+    // once, for the end of the same log.
+    std::vector<SieveGeometryGroup> sieve_geometries;
+    // The cofactorization steps of every candidate of the local route, summed
+    // over all candidate workers and all rounds, in nanoseconds until the
+    // summary log converts them. As above, each worker measures its own
+    // steps, so the sum is no wall-clock time of the stage; the summary log
+    // at the end reports it.
+    cofactor::CofactorStepTimings cofactor_timings;
+
+    SieveRunState(Pipeline& pipeline, SieveRunContext& run, const SieveCollectionStorage& storage)
+        : max_sq(pipeline.params_.max_special_q) {
+        // Apply checkpoint state if resuming (BACKLOG #11e)
+        if (storage.prior_ckpt) {
+            sq_count = storage.prior_ckpt->sq_count;
+            candidates_total = storage.prior_ckpt->candidates_total;
+            run.batch_target = storage.prior_ckpt->batch_target;
+            pipeline.relations_target_ = run.batch_target;
+            round_start = storage.prior_ckpt->round;
+            run.sq_gen.reset_to(storage.prior_ckpt->current_index);
+            pipeline.emit_log(LogLevel::Info, Phase::Sieving,
+                              "resuming sieve from checkpoint: skip " + std::to_string(sq_count) +
+                                  " prior SQs");
+        }
+        last_reduction_round = round_start;
+    }
+
+    SieveRunState(const SieveRunState&) = delete;
+    SieveRunState& operator=(const SieveRunState&) = delete;
+};
+
+// The two corpora that a collection hands to its final no-callback commit.
+// Its owner declares it after the storage, so both are destroyed before the
+// collector and its guards, as they were inside the unsplit function.
+struct Pipeline::SieveCollectionOutcome final {
+    std::optional<relation::RelationReductionResult> last_reduction;
+    std::optional<relation::RelationCorpus> terminal_raw_cleanup;
+};
+
 relation::RelationReductionResult
 Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase& fb,
                                  const StructuredRouteSnapshot& structured_preflight,
@@ -2110,231 +2330,40 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
     CallbackInputScope callback_inputs(*this, ctx, fb, input_fingerprint);
     auto t0 = std::chrono::high_resolution_clock::now();
     FactorStatsRollback stats_rollback(stats_, callback_owner.state.owner_invalidated);
-    const int adaptive_round_limit = static_cast<int>(options.adaptive_round_limit);
-    stats_.sieve_rounds_completed = 0;
-    stats_.sieve_stop_reason = SieveStopReason::NotStarted;
-    stats_.special_q_batch_worker_limit = 0;
-    stats_.special_q_batch_peak_workers = 0;
-    stats_.special_q_batch_count = 0;
-    stats_.special_q_batch_peak_size = 0;
-    stats_.local_sieve_thread_budget = 0;
-    stats_.special_q_batch_peak_assigned_threads = 0;
-    stats_.special_q_worker_peak_sieve_threads = 0;
-    stats_.candidate_batch_peak_workers = 0;
-    stats_.candidate_batch_total_chunks = 0;
-    stats_.candidate_batch_peak_chunks = 0;
-    stats_.candidate_batch_peak_candidates = 0;
-    stats_.candidate_batch_rss_sample_candidates = 0;
-    stats_.candidate_batch_after_generation_current_rss_bytes.reset();
-    stats_.candidate_batch_after_cofactor_current_rss_bytes.reset();
-    stats_.candidate_batch_after_release_current_rss_bytes.reset();
-    stats_.timings.candidate_generation_s = 0.0;
-    stats_.timings.candidate_cofactor_s = 0.0;
-
-    // Freeze every relation-acceptance/reduction policy before callbacks can
-    // mutate process ENV. The same effective values are hashed into the sieve
-    // run identity, so restart with a different policy fails before OOC
-    // recovery mutation.
-    const V3Mode frozen_cascade_v3_mode = cascade_v3_mode();
-    const relation::RelationMergePolicy frozen_merge_policy =
-        relation::relation_merge_policy_from_environment();
-    const sieve::SieveRunPolicyIdentity run_policy_identity{
-        .cascade_v3_mode = static_cast<uint8_t>(frozen_cascade_v3_mode),
-        .accept_3lp = frozen_merge_policy.accept_3lp,
-        .merge_weight3 = frozen_merge_policy.merge_weight3,
-        .weight_cutoff = static_cast<uint32_t>(frozen_merge_policy.weight_cutoff),
-        .drop_residual = frozen_merge_policy.drop_residual,
-        .structured_filter_selection = static_cast<uint8_t>(structured_preflight.policy.selection),
-    };
-
-    // Sieve params
-    sieve::SieveParams sieve_params;
-    sieve_params.log_scale = core::SIEVE_LOG_SCALE;
-    sieve_params.rational_threshold = params_.rational_threshold;
-    sieve_params.algebraic_threshold = params_.algebraic_threshold;
-
-    sieve::SieveRegion sieve_region;
-    sieve_region.i_min = params_.sieve_i_min;
-    sieve_region.i_max = params_.sieve_i_max;
-    sieve_region.j_min = params_.sieve_j_min;
-    sieve_region.j_max = params_.sieve_j_max;
-
-    // Cofactorizer
-    cofactor::CofactorizerConfig cofac_config;
-    cofac_config.large_prime_bound = fb.params().large_prime_bound;
-    cofac_config.allow_1lp = true;
-    // 2LP requires SQUFOF which is expensive for large LP ranges.
-    // Only enable for ≥50 digits where the LP key space is large enough to benefit.
-    cofac_config.allow_2lp = (params_.digits >= 50);
-    // 3LP cofactor + filter/merge upgrade (BACKLOG #1 algo breakthrough route).
-    // Opt-in via ENV GNFS_3LP=1: 接受 (B², B³] cofactors 为 3LP relations,
-    // 拓宽 LP space. 50d β plateau ~121% 主因是 lp_bits=23 时 weight≥3 LP keys 占 30%,
-    // 接受 3LP 后 V3 cascade BFS spanning tree 处理 chain merge.
-    // 默认 OFF: 零回归. 启用 OPT-IN 时 cofactor + filter + clique_merger 三处同步.
-    cofac_config.allow_3lp = frozen_merge_policy.accept_3lp;
-
-    // Special-Q generator
-    sieve::SpecialQRange sq_range;
-    sq_range.min_q = params_.special_q_min;
-    sq_range.max_q = params_.special_q_max;
-    sieve::SpecialQGenerator sq_gen(fb, sq_range);
-
-    // Collector
-    relation::CollectorConfig coll_config;
-    coll_config.check_duplicates = true;
-
-    // Bind every persisted Special-Q cursor to the exact mathematical inputs
-    // that produced its relation prefix. This is computed once per sieve run
-    // after polynomial and factor-base construction.
-    const auto run_identity = sieve::make_sieve_run_identity(ctx, fb, params_, run_policy_identity);
-
-    // ── Sieve mid-flight checkpoint resume (BACKLOG #11e, ENV GNFS_SIEVE_RESUME) ──
-    // GNFS_SIEVE_RESUME=<base_path> (or GNFS_RESUME, 2026-05-21 alias covering
-    // Phase 1+2+3): enables OOC streaming + sieve checkpoint, base_path acts as
-    // both OOC base and checkpoint base. If <base_path>.sieve_ckpt exists → resume,
-    // otherwise fresh start. Sieve loop persists state every CHECKPOINT_INTERVAL
-    // batches. Normal completion → remove ckpt + flip OOC writer to MAGIC.
-    std::string sieve_resume_path = structured_preflight.resume_base_path;
-    std::optional<sieve::SieveCheckpoint> prior_ckpt;
-    std::optional<sieve::SieveCheckpoint> terminal_checkpoint;
-    if (!sieve_resume_path.empty()) {
-        const std::string ckpt_file = sieve_resume_path + ".sieve_ckpt";
-        if (sieve::SieveCheckpoint::exists(ckpt_file)) {
-            // A present but invalid checkpoint is not equivalent to no
-            // checkpoint: starting fresh would truncate the relation store and
-            // silently discard the last provable paired prefix. Fail closed.
-            prior_ckpt = sieve::SieveCheckpoint::load(ckpt_file);
-            if (!prior_ckpt->matches_run_identity(run_identity)) {
-                throw std::runtime_error(
-                    "sieve checkpoint run identity does not match N, polynomial, "
-                    "factor base, or sieve parameters");
-            }
-            const std::string checkpoint_ooc_path =
-                relation::relation_corpus_detail::freeze_ooc_path(prior_ckpt->ooc_base_path);
-            if (checkpoint_ooc_path != sieve_resume_path) {
-                throw std::runtime_error(
-                    "sieve checkpoint OOC path does not match the configured resume path");
-            }
-            if (prior_ckpt->ooc_format_version != relation::OOCRelationWriter::FORMAT_VERSION_V3 &&
-                prior_ckpt->ooc_format_version != relation::OOCRelationWriter::FORMAT_VERSION_V4) {
-                throw std::runtime_error(
-                    "sieve checkpoint requires paired OOC V3 or V4; legacy V2 recovery is unsafe");
-            }
-            if (prior_ckpt->round < 0 || prior_ckpt->round >= adaptive_round_limit) {
-                throw std::runtime_error(
-                    "sieve checkpoint round is outside the configured adaptive round limit");
-            }
-
-            coll_config.ooc_resume_snapshot = relation::OOCSnapshotDescriptor{
-                .format_version = prior_ckpt->ooc_format_version,
-                .store_id = prior_ckpt->ooc_store_id,
-                .generation = prior_ckpt->ooc_generation,
-                .count = prior_ckpt->ooc_relation_count,
-                .data_end = prior_ckpt->ooc_data_end,
-            };
-            coll_config.ooc_resume_sequence_receipt = relation::RelationSequenceReceipt{
-                .relation_count = prior_ckpt->ooc_relation_count,
-                .low = prior_ckpt->ooc_sequence_receipt_low,
-                .high = prior_ckpt->ooc_sequence_receipt_high,
-            };
-            emit_log(LogLevel::Info, Phase::Sieving,
-                     "checkpoint loaded: sq_count=" + std::to_string(prior_ckpt->sq_count) +
-                         " idx=" + std::to_string(prior_ckpt->current_index) +
-                         " round=" + std::to_string(prior_ckpt->round) +
-                         " generation=" + std::to_string(prior_ckpt->ooc_generation));
-            std::fprintf(stderr,
-                         "[sieve-resume] ckpt=%s sq_count=%llu idx=%u round=%d generation=%llu\n",
-                         ckpt_file.c_str(), static_cast<unsigned long long>(prior_ckpt->sq_count),
-                         prior_ckpt->current_index, prior_ckpt->round,
-                         static_cast<unsigned long long>(prior_ckpt->ooc_generation));
-            terminal_checkpoint = *prior_ckpt;
-        }
-        coll_config.ooc_enabled = true;
-        coll_config.ooc_base_path = sieve_resume_path;
-        emit_log(LogLevel::Info, Phase::Sieving,
-                 "resume enabled: base=" + sieve_resume_path +
-                     " ckpt_resume=" + (prior_ckpt ? "yes" : "no"));
-    }
-    // ── OOC streaming (BACKLOG #11c, ENV GNFS_OOC_RELATIONS=1) ──
-    // 50d Round 2 909K relations 时 macOS OOM-killed (2026-05-17 实测).
-    // OOC 启用后 collector 流式写盘到系统临时目录的
-    // gnfs_relations_<run-id>.{reldata,relidx},
-    // 内存只保留 (a,b) seen set, 显著减小 sieve 期间 RAM peak.
-    // 不与 GNFS_SIEVE_RESUME / GNFS_RESUME 共存 (resume 已隐含 OOC enable)
-    //
-    // Size-aware default (BACKLOG #1, 2026-05-18):
-    //   lp_bits ≥ 22 (50d+) 默认启用 OOC 防 Round 2+ OOM.
-    //   GNFS_OOC_RELATIONS=0 explicit opt-out (e.g. tests / CI).
-    //   GNFS_OOC_RELATIONS=1 explicit force-on (no size gate).
-    if (sieve_resume_path.empty()) {
-        if (structured_preflight.ooc_enabled) {
-            coll_config.ooc_enabled = true;
-            if (!structured_preflight.ooc_paths.has_value()) {
-                throw std::logic_error("OOC route snapshot is missing its frozen path namespace");
-            }
-            coll_config.ooc_base_path = structured_preflight.ooc_paths->raw_base_path;
-        }
-    }
-    const bool lp_enabled = structured_preflight.large_primes_enabled;
-    const size_t distributed_workers = structured_preflight.distributed_workers;
-    const bool distributed_size_gate_ok = structured_preflight.distributed_size_gate_ok;
-    const bool distributed_force_small = structured_preflight.distributed_force_small;
-    const bool distributed_route_selected = structured_preflight.distributed_route_selected;
-    const auto& structured_policy = structured_preflight.policy;
-    if (distributed_route_selected) {
-        // Distributed workers own every relation artifact. Do not reserve an
-        // unused master OOC pair: a process-level crash cannot run cleanup and
-        // would otherwise strand that empty namespace.
-        coll_config.ooc_enabled = false;
-        coll_config.ooc_base_path.clear();
-    }
-
-    const bool verify_ooc_payload_after_callbacks =
-        static_cast<bool>(progress_cb_) || static_cast<bool>(log_cb_);
-    bool preserve_ooc_for_resume = terminal_checkpoint.has_value();
-    relation::RelationCollector collector(coll_config);
-    FreshOOCExceptionCleanup fresh_ooc_exception_cleanup(collector, preserve_ooc_for_resume);
-    const bool recovered_finalized_ooc =
-        collector.ooc_recovery_outcome() == relation::OOCRecoveryOutcome::FinalizedCorpus;
-    const bool recovered_terminal_checkpoint =
-        prior_ckpt.has_value() && prior_ckpt->collection_complete;
-    if (recovered_finalized_ooc && !recovered_terminal_checkpoint) {
-        throw std::runtime_error(
-            "finalized OOC recovery requires a terminal collection checkpoint");
-    }
-    // Reserve/validate the exact OOC pair before the first sieve-stage callback.
-    // A direct sieve invocation with a colliding raw base therefore fails with
-    // no callback, relation generation, or artifact mutation.
+    reset_sieve_collection_stats();
+    SieveRunContext run(ctx, fb, structured_preflight, options, t0, params_);
+    const SieveCollectionSetup setup = configure_sieve_collection(run);
+    SieveCollectionStorage storage(setup);
     emit_progress(Phase::Sieving, "Starting sieve");
-    if (cofac_config.allow_3lp) {
+    if (run.cofac_config.allow_3lp) {
         emit_log(LogLevel::Info, Phase::Sieving,
                  "GNFS_3LP=1 enabled: cofactorizer accepts 3LP relations");
         std::fprintf(stderr, "[3lp] cofactor + filter accept 3LP (lp_bits=%zu B^3 bound)\n",
                      static_cast<size_t>(gnfs::util::ctz64(params_.large_prime_bound | 1)));
     }
-    if (coll_config.ooc_enabled && sieve_resume_path.empty()) {
-        const std::string& reason_str = structured_preflight.ooc_reason;
+    if (storage.coll_config.ooc_enabled && storage.sieve_resume_path.empty()) {
+        const std::string& reason_str = run.structured_preflight.ooc_reason;
         const size_t lp_bits_est = relation::estimate_lp_bits(params_.large_prime_bound);
         emit_log(LogLevel::Info, Phase::Sieving,
                  std::string("OOC mode enabled (") + reason_str +
-                     "): base=" + coll_config.ooc_base_path);
+                     "): base=" + storage.coll_config.ooc_base_path);
         std::fprintf(stderr, "[ooc] streaming relations to %s.{reldata,relidx} (%s, lp_bits=%zu)\n",
-                     coll_config.ooc_base_path.c_str(), reason_str.c_str(), lp_bits_est);
+                     storage.coll_config.ooc_base_path.c_str(), reason_str.c_str(), lp_bits_est);
     }
-    if (recovered_finalized_ooc) {
+    if (storage.recovered_finalized_ooc) {
         emit_log(LogLevel::Info, Phase::Sieving,
                  "recovered a finalized OOC corpus; skipping further sieve appends");
     }
     // CLAUDE.md 强制约定:拒绝 gcd(a-bm, N)>1 的关系
-    collector.set_polynomial_context(ctx.n(), ctx.m());
+    storage.collector.set_polynomial_context(run.ctx.n(), run.ctx.m());
 
     // Target
     const size_t factor_base_cols =
-        gnfs::util::saturating_size_add(fb.rational_count(), fb.sieve_algebraic_count());
-    size_t matrix_cols = gnfs::util::saturating_size_add(factor_base_cols, params_.target_excess);
-    size_t initial_target = params_.raw_relation_target(matrix_cols);
-    size_t batch_target = initial_target;
-    relations_target_ = initial_target;
+        gnfs::util::saturating_size_add(run.fb.rational_count(), run.fb.sieve_algebraic_count());
+    run.matrix_cols = gnfs::util::saturating_size_add(factor_base_cols, params_.target_excess);
+    run.initial_target = params_.raw_relation_target(run.matrix_cols);
+    run.batch_target = run.initial_target;
+    relations_target_ = run.initial_target;
 
     auto make_reduction_config =
         [&](size_t input_relations, relation::ReductionStrategy legacy_strategy,
@@ -2342,11 +2371,11 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
             relation::RelationReductionConfig reduction_config;
             reduction_config.filter.remove_singletons = true;
             reduction_config.filter.max_passes = 10;
-            reduction_config.large_primes_enabled = lp_enabled;
+            reduction_config.large_primes_enabled = run.lp_enabled;
             reduction_config.merge_rounds = 10;
-            reduction_config.merge_policy = frozen_merge_policy;
+            reduction_config.merge_policy = run.frozen_merge_policy;
             reduction_config.strategy =
-                relation::select_reduction_strategy(structured_policy, legacy_strategy);
+                relation::select_reduction_strategy(run.structured_policy, legacy_strategy);
             if (reduction_config.strategy == relation::ReductionStrategy::Structured) {
                 reduction_config.structured = relation::make_structured_filter_experimental_config(
                     input_relations, relation::structured_filter_hardware_workers());
@@ -2369,7 +2398,7 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
             const StructuredFilterRuntimeTelemetry& telemetry) {
             if (reduction_config.strategy == relation::ReductionStrategy::Structured) {
                 const std::string record = structured_filter_record(
-                    structured_policy, reduction, *reduction_config.structured, telemetry);
+                    run.structured_policy, reduction, *reduction_config.structured, telemetry);
                 emit_log(LogLevel::Info, Phase::Sieving, record);
                 std::fprintf(stderr, "[%s]\n", record.c_str());
             }
@@ -2402,26 +2431,26 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
     };
 
     const bool structured_ooc_route =
-        coll_config.ooc_enabled &&
-        structured_policy.selection == relation::StructuredFilterSelection::Structured;
+        storage.coll_config.ooc_enabled &&
+        run.structured_policy.selection == relation::StructuredFilterSelection::Structured;
     std::optional<relation::OOCSnapshotDescriptor> last_structured_ooc_source;
     std::optional<relation::OOCSnapshotDescriptor> last_legacy_ooc_source;
     auto reduce_collector_snapshot = [&](relation::ReductionStrategy legacy_strategy) {
         if (!structured_ooc_route) {
-            if (!coll_config.ooc_enabled) {
-                return reduce_vector(collector.snapshot_relations(), legacy_strategy);
+            if (!storage.coll_config.ooc_enabled) {
+                return reduce_vector(storage.collector.snapshot_relations(), legacy_strategy);
             }
 
             std::pair<std::vector<Relation>, relation::OOCSnapshotDescriptor> snapshot;
-            if (recovered_finalized_ooc) {
-                const auto descriptor = collector.finalize_ooc();
+            if (storage.recovered_finalized_ooc) {
+                const auto descriptor = storage.collector.finalize_ooc();
                 if (!descriptor.has_value()) {
                     throw std::logic_error(
                         "recovered legacy OOC collector has no finalized descriptor");
                 }
-                snapshot = {collector.snapshot_relations(), *descriptor};
+                snapshot = {storage.collector.snapshot_relations(), *descriptor};
             } else {
-                snapshot = collector.with_unique_ooc_prefix(
+                snapshot = storage.collector.with_unique_ooc_prefix(
                     [](const relation::CollectorUniqueOOCPrefixSource& source) {
                         return std::pair(source.read_all_verified(), source.descriptor());
                     });
@@ -2435,23 +2464,24 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
             last_legacy_ooc_source = snapshot.second;
             return reduction;
         }
-        if (!structured_preflight.ooc_paths.has_value()) {
+        if (!run.structured_preflight.ooc_paths.has_value()) {
             throw std::logic_error("structured OOC reduction is missing its frozen run paths");
         }
 
         const uint64_t generation = allocate_relation_generation();
-        const auto generation_paths = structured_preflight.ooc_paths->generation_paths(generation);
+        const auto generation_paths =
+            run.structured_preflight.ooc_paths->generation_paths(generation);
         std::optional<relation::RelationReductionConfig> reduction_config;
         std::optional<StructuredFilterRuntimeTelemetry> telemetry;
         std::optional<relation::StructuredReductionTelemetryRecord> stage_telemetry;
-        auto reduction_and_source = collector.with_unique_ooc_prefix(
+        auto reduction_and_source = storage.collector.with_unique_ooc_prefix(
             [&](const relation::CollectorUniqueOOCPrefixSource& source) {
                 reduction_config.emplace(
                     make_reduction_config(source.count(), legacy_strategy, &generation_paths));
                 auto memory_before = util::process_memory_snapshot();
                 const auto reduction_start = std::chrono::steady_clock::now();
                 auto reduction = [&] {
-                    if (!structured_preflight.stage_telemetry_enabled) {
+                    if (!run.structured_preflight.stage_telemetry_enabled) {
                         return relation::RelationReductionEngine::reduce_direct_borrowed_structured(
                             generation, source, *reduction_config);
                     }
@@ -2508,32 +2538,11 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
     };
 
     emit_log(LogLevel::Info, Phase::Sieving,
-             "target=" + std::to_string(initial_target) +
-                 " matrix_cols=" + std::to_string(matrix_cols) + " sq_range=[" +
-                 std::to_string(sq_range.min_q) + "," + std::to_string(sq_range.max_q) + "]");
-
-    // Shared AdaptiveBasisManager across all per-thread local_sieve instances
-    // so adaptive-lattice telemetry (special_qs, retries, rescues) aggregates
-    // across the entire sieve phase. When the manager is disabled (default),
-    // all worker calls are zero-overhead.
-    sieve::AdaptiveBasisManager adaptive_mgr{};
-
-    size_t sq_count = 0;
-    size_t candidates_total = 0;
-    size_t max_sq = params_.max_special_q;
-    int round_start = 0;
-
-    // Apply checkpoint state if resuming (BACKLOG #11e)
-    if (prior_ckpt) {
-        sq_count = prior_ckpt->sq_count;
-        candidates_total = prior_ckpt->candidates_total;
-        batch_target = prior_ckpt->batch_target;
-        relations_target_ = batch_target;
-        round_start = prior_ckpt->round;
-        sq_gen.reset_to(prior_ckpt->current_index);
-        emit_log(LogLevel::Info, Phase::Sieving,
-                 "resuming sieve from checkpoint: skip " + std::to_string(sq_count) + " prior SQs");
-    }
+             "target=" + std::to_string(run.initial_target) +
+                 " matrix_cols=" + std::to_string(run.matrix_cols) + " sq_range=[" +
+                 std::to_string(run.sq_range.min_q) + "," + std::to_string(run.sq_range.max_q) +
+                 "]");
+    SieveRunState state(*this, run, storage);
 
     // ── Distributed sieve dispatch (ENV GNFS_DISTRIBUTED_SIEVE_WORKERS=N) ──
     // When set, replace the in-process adaptive sieve loop with a single
@@ -2560,43 +2569,46 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
         // when the matrix target is already met.
         // ENV GNFS_DISTRIBUTED_SIEVE_FORCE_SMALL=1 overrides the gate (test
         // harness only).
-        if (distributed_workers > 0 && !distributed_size_gate_ok && !distributed_force_small) {
+        if (run.distributed_workers > 0 && !run.distributed_size_gate_ok &&
+            !run.distributed_force_small) {
             std::fprintf(stderr,
                          "[dist_sieve] skip dispatch: digits=%zu < 30 "
                          "(set GNFS_DISTRIBUTED_SIEVE_FORCE_SMALL=1 to override)\n",
                          params_.digits);
         }
-        if (distributed_route_selected) {
+        if (run.distributed_route_selected) {
             emit_log(LogLevel::Info, Phase::Sieving,
-                     "GNFS_DISTRIBUTED_SIEVE_WORKERS=" + std::to_string(distributed_workers) +
+                     "GNFS_DISTRIBUTED_SIEVE_WORKERS=" + std::to_string(run.distributed_workers) +
                          " — dispatching distributed sieve");
             std::fprintf(stderr, "[dist_sieve] dispatch: workers=%zu sq_range=[%u,%u] max_sq=%zu\n",
-                         distributed_workers, sq_range.min_q, sq_range.max_q, max_sq);
+                         run.distributed_workers, run.sq_range.min_q, run.sq_range.max_q,
+                         state.max_sq);
 
             sieve::DistributedSieveConfig dist_cfg{
-                .num_workers = distributed_workers,
-                .base_path = structured_preflight.distributed_base_path,
-                .sq_per_worker = structured_preflight.distributed_sq_per_worker,
-                .worker_timeout_ms = structured_preflight.distributed_worker_timeout_ms,
+                .num_workers = run.distributed_workers,
+                .base_path = run.structured_preflight.distributed_base_path,
+                .sq_per_worker = run.structured_preflight.distributed_sq_per_worker,
+                .worker_timeout_ms = run.structured_preflight.distributed_worker_timeout_ms,
             };
             // Cap each worker at ~max_special_q / num_workers SQs to avoid
             // runaway sieve when the caller-specified sq_range covers vastly
             // more primes than needed.
-            if (dist_cfg.sq_per_worker == 0 && max_sq > 0) {
-                dist_cfg.sq_per_worker = std::max<size_t>(1, max_sq / distributed_workers);
+            if (dist_cfg.sq_per_worker == 0 && state.max_sq > 0) {
+                dist_cfg.sq_per_worker =
+                    std::max<size_t>(1, state.max_sq / run.distributed_workers);
             }
 
             std::vector<sieve::DistributedSieveWorkerResult> wstats;
-            auto dist_rels =
-                sieve::run_distributed_sieve(dist_cfg, ctx, fb, sieve_params, sieve_region,
-                                             cofac_config, ctx.n(), ctx.m(), sq_range, &wstats);
+            auto dist_rels = sieve::run_distributed_sieve(
+                dist_cfg, run.ctx, run.fb, run.sieve_params, run.sieve_region, run.cofac_config,
+                run.ctx.n(), run.ctx.m(), run.sq_range, &wstats);
 
             // Sieve done — record stats.
             for (const auto& w : wstats)
-                sq_count += w.sq_count;
-            stats_.timings.sieve_s =
-                std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - t0)
-                    .count();
+                state.sq_count += w.sq_count;
+            stats_.timings.sieve_s = std::chrono::duration<double>(
+                                         std::chrono::high_resolution_clock::now() - run.started_at)
+                                         .count();
             stats_.relations_found = dist_rels.size();
             stats_.candidates_statistics_complete = false;
             stats_.full_relations = stats_.partial_1lp = stats_.partial_2lp = 0;
@@ -2609,20 +2621,20 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
                 else
                     ++stats_.partial_2lp;
             }
-            stats_.special_q_processed = sq_count;
+            stats_.special_q_processed = state.sq_count;
 
             // Run filter+merge once on collected relations (mirrors the
             // adaptive-loop body but only one pass — no adaptive retry).
             auto dist_reduction = measure_reduction([&] {
                 return reduce_vector(std::move(dist_rels),
-                                     lp_enabled ? relation::ReductionStrategy::StandardV0
-                                                : relation::ReductionStrategy::NoLargePrimes);
+                                     run.lp_enabled ? relation::ReductionStrategy::StandardV0
+                                                    : relation::ReductionStrategy::NoLargePrimes);
             });
             // The distributed workers own every relation payload; the eager
             // master collector is unused. Remove its exact fresh empty pair
             // before any success callback or normal return can strand it and
             // block a same-path retry.
-            if (!collector.discard_uncommitted_fresh_ooc_noexcept()) {
+            if (!storage.collector.discard_uncommitted_fresh_ooc_noexcept()) {
                 throw std::runtime_error(
                     "distributed sieve could not remove its unused master OOC artifacts");
             }
@@ -2632,9 +2644,9 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
             emit_log(LogLevel::Info, Phase::Sieving,
                      "distributed sieve done: raw=" + std::to_string(stats_.relations_found) +
                          " usable=" + std::to_string(dist_reduction.size()) +
-                         " sq=" + std::to_string(sq_count));
+                         " sq=" + std::to_string(state.sq_count));
             std::fprintf(stderr, "[dist_sieve] done: raw=%zu usable=%zu sq=%zu\n",
-                         stats_.relations_found, dist_reduction.size(), sq_count);
+                         stats_.relations_found, dist_reduction.size(), state.sq_count);
             emit_progress(Phase::Sieving, "Sieving complete (distributed)", 1.0);
 
             callback_inputs.verify_before_publish();
@@ -2647,29 +2659,30 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
     // Adaptive sieve-filter-merge loop:
     // Collect raw relations, filter+merge, check if enough usable.
     // If not, increase target and continue sieving.
-    std::optional<relation::RelationReductionResult> last_reduction;
+    SieveCollectionOutcome outcome;
+
     // BACKLOG #11e: checkpoint write 频率. Every N SQ batches (each batch
     // 2-4 SQs) we persist state. N=25 → ~50-100 SQs/checkpoint.
     // Trade-off: 频繁 → 多 disk IO; 稀疏 → resume 时丢更多 SQ.
     constexpr size_t CHECKPOINT_BATCH_INTERVAL = 25;
-    size_t last_checkpoint_batch = 0;
+
     auto publish_sieve_checkpoint = [&](int checkpoint_round, bool terminal_boundary) {
-        const auto descriptor = collector.checkpoint_ooc();
-        const auto sequence_receipt = collector.ooc_accepted_sequence_receipt();
+        const auto descriptor = storage.collector.checkpoint_ooc();
+        const auto sequence_receipt = storage.collector.ooc_accepted_sequence_receipt();
         if (sequence_receipt.relation_count != descriptor.count) {
             throw std::logic_error("OOC checkpoint receipt count differs from its descriptor");
         }
 
         sieve::SieveCheckpoint checkpoint;
-        checkpoint.sq_count = sq_count;
-        checkpoint.current_index = sq_gen.current_index();
+        checkpoint.sq_count = state.sq_count;
+        checkpoint.current_index = run.sq_gen.current_index();
         checkpoint.round = checkpoint_round;
-        checkpoint.batch_target = batch_target;
-        checkpoint.candidates_total = candidates_total;
-        checkpoint.run_n = run_identity.run_n;
-        checkpoint.run_fingerprint_lo = run_identity.fingerprint_lo;
-        checkpoint.run_fingerprint_hi = run_identity.fingerprint_hi;
-        checkpoint.ooc_base_path = sieve_resume_path;
+        checkpoint.batch_target = run.batch_target;
+        checkpoint.candidates_total = state.candidates_total;
+        checkpoint.run_n = run.run_identity.run_n;
+        checkpoint.run_fingerprint_lo = run.run_identity.fingerprint_lo;
+        checkpoint.run_fingerprint_hi = run.run_identity.fingerprint_hi;
+        checkpoint.ooc_base_path = storage.sieve_resume_path;
         checkpoint.ooc_format_version = descriptor.format_version;
         checkpoint.ooc_store_id = descriptor.store_id;
         checkpoint.ooc_generation = descriptor.generation;
@@ -2679,7 +2692,7 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
         checkpoint.ooc_sequence_receipt_high = sequence_receipt.high;
         checkpoint.collection_complete = terminal_boundary;
 
-        const std::string checkpoint_path = sieve_resume_path + ".sieve_ckpt";
+        const std::string checkpoint_path = storage.sieve_resume_path + ".sieve_ckpt";
         const std::string checkpoint_temporary =
             sieve::SieveCheckpoint::temporary_path(checkpoint_path);
         bool checkpoint_published = false;
@@ -2690,7 +2703,7 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
         // the directory durability barrier failed. Preserve the suspended raw
         // prefix until both official checkpoint paths are strictly proven
         // absent.
-        preserve_ooc_for_resume = true;
+        storage.preserve_ooc_for_resume = true;
         try {
             checkpoint.save(checkpoint_path);
             checkpoint_published = true;
@@ -2715,7 +2728,7 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
             }
         }
 
-        if (!checkpoint_published && !terminal_checkpoint.has_value() &&
+        if (!checkpoint_published && !storage.terminal_checkpoint.has_value() &&
             !sieve::SieveCheckpoint::exists(checkpoint_path) &&
             !sieve::SieveCheckpoint::exists(checkpoint_temporary)) {
             checkpoint_proven_absent = true;
@@ -2731,9 +2744,9 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
             // Reopen this durable prefix. A periodic checkpoint can retry on a
             // later batch, but the terminal boundary must not finalize a raw
             // prefix that has no exact durable receipt.
-            preserve_ooc_for_resume = false;
+            storage.preserve_ooc_for_resume = false;
             try {
-                collector.resume_ooc(descriptor);
+                storage.collector.resume_ooc(descriptor);
             } catch (const std::exception& resume_error) {
                 throw std::runtime_error("checkpoint save failed (" + checkpoint_error +
                                          ") and OOC append recovery also failed (" +
@@ -2756,11 +2769,11 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
         // pair. Periodic publication reopens it for append; terminal
         // publication deliberately remains suspended so finalize commits the
         // exact descriptor generation recorded by the checkpoint.
-        terminal_checkpoint = checkpoint;
+        storage.terminal_checkpoint = checkpoint;
         if (!terminal_boundary) {
-            collector.resume_ooc(descriptor);
+            storage.collector.resume_ooc(descriptor);
         }
-        last_checkpoint_batch = 0;
+        state.last_checkpoint_batch = 0;
         if (recovered_postpublication_error) {
             emit_log(LogLevel::Warn, Phase::Sieving,
                      "checkpoint save reported a post-publication durability error, but the "
@@ -2780,46 +2793,29 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
     stats_.local_sieve_thread_budget = local_sieve_thread_budget;
     stats_.special_q_batch_worker_limit =
         std::min(local_sieve_thread_budget, configured_batch_workers);
-
-    // The lattice sieve steps of every special-q of the local route, summed
-    // over all batch workers and all rounds. Each worker measures its own
-    // steps, so the sum is a wall-clock time per worker added together, not
-    // the wall-clock time of the stage; the summary log at the end reports it.
-    sieve::SieveTimings sieve_thread_time;
-    // The geometries that the special-q of the local route sieved with, each
-    // once, for the end of the same log.
-    std::vector<SieveGeometryGroup> sieve_geometries;
-
-    // The cofactorization steps of every candidate of the local route, summed
-    // over all candidate workers and all rounds, in nanoseconds until the
-    // summary log converts them. As above, each worker measures its own
-    // steps, so the sum is no wall-clock time of the stage; the summary log
-    // at the end reports it.
-    cofactor::CofactorStepTimings cofactor_timings;
-
-    int last_reduction_round = round_start;
-    for (int round = round_start; round < adaptive_round_limit; ++round) {
-        last_reduction_round = round;
-        stats_.relations_found = collector.size();
-        stats_.special_q_processed = sq_count;
-        relations_target_ = batch_target;
+    for (int round = state.round_start; round < run.adaptive_round_limit; ++round) {
+        state.last_reduction_round = round;
+        stats_.relations_found = storage.collector.size();
+        stats_.special_q_processed = state.sq_count;
+        relations_target_ = run.batch_target;
         emit_progress(Phase::Sieving, "Collecting relations");
         // ── Batch SQ processing: sieve + cofac in parallel ──
         // Collect a batch of SQ primes, sieve them in parallel (each thread
         // owns its own LatticeSieve copy), then cofac results in parallel.
-        while (!recovered_finalized_ooc && !recovered_terminal_checkpoint && sq_gen.has_next() &&
-               collector.size() < batch_target && sq_count < max_sq) {
+        while (!storage.recovered_finalized_ooc && !storage.recovered_terminal_checkpoint &&
+               run.sq_gen.has_next() && storage.collector.size() < run.batch_target &&
+               state.sq_count < state.max_sq) {
             // Collect a batch of SQs for parallel processing
             // Batch width freezes membership and checkpoint cadence independently
             // from the configured worker cap. Each active worker owns a sieve array.
             // Larger inputs retain the existing two-SQ memory bound.
             const size_t fixed_batch_width = (params_.digits <= 50) ? 4 : 2;
-            const size_t remaining_special_q = max_sq - sq_count;
+            const size_t remaining_special_q = state.max_sq - state.sq_count;
             const size_t batch_limit = std::min(fixed_batch_width, remaining_special_q);
             std::vector<sieve::SpecialQ> sq_batch;
             sq_batch.reserve(batch_limit);
-            while (sq_batch.size() < batch_limit && sq_gen.has_next()) {
-                auto sq = sq_gen.next();
+            while (sq_batch.size() < batch_limit && run.sq_gen.has_next()) {
+                auto sq = run.sq_gen.next();
                 if (!sq)
                     break;
                 sq_batch.push_back(*sq);
@@ -2858,13 +2854,13 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
                 auto batch_sieve_results = util::ordered_work_stealing_map<sieve::SieveResult>(
                     sq_batch.size(), static_cast<uint32_t>(n_workers),
                     [&](size_t worker_index) {
-                        auto local_sieve =
-                            std::make_unique<sieve::LatticeSieve>(ctx, fb, sieve_params);
-                        local_sieve->set_region(sieve_region);
+                        auto local_sieve = std::make_unique<sieve::LatticeSieve>(run.ctx, run.fb,
+                                                                                 run.sieve_params);
+                        local_sieve->set_region(run.sieve_region);
                         local_sieve->set_max_threads(thread_plan.threads_per_worker[worker_index]);
                         configured_sieve_threads[worker_index] =
                             local_sieve->configured_max_threads();
-                        local_sieve->set_adaptive_manager(&adaptive_mgr);
+                        local_sieve->set_adaptive_manager(&state.adaptive_mgr);
                         return local_sieve;
                     },
                     [&](std::unique_ptr<sieve::LatticeSieve>& local_sieve, size_t special_q_index) {
@@ -2875,8 +2871,8 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
                                                   candidate_generation_started)
                         .count();
                 for (const auto& sieve_result : batch_sieve_results) {
-                    sieve_thread_time.accumulate(sieve_result.timings);
-                    add_sieve_geometry(sieve_geometries, sieve_result);
+                    state.sieve_thread_time.accumulate(sieve_result.timings);
+                    add_sieve_geometry(state.sieve_geometries, sieve_result);
                 }
 
                 size_t generated_candidates = 0;
@@ -2920,7 +2916,7 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
                     static_cast<uint32_t>(local_sieve_thread_budget);
                 const auto candidate_cofactor_started = std::chrono::high_resolution_clock::now();
                 auto cofactor_batch = cofactor::verify_candidate_batch(
-                    ctx, fb, cofac_config, batch_sieve_results, cofactor_batch_options);
+                    run.ctx, run.fb, run.cofac_config, batch_sieve_results, cofactor_batch_options);
                 stats_.timings.candidate_cofactor_s +=
                     std::chrono::duration<double>(std::chrono::high_resolution_clock::now() -
                                                   candidate_cofactor_started)
@@ -2936,7 +2932,7 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
 
                 stats_.candidate_batch_peak_workers =
                     std::max(stats_.candidate_batch_peak_workers, cofactor_batch.workers_used);
-                cofactor_timings.accumulate(cofactor_batch.timings);
+                state.cofactor_timings.accumulate(cofactor_batch.timings);
                 stats_.candidate_batch_peak_chunks =
                     std::max(stats_.candidate_batch_peak_chunks, cofactor_batch.planned_chunks);
                 stats_.candidate_batch_peak_candidates = std::max(
@@ -2947,16 +2943,16 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
                 }
                 stats_.candidate_batch_total_chunks += cofactor_batch.planned_chunks;
                 if (cofactor_batch.total_candidates >
-                    std::numeric_limits<size_t>::max() - candidates_total) {
+                    std::numeric_limits<size_t>::max() - state.candidates_total) {
                     throw std::overflow_error("candidate total exceeds size_t");
                 }
-                candidates_total += cofactor_batch.total_candidates;
+                state.candidates_total += cofactor_batch.total_candidates;
 
                 // Preserve the historical collector order: special-Q first, then
                 // candidate order within that special-Q.
                 for (auto& relations : cofactor_batch.relations_by_special_q) {
                     for (auto& rel : relations)
-                        collector.add(std::move(rel));
+                        storage.collector.add(std::move(rel));
                 }
             }
             if (candidate_rss_sample_selected) {
@@ -2977,62 +2973,64 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
                     stats_.candidate_batch_after_release_current_rss_bytes.reset();
                 }
             }
-            sq_count += sq_batch.size();
+            state.sq_count += sq_batch.size();
 
             // ── Periodic checkpoint write (BACKLOG #11e) ──
             // Persist sieve state every CHECKPOINT_BATCH_INTERVAL batches when
             // GNFS_SIEVE_RESUME enabled. Crash mid-batch → next resume rewinds to
             // last successful checkpoint, drops ≤25 batches of work (acceptable).
-            if (!sieve_resume_path.empty()) {
-                ++last_checkpoint_batch;
-                if (last_checkpoint_batch >= CHECKPOINT_BATCH_INTERVAL) {
+            if (!storage.sieve_resume_path.empty()) {
+                ++state.last_checkpoint_batch;
+                if (state.last_checkpoint_batch >= CHECKPOINT_BATCH_INTERVAL) {
                     publish_sieve_checkpoint(round, false);
                 }
             }
 
             // Progress report
-            if (sq_count % params_.progress_interval == 0 || sq_count <= 8) {
+            if (state.sq_count % params_.progress_interval == 0 || state.sq_count <= 8) {
                 auto now = std::chrono::high_resolution_clock::now();
-                double elapsed = std::chrono::duration<double>(now - t0).count();
+                double elapsed = std::chrono::duration<double>(now - run.started_at).count();
                 size_t rels_per_sec =
-                    (elapsed > 0.01)
-                        ? static_cast<size_t>(static_cast<double>(collector.size()) / elapsed)
-                        : 0;
-                double pct =
-                    static_cast<double>(collector.size()) / static_cast<double>(batch_target);
-                stats_.relations_found = collector.size();
-                stats_.special_q_processed = sq_count;
-                relations_target_ = batch_target;
+                    (elapsed > 0.01) ? static_cast<size_t>(
+                                           static_cast<double>(storage.collector.size()) / elapsed)
+                                     : 0;
+                double pct = static_cast<double>(storage.collector.size()) /
+                             static_cast<double>(run.batch_target);
+                stats_.relations_found = storage.collector.size();
+                stats_.special_q_processed = state.sq_count;
+                relations_target_ = run.batch_target;
                 emit_progress(Phase::Sieving,
-                              "SQ=" + std::to_string(sq_count) +
-                                  " rels=" + std::to_string(collector.size()) + " " +
+                              "SQ=" + std::to_string(state.sq_count) +
+                                  " rels=" + std::to_string(storage.collector.size()) + " " +
                                   std::to_string(rels_per_sec) + "/s",
                               std::min(pct, 1.0));
             }
         }
 
-        if (collector.size() < 10 && !recovered_finalized_ooc && !recovered_terminal_checkpoint) {
+        if (storage.collector.size() < 10 && !storage.recovered_finalized_ooc &&
+            !storage.recovered_terminal_checkpoint) {
             stats_.sieve_stop_reason =
-                sq_count >= max_sq
+                state.sq_count >= state.max_sq
                     ? SieveStopReason::SpecialQBudgetReached
-                    : (!sq_gen.has_next() ? SieveStopReason::SpecialQRangeExhausted
-                                          : SieveStopReason::InsufficientRawRelations);
+                    : (!run.sq_gen.has_next() ? SieveStopReason::SpecialQRangeExhausted
+                                              : SieveStopReason::InsufficientRawRelations);
             break;
         }
 
         // Filter + merge a stable snapshot to check usable relation count. OOC
         // collection must remain appendable when another adaptive round is needed.
         const bool use_v3 =
-            lp_enabled && cascade_v3_enabled_for_round(frozen_cascade_v3_mode, round);
-        const auto strategy = !lp_enabled ? relation::ReductionStrategy::NoLargePrimes
-                                          : (use_v3 ? relation::ReductionStrategy::StandardV0WithV3
-                                                    : relation::ReductionStrategy::StandardV0);
+            run.lp_enabled && cascade_v3_enabled_for_round(run.frozen_cascade_v3_mode, round);
+        const auto strategy = !run.lp_enabled
+                                  ? relation::ReductionStrategy::NoLargePrimes
+                                  : (use_v3 ? relation::ReductionStrategy::StandardV0WithV3
+                                            : relation::ReductionStrategy::StandardV0);
         // Avoid retaining the previous reduced corpus while materializing the next probe.
-        last_reduction.reset();
-        last_reduction.emplace(
+        outcome.last_reduction.reset();
+        outcome.last_reduction.emplace(
             measure_reduction([&] { return reduce_collector_snapshot(strategy); }));
         ++stats_.sieve_rounds_completed;
-        const auto& reduction_stats = last_reduction->stats;
+        const auto& reduction_stats = outcome.last_reduction->stats;
 
         // V3 cascade (GNFS_CASCADE_V3=1): engine runs it after V0 on a
         // partial-relation copy; preserve the existing progress diagnostics.
@@ -3050,61 +3048,65 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
         // (matrix builder will create one column per odd-exp unique LP key).
         // 50d/60d 实测 lp_cols ratio = 64% of usable, far above 旧 5% guess.
         const size_t lp_cols = reduction_stats.output_lp_columns;
-        const size_t effective_cols = relation::effective_column_count(matrix_cols, lp_cols);
+        const size_t effective_cols = relation::effective_column_count(run.matrix_cols, lp_cols);
 
         // Check: enough usable relations?
-        if (recovered_finalized_ooc) {
+        if (storage.recovered_finalized_ooc) {
             stats_.sieve_stop_reason = SieveStopReason::RecoveredFinalizedCorpus;
             break;
         }
-        if (recovered_terminal_checkpoint) {
+        if (storage.recovered_terminal_checkpoint) {
             stats_.sieve_stop_reason = SieveStopReason::RecoveredTerminalCheckpoint;
             break;
         }
-        if (relation::has_effective_column_excess(last_reduction->size(), matrix_cols, lp_cols)) {
+        if (relation::has_effective_column_excess(outcome.last_reduction->size(), run.matrix_cols,
+                                                  lp_cols)) {
             stats_.sieve_stop_reason = SieveStopReason::EffectiveColumnExcess;
             break;
         }
 
         // Not enough — increase target and continue if SQs available
-        if (!sq_gen.has_next() || sq_count >= max_sq) {
-            stats_.sieve_stop_reason = sq_count >= max_sq ? SieveStopReason::SpecialQBudgetReached
-                                                          : SieveStopReason::SpecialQRangeExhausted;
+        if (!run.sq_gen.has_next() || state.sq_count >= state.max_sq) {
+            stats_.sieve_stop_reason = state.sq_count >= state.max_sq
+                                           ? SieveStopReason::SpecialQBudgetReached
+                                           : SieveStopReason::SpecialQRangeExhausted;
             break;
         }
 
-        double merge_rate = (collector.size() > 0) ? static_cast<double>(last_reduction->size()) /
-                                                         static_cast<double>(collector.size())
-                                                   : 0.01;
+        double merge_rate = (storage.collector.size() > 0)
+                                ? static_cast<double>(outcome.last_reduction->size()) /
+                                      static_cast<double>(storage.collector.size())
+                                : 0.01;
         const size_t target_usable = scale_by_tenths_floor(effective_cols, 11);
         const size_t needed_raw = gnfs::util::size_from_nonnegative_double_floor(
             static_cast<double>(target_usable) / std::max(merge_rate, 0.001));
         // Raise cap: for low merge rates (~2%), need up to 100× initial target
-        batch_target =
-            std::min(std::max(gnfs::util::saturating_size_product(batch_target, 2), needed_raw),
-                     gnfs::util::saturating_size_product(initial_target,
+        run.batch_target =
+            std::min(std::max(gnfs::util::saturating_size_product(run.batch_target, 2), needed_raw),
+                     gnfs::util::saturating_size_product(run.initial_target,
                                                          100)); // generous cap for low merge rates
-        relations_target_ = batch_target;
+        relations_target_ = run.batch_target;
 
         // β = lp_cols / usable (BACKLOG #1 diagnostic). β << 1 means matrix
         // build has excess and BW can find dependencies; β >= 1 means LP cols
         // dominate matrix and we're in the plateau regime.
-        double beta = (last_reduction->size() > 0) ? static_cast<double>(lp_cols) /
-                                                         static_cast<double>(last_reduction->size())
-                                                   : 0.0;
+        double beta =
+            (outcome.last_reduction->size() > 0)
+                ? static_cast<double>(lp_cols) / static_cast<double>(outcome.last_reduction->size())
+                : 0.0;
         emit_log(LogLevel::Info, Phase::Sieving,
                  "round " + std::to_string(round + 1) +
-                     ": usable=" + std::to_string(last_reduction->size()) + "/" +
-                     std::to_string(matrix_cols) + " lp_cols=" + std::to_string(lp_cols) +
+                     ": usable=" + std::to_string(outcome.last_reduction->size()) + "/" +
+                     std::to_string(run.matrix_cols) + " lp_cols=" + std::to_string(lp_cols) +
                      " eff_cols=" + std::to_string(effective_cols) +
                      " merge_rate=" + std::to_string(merge_rate) + " beta=" + std::to_string(beta) +
-                     " new_target=" + std::to_string(batch_target));
+                     " new_target=" + std::to_string(run.batch_target));
         // stderr fallback for stress/progressive runs (no log_cb_ registered)
         std::fprintf(stderr,
                      "[round %d] usable=%zu/%zu lp_cols=%zu eff_cols=%zu merge_rate=%.4f beta=%.4f "
                      "new_target=%zu\n",
-                     round + 1, last_reduction->size(), matrix_cols, lp_cols, effective_cols,
-                     merge_rate, beta, batch_target);
+                     round + 1, outcome.last_reduction->size(), run.matrix_cols, lp_cols,
+                     effective_cols, merge_rate, beta, run.batch_target);
     }
 
     if (stats_.sieve_stop_reason == SieveStopReason::NotStarted) {
@@ -3114,22 +3116,24 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
     // A tiny or already-exhausted corpus may leave the adaptive loop without
     // probing. Still publish one reduced generation for the current stable
     // raw prefix instead of exposing raw relations through the step API.
-    if (!last_reduction) {
-        const bool use_v3 = lp_enabled && cascade_v3_enabled_for_round(frozen_cascade_v3_mode,
-                                                                       last_reduction_round);
-        const auto strategy = !lp_enabled ? relation::ReductionStrategy::NoLargePrimes
-                                          : (use_v3 ? relation::ReductionStrategy::StandardV0WithV3
-                                                    : relation::ReductionStrategy::StandardV0);
-        last_reduction.emplace(
+    if (!outcome.last_reduction) {
+        const bool use_v3 =
+            run.lp_enabled &&
+            cascade_v3_enabled_for_round(run.frozen_cascade_v3_mode, state.last_reduction_round);
+        const auto strategy = !run.lp_enabled
+                                  ? relation::ReductionStrategy::NoLargePrimes
+                                  : (use_v3 ? relation::ReductionStrategy::StandardV0WithV3
+                                            : relation::ReductionStrategy::StandardV0);
+        outcome.last_reduction.emplace(
             measure_reduction([&] { return reduce_collector_snapshot(strategy); }));
         ++stats_.sieve_rounds_completed;
     }
-    if (!sieve_resume_path.empty() && !recovered_finalized_ooc) {
+    if (!storage.sieve_resume_path.empty() && !storage.recovered_finalized_ooc) {
         // Final magic may be recovered after a process exit but before
         // checkpoint removal. Bind the complete terminal relation sequence and
         // logical sieve cursor first; finalized recovery therefore never
         // adopts an extension beyond the checkpoint receipt.
-        publish_sieve_checkpoint(last_reduction_round, true);
+        publish_sieve_checkpoint(state.last_reduction_round, true);
     }
     // The adaptive loop is the last append boundary. Finalize OOC storage only
     // after every possible continuation has been decided. A structured OOC
@@ -3137,14 +3141,14 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
     // terminal raw prefix. Prove that while the collector still owns the raw
     // pair; only then transfer and remove those no-longer-needed artifacts.
     const bool remove_legacy_terminal_raw_ooc =
-        coll_config.ooc_enabled && !structured_ooc_route &&
-        options.legacy_raw_ooc_cleanup == LegacyRawOOCCleanupPolicy::RemoveArtifacts;
+        storage.coll_config.ooc_enabled && !structured_ooc_route &&
+        run.options.legacy_raw_ooc_cleanup == LegacyRawOOCCleanupPolicy::RemoveArtifacts;
     std::optional<relation::OOCSnapshotDescriptor> terminal_ooc_descriptor;
     if (structured_ooc_route) {
         if (!last_structured_ooc_source.has_value()) {
             throw std::logic_error("structured OOC route has no successful raw-prefix probe");
         }
-        terminal_ooc_descriptor = collector.finalize_ooc();
+        terminal_ooc_descriptor = storage.collector.finalize_ooc();
         if (!terminal_ooc_descriptor.has_value()) {
             throw std::logic_error("structured OOC route did not finalize an OOC store");
         }
@@ -3155,17 +3159,17 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
             terminal_ooc_descriptor->count == probed.count &&
             terminal_ooc_descriptor->data_end == probed.data_end;
         const bool generation_transition_valid =
-            recovered_finalized_ooc
+            storage.recovered_finalized_ooc
                 ? terminal_ooc_descriptor->generation == probed.generation
                 : probed.generation != std::numeric_limits<uint64_t>::max() &&
                       terminal_ooc_descriptor->generation == probed.generation + 1;
         if (!same_terminal_prefix || !generation_transition_valid ||
-            last_reduction->stats.input_relations != terminal_ooc_descriptor->count) {
+            outcome.last_reduction->stats.input_relations != terminal_ooc_descriptor->count) {
             throw std::logic_error(
                 "structured OOC final reduction does not match the terminal raw prefix");
         }
     } else {
-        terminal_ooc_descriptor = collector.finalize_ooc();
+        terminal_ooc_descriptor = storage.collector.finalize_ooc();
         if (remove_legacy_terminal_raw_ooc) {
             if (!terminal_ooc_descriptor.has_value()) {
                 throw std::logic_error(
@@ -3182,13 +3186,13 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
                 terminal_ooc_descriptor->count == probed.count &&
                 terminal_ooc_descriptor->data_end == probed.data_end;
             const bool generation_transition_valid =
-                recovered_finalized_ooc
+                storage.recovered_finalized_ooc
                     ? terminal_ooc_descriptor->generation == probed.generation
                     : probed.generation != std::numeric_limits<uint64_t>::max() &&
                           terminal_ooc_descriptor->generation == probed.generation + 1;
             if (!same_physical_prefix || !generation_transition_valid ||
-                last_reduction->stats.input_relations != terminal_ooc_descriptor->count ||
-                collector.size() != terminal_ooc_descriptor->count) {
+                outcome.last_reduction->stats.input_relations != terminal_ooc_descriptor->count ||
+                storage.collector.size() != terminal_ooc_descriptor->count) {
                 throw std::logic_error(
                     "legacy reduction does not match the terminal raw OOC prefix");
             }
@@ -3196,21 +3200,22 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
     }
 
     auto t1 = std::chrono::high_resolution_clock::now();
-    stats_.timings.sieve_s =
-        std::max(0.0, std::chrono::duration<double>(t1 - t0).count() - collection_filter_s);
+    stats_.timings.sieve_s = std::max(
+        0.0, std::chrono::duration<double>(t1 - run.started_at).count() - collection_filter_s);
 
     // Collect final stats
-    stats_.relations_found = collector.size();
-    auto coll_stats = collector.stats();
+    stats_.relations_found = storage.collector.size();
+    auto coll_stats = storage.collector.stats();
     stats_.full_relations = coll_stats.full_relations;
     stats_.partial_1lp = coll_stats.partial_1lp;
     stats_.partial_2lp = coll_stats.partial_2lp;
-    stats_.special_q_processed = sq_count;
-    stats_.candidates_total = candidates_total;
+    stats_.special_q_processed = state.sq_count;
+    stats_.candidates_total = state.candidates_total;
 
     emit_log(LogLevel::Info, Phase::Sieving,
-             "done: sq=" + std::to_string(sq_count) + " raw=" + std::to_string(collector.size()) +
-                 " usable=" + std::to_string(last_reduction->size()) +
+             "done: sq=" + std::to_string(state.sq_count) +
+                 " raw=" + std::to_string(storage.collector.size()) +
+                 " usable=" + std::to_string(outcome.last_reduction->size()) +
                  " (full=" + std::to_string(coll_stats.full_relations) +
                  " 1lp=" + std::to_string(coll_stats.partial_1lp) +
                  " 2lp=" + std::to_string(coll_stats.partial_2lp) + ")");
@@ -3219,18 +3224,18 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
     // geometries of the special-q at the end, then the steps of the
     // cofactorization summed over the candidate workers.
     emit_log(LogLevel::Info, Phase::Sieving,
-             sieve_timings_message(sq_count, stats_.timings.candidate_generation_s,
+             sieve_timings_message(state.sq_count, stats_.timings.candidate_generation_s,
                                    stats_.timings.candidate_cofactor_s));
     emit_log(LogLevel::Info, Phase::Sieving,
-             sieve_thread_time_message(sieve_thread_time, sieve_geometries));
+             sieve_thread_time_message(state.sieve_thread_time, state.sieve_geometries));
     // The large-prime bound of the workers is the configured one, or that of
     // the factor base when the configuration leaves it at zero.
-    const uint64_t cofactor_large_prime_bound = cofac_config.large_prime_bound != 0
-                                                    ? cofac_config.large_prime_bound
-                                                    : fb.params().large_prime_bound;
+    const uint64_t cofactor_large_prime_bound = run.cofac_config.large_prime_bound != 0
+                                                    ? run.cofac_config.large_prime_bound
+                                                    : run.fb.params().large_prime_bound;
     emit_log(LogLevel::Info, Phase::Sieving,
-             cofactor_timings_message(cofactor_timings, fb.rational_count(),
-                                      fb.sieve_algebraic_count(), cofactor_large_prime_bound));
+             cofactor_timings_message(state.cofactor_timings, run.fb.rational_count(),
+                                      run.fb.sieve_algebraic_count(), cofactor_large_prime_bound));
 
     // Emit BrentPollardRho stats when the ENV-gated path is enabled.
     // `tried==0` if either ENV is unset or every candidate took the SQUFOF
@@ -3253,14 +3258,14 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
     // enough excess (β plateau
     // signature), (b) SQs exhausted before target met (sieve depth too small).
     // Phase 5 will then attempt BW thin solve on the under-built matrix.
-    const size_t terminal_lp_cols = last_reduction->stats.output_lp_columns;
-    if (!relation::has_effective_column_excess(last_reduction->size(), matrix_cols,
+    const size_t terminal_lp_cols = outcome.last_reduction->stats.output_lp_columns;
+    if (!relation::has_effective_column_excess(outcome.last_reduction->size(), run.matrix_cols,
                                                terminal_lp_cols)) {
         const std::string_view stop_reason = sieve_stop_reason_name(stats_.sieve_stop_reason);
         std::fprintf(stderr,
                      "[sieve-warn] exit without excess: usable=%zu base_cols=%zu lp_cols=%zu, "
                      "stop=%.*s. Phase 5 will attempt BW thin solve.\n",
-                     last_reduction->size(), matrix_cols, terminal_lp_cols,
+                     outcome.last_reduction->size(), run.matrix_cols, terminal_lp_cols,
                      static_cast<int>(stop_reason.size()), stop_reason.data());
         emit_log(LogLevel::Warn, Phase::Sieving,
                  "sieve exit without excess: stop=" + std::string(stop_reason));
@@ -3268,8 +3273,8 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
     emit_progress(Phase::Sieving, "Sieving complete", 1.0);
 
     // Adaptive lattice telemetry (only print when manager was enabled this run).
-    if (adaptive_mgr.config().enabled) {
-        auto al = adaptive_mgr.stats().snapshot();
+    if (state.adaptive_mgr.config().enabled) {
+        auto al = state.adaptive_mgr.stats().snapshot();
         std::fprintf(stderr,
                      "[adaptive_lattice] special_qs=%llu retries=%llu rescues=%llu "
                      "low_density=%llu hits=%llu cells=%llu\n",
@@ -3285,11 +3290,10 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
                      " rescues=" + std::to_string(al.rescues_succeeded));
     }
 
-    std::optional<relation::RelationCorpus> terminal_raw_cleanup;
-    if (verify_ooc_payload_after_callbacks &&
-        last_reduction->storage_kind() == relation::RelationStorageKind::FinalizedOOC) {
+    if (storage.verify_ooc_payload_after_callbacks &&
+        outcome.last_reduction->storage_kind() == relation::RelationStorageKind::FinalizedOOC) {
         refresh_relation_corpus_checked(
-            last_reduction->corpus, last_reduction->stats.output_digest,
+            outcome.last_reduction->corpus, outcome.last_reduction->stats.output_digest,
             "structured OOC reduction changed after its terminal sieve snapshot");
     }
     if (structured_ooc_route || remove_legacy_terminal_raw_ooc) {
@@ -3301,16 +3305,17 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
         // legacy route enters this branch only through its explicit opt-in
         // cleanup policy. Cleanup is armed only after any paired checkpoint
         // has been removed successfully.
-        terminal_raw_cleanup.emplace(collector.handoff_ooc_corpus(
-            last_reduction->generation, relation::OOCCleanupPolicy::Preserve));
-        if (terminal_raw_cleanup->storage_kind() != relation::RelationStorageKind::FinalizedOOC) {
+        outcome.terminal_raw_cleanup.emplace(storage.collector.handoff_ooc_corpus(
+            outcome.last_reduction->generation, relation::OOCCleanupPolicy::Preserve));
+        if (outcome.terminal_raw_cleanup->storage_kind() !=
+            relation::RelationStorageKind::FinalizedOOC) {
             throw std::logic_error("terminal raw OOC handoff returned non-OOC storage");
         }
-        if (!preserve_ooc_for_resume) {
+        if (!storage.preserve_ooc_for_resume) {
             // With no paired checkpoint, this handoff is the last owner able to
             // remove a fresh raw pair if validation below throws.
-            const bool armed = terminal_raw_cleanup->arm_ooc_cleanup();
-            if (!armed && !recovered_finalized_ooc) {
+            const bool armed = outcome.terminal_raw_cleanup->arm_ooc_cleanup();
+            if (!armed && !storage.recovered_finalized_ooc) {
                 throw std::logic_error("fresh terminal raw OOC handoff lost cleanup ownership");
             }
             if (!armed) {
@@ -3318,8 +3323,9 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
                                      "ownership; preserving artifacts\n");
             }
         }
-        if (verify_ooc_payload_after_callbacks && relation::corpus_digest(*terminal_raw_cleanup) !=
-                                                      last_reduction->stats.raw_input_digest) {
+        if (storage.verify_ooc_payload_after_callbacks &&
+            relation::corpus_digest(*outcome.terminal_raw_cleanup) !=
+                outcome.last_reduction->stats.raw_input_digest) {
             throw std::runtime_error(
                 "terminal raw OOC corpus changed after its reduction snapshot");
         }
@@ -3327,18 +3333,18 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
 
     // Final no-callback commit. A checked removal failure leaves the
     // authoritative checkpoint and the preserve-policy raw corpus available.
-    if (!sieve_resume_path.empty()) {
+    if (!storage.sieve_resume_path.empty()) {
         sieve::SieveCheckpoint::remove_checked(
-            sieve_resume_path + ".sieve_ckpt",
-            terminal_checkpoint.has_value() ? &*terminal_checkpoint : nullptr);
+            storage.sieve_resume_path + ".sieve_ckpt",
+            storage.terminal_checkpoint.has_value() ? &*storage.terminal_checkpoint : nullptr);
         std::fprintf(stderr, "[sieve-resume] completed checkpoint removed\n");
     }
 
-    if (terminal_raw_cleanup.has_value()) {
+    if (outcome.terminal_raw_cleanup.has_value()) {
         // The storage kind was proven above and no operation can change it.
         // Arming performs no allocation or filesystem access.
-        const bool armed = terminal_raw_cleanup->arm_ooc_cleanup();
-        if (!armed && !recovered_finalized_ooc) {
+        const bool armed = outcome.terminal_raw_cleanup->arm_ooc_cleanup();
+        if (!armed && !storage.recovered_finalized_ooc) {
             throw std::logic_error("fresh terminal raw OOC corpus lost cleanup ownership");
         }
         if (!armed) {
@@ -3348,9 +3354,142 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
         }
     }
     callback_inputs.verify_before_publish();
-    last_reduction->stage_input_fingerprint_ = input_fingerprint;
+    outcome.last_reduction->stage_input_fingerprint_ = input_fingerprint;
     stats_rollback.commit();
-    return std::move(*last_reduction);
+    return std::move(*outcome.last_reduction);
+}
+
+void Pipeline::reset_sieve_collection_stats() {
+    stats_.sieve_rounds_completed = 0;
+    stats_.sieve_stop_reason = SieveStopReason::NotStarted;
+    stats_.special_q_batch_worker_limit = 0;
+    stats_.special_q_batch_peak_workers = 0;
+    stats_.special_q_batch_count = 0;
+    stats_.special_q_batch_peak_size = 0;
+    stats_.local_sieve_thread_budget = 0;
+    stats_.special_q_batch_peak_assigned_threads = 0;
+    stats_.special_q_worker_peak_sieve_threads = 0;
+    stats_.candidate_batch_peak_workers = 0;
+    stats_.candidate_batch_total_chunks = 0;
+    stats_.candidate_batch_peak_chunks = 0;
+    stats_.candidate_batch_peak_candidates = 0;
+    stats_.candidate_batch_rss_sample_candidates = 0;
+    stats_.candidate_batch_after_generation_current_rss_bytes.reset();
+    stats_.candidate_batch_after_cofactor_current_rss_bytes.reset();
+    stats_.candidate_batch_after_release_current_rss_bytes.reset();
+    stats_.timings.candidate_generation_s = 0.0;
+    stats_.timings.candidate_cofactor_s = 0.0;
+}
+
+// Checkpoint resume, the OOC default and the explicit switches, and the route
+// adjustments that decide how the relation store of the stage is opened.
+[[nodiscard]] Pipeline::SieveCollectionSetup
+Pipeline::configure_sieve_collection(SieveRunContext& run) {
+    SieveCollectionSetup setup;
+    relation::CollectorConfig& coll_config = setup.coll_config;
+    coll_config.check_duplicates = true;
+
+    // ── Sieve mid-flight checkpoint resume (BACKLOG #11e, ENV GNFS_SIEVE_RESUME) ──
+    // GNFS_SIEVE_RESUME=<base_path> (or GNFS_RESUME, 2026-05-21 alias covering
+    // Phase 1+2+3): enables OOC streaming + sieve checkpoint, base_path acts as
+    // both OOC base and checkpoint base. If <base_path>.sieve_ckpt exists → resume,
+    // otherwise fresh start. Sieve loop persists state every CHECKPOINT_INTERVAL
+    // batches. Normal completion → remove ckpt + flip OOC writer to MAGIC.
+    std::string& sieve_resume_path = setup.sieve_resume_path;
+    std::optional<sieve::SieveCheckpoint>& prior_ckpt = setup.prior_ckpt;
+    std::optional<sieve::SieveCheckpoint>& terminal_checkpoint = setup.terminal_checkpoint;
+    sieve_resume_path = run.structured_preflight.resume_base_path;
+    if (!sieve_resume_path.empty()) {
+        const std::string ckpt_file = sieve_resume_path + ".sieve_ckpt";
+        if (sieve::SieveCheckpoint::exists(ckpt_file)) {
+            // A present but invalid checkpoint is not equivalent to no
+            // checkpoint: starting fresh would truncate the relation store and
+            // silently discard the last provable paired prefix. Fail closed.
+            prior_ckpt = sieve::SieveCheckpoint::load(ckpt_file);
+            if (!prior_ckpt->matches_run_identity(run.run_identity)) {
+                throw std::runtime_error(
+                    "sieve checkpoint run identity does not match N, polynomial, "
+                    "factor base, or sieve parameters");
+            }
+            const std::string checkpoint_ooc_path =
+                relation::relation_corpus_detail::freeze_ooc_path(prior_ckpt->ooc_base_path);
+            if (checkpoint_ooc_path != sieve_resume_path) {
+                throw std::runtime_error(
+                    "sieve checkpoint OOC path does not match the configured resume path");
+            }
+            if (prior_ckpt->ooc_format_version != relation::OOCRelationWriter::FORMAT_VERSION_V3 &&
+                prior_ckpt->ooc_format_version != relation::OOCRelationWriter::FORMAT_VERSION_V4) {
+                throw std::runtime_error(
+                    "sieve checkpoint requires paired OOC V3 or V4; legacy V2 recovery is unsafe");
+            }
+            if (prior_ckpt->round < 0 || prior_ckpt->round >= run.adaptive_round_limit) {
+                throw std::runtime_error(
+                    "sieve checkpoint round is outside the configured adaptive round limit");
+            }
+
+            coll_config.ooc_resume_snapshot = relation::OOCSnapshotDescriptor{
+                .format_version = prior_ckpt->ooc_format_version,
+                .store_id = prior_ckpt->ooc_store_id,
+                .generation = prior_ckpt->ooc_generation,
+                .count = prior_ckpt->ooc_relation_count,
+                .data_end = prior_ckpt->ooc_data_end,
+            };
+            coll_config.ooc_resume_sequence_receipt = relation::RelationSequenceReceipt{
+                .relation_count = prior_ckpt->ooc_relation_count,
+                .low = prior_ckpt->ooc_sequence_receipt_low,
+                .high = prior_ckpt->ooc_sequence_receipt_high,
+            };
+            emit_log(LogLevel::Info, Phase::Sieving,
+                     "checkpoint loaded: sq_count=" + std::to_string(prior_ckpt->sq_count) +
+                         " idx=" + std::to_string(prior_ckpt->current_index) +
+                         " round=" + std::to_string(prior_ckpt->round) +
+                         " generation=" + std::to_string(prior_ckpt->ooc_generation));
+            std::fprintf(stderr,
+                         "[sieve-resume] ckpt=%s sq_count=%llu idx=%u round=%d generation=%llu\n",
+                         ckpt_file.c_str(), static_cast<unsigned long long>(prior_ckpt->sq_count),
+                         prior_ckpt->current_index, prior_ckpt->round,
+                         static_cast<unsigned long long>(prior_ckpt->ooc_generation));
+            terminal_checkpoint = *prior_ckpt;
+        }
+        coll_config.ooc_enabled = true;
+        coll_config.ooc_base_path = sieve_resume_path;
+        emit_log(LogLevel::Info, Phase::Sieving,
+                 "resume enabled: base=" + sieve_resume_path +
+                     " ckpt_resume=" + (prior_ckpt ? "yes" : "no"));
+    }
+
+    // ── OOC streaming (BACKLOG #11c, ENV GNFS_OOC_RELATIONS=1) ──
+    // 50d Round 2 909K relations 时 macOS OOM-killed (2026-05-17 实测).
+    // OOC 启用后 collector 流式写盘到系统临时目录的
+    // gnfs_relations_<run-id>.{reldata,relidx},
+    // 内存只保留 (a,b) seen set, 显著减小 sieve 期间 RAM peak.
+    // 不与 GNFS_SIEVE_RESUME / GNFS_RESUME 共存 (resume 已隐含 OOC enable)
+    //
+    // Size-aware default (BACKLOG #1, 2026-05-18):
+    //   lp_bits ≥ 22 (50d+) 默认启用 OOC 防 Round 2+ OOM.
+    //   GNFS_OOC_RELATIONS=0 explicit opt-out (e.g. tests / CI).
+    //   GNFS_OOC_RELATIONS=1 explicit force-on (no size gate).
+    if (sieve_resume_path.empty()) {
+        if (run.structured_preflight.ooc_enabled) {
+            coll_config.ooc_enabled = true;
+            if (!run.structured_preflight.ooc_paths.has_value()) {
+                throw std::logic_error("OOC route snapshot is missing its frozen path namespace");
+            }
+            coll_config.ooc_base_path = run.structured_preflight.ooc_paths->raw_base_path;
+        }
+    }
+
+    if (run.distributed_route_selected) {
+        // Distributed workers own every relation artifact. Do not reserve an
+        // unused master OOC pair: a process-level crash cannot run cleanup and
+        // would otherwise strand that empty namespace.
+        coll_config.ooc_enabled = false;
+        coll_config.ooc_base_path.clear();
+    }
+
+    setup.verify_ooc_payload_after_callbacks =
+        static_cast<bool>(progress_cb_) || static_cast<bool>(log_cb_);
+    return setup;
 }
 
 // ============================================================

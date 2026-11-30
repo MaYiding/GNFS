@@ -333,6 +333,18 @@ private:
     sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase& fb,
                            const StructuredRouteSnapshot& structured_route,
                            SieveCollectionOptions options);
+
+    // Phase 3 runs as one function per stage. sieve_and_collect_impl owns the
+    // rollback guards and passes the state between the stages in these structs.
+    struct SieveRunContext;
+    struct SieveCollectionSetup;
+    struct SieveCollectionStorage;
+    struct SieveRunState;
+    struct SieveCollectionOutcome;
+
+    void reset_sieve_collection_stats();
+    [[nodiscard]] SieveCollectionSetup configure_sieve_collection(SieveRunContext& run);
+
     static void refresh_relation_corpus_checked(relation::RelationCorpus& corpus,
                                                 const relation::CorpusDigest& expected,
                                                 const char* mismatch_message);
