@@ -457,6 +457,12 @@ public:
     /// persistence accounting are folded in slot order only after an atomic
     /// batch publication succeeds. The sequential driver remains the reference
     /// oracle; scheduler metadata remains vector-backed.
+    ///
+    /// The first planning pass enumerates the candidate of every LP bucket and
+    /// keeps one sort key per bucket. A later pass rebuilds only the candidates
+    /// of the buckets that the previous publication and its peel touched, and
+    /// orders the rest by their stored keys, so the candidates of a pass are
+    /// the same plans in the same order as a full enumeration returns.
     [[nodiscard]] StructuredReductionRunResult
     reduce_budgeted_parallel(const StructuredReductionBudget& budget,
                              const StructuredParallelReductionOptions& options,
@@ -496,6 +502,16 @@ private:
     friend class RelationReductionEngine;
 
     struct Impl;
+
+    /// Candidate supply of the budgeted parallel driver, defined in the source.
+    struct ParallelPassSchedule;
+
+    /// Body of reduce_budgeted_parallel() over one candidate supply.
+    [[nodiscard]] StructuredReductionRunResult
+    run_parallel_driver(const StructuredReductionBudget& budget,
+                        const StructuredParallelReductionOptions& options, TreeBasisPlanner planner,
+                        ParallelPassSchedule& schedule);
+
     [[nodiscard]] static std::unique_ptr<Impl>
     consume_prebuilt_incidence(SourceCorpus corpus, StructuredIncidenceBuildResult&& incidence);
     std::unique_ptr<Impl> impl_;
@@ -520,9 +536,43 @@ inline constexpr size_t no_slot = static_cast<size_t>(-1);
 
 using HookCallback = void (*)(Event event, size_t slot, void* context);
 
+/// One published slot of a CommitTraceEntry.
+struct CommitTraceSlot final {
+    /// False for a two-way merge, true for a tree-basis merge.
+    bool tree_basis = false;
+    /// The witness of a two-way merge or the pivot of a tree-basis merge.
+    LargePrimeKey pivot{};
+    std::vector<StructuredRowId> members;
+
+    [[nodiscard]] bool operator==(const CommitTraceSlot&) const = default;
+};
+
+/// Test-only record of one batch that the parallel driver published.
+struct CommitTraceEntry final {
+    /// One-based index of the planning pass that published the batch.
+    size_t pass = 0;
+    /// The published slots, in slot order.
+    std::vector<CommitTraceSlot> slots;
+    /// The rows that the batch appended, in slot order.
+    std::vector<StructuredRowId> output_rows;
+    /// The rows that the singleton peel after the publication removed.
+    std::vector<StructuredRowId> peeled_rows;
+
+    [[nodiscard]] bool operator==(const CommitTraceEntry&) const = default;
+};
+
+using CommitTrace = std::vector<CommitTraceEntry>;
+
 struct Hook final {
     HookCallback callback = nullptr;
     void* context = nullptr;
+    /// When set, the parallel driver appends one entry per published batch.
+    CommitTrace* commit_trace = nullptr;
+    /// When true, every planning pass enumerates every bucket again and every
+    /// wave selects from the whole remaining list. This is the reference path
+    /// of the incremental candidate enumeration; the budget, the stop rules,
+    /// and the commit path stay those of the driver.
+    bool full_rebuild_schedule = false;
 };
 
 [[nodiscard]] StructuredReductionRunResult reduce_budgeted_parallel_with_hook(

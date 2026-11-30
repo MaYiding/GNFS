@@ -10,6 +10,8 @@
 //   * the median of an even pass count is the lower middle pass, not the mean
 //   * every pass and every stage fits in the total
 //   * the text keeps its fixed field order, and every value is ASCII digits
+//   * the two candidate counters of the text are ordered: a refresh builds at
+//     most one plan per bucket it visits
 //   * the sequential reference driver records no timing
 //   * a legacy result and an empty record report no time
 
@@ -142,10 +144,11 @@ void check_timing_text(const StructuredReductionTiming& timing, size_t passes, s
     TEST_ASSERT(record.starts_with("Reduction timings: "));
 
     const std::vector<std::string_view> expected_keys{
-        "passes",        "commits",        "candidate_ms",    "select_ms",   "admit_ms",
-        "plan_check_ms", "materialize_ms", "commit_check_ms", "commit_ms",   "peel_ms",
-        "validate_ms",   "other_ms",       "total_ms",        "pass_ms_min", "pass_ms_median",
-        "pass_ms_max",   "clock_samples",
+        "passes",        "commits",         "candidate_ms",       "select_ms",
+        "admit_ms",      "plan_check_ms",   "materialize_ms",     "commit_check_ms",
+        "commit_ms",     "peel_ms",         "validate_ms",        "other_ms",
+        "total_ms",      "pass_ms_min",     "pass_ms_median",     "pass_ms_max",
+        "clock_samples", "candidate_scans", "candidate_rebuilds",
     };
     const auto fields = fields_of(record);
     TEST_ASSERT(fields.size() == expected_keys.size());
@@ -202,6 +205,12 @@ void test_engine_timing_matches_counters() {
         pass_sum_ns += pass_ns;
     }
     TEST_ASSERT(pass_sum_ns <= timing.total_wall_ns + slack_ns);
+
+    // A published batch advances the epoch, so every later pass refreshes the
+    // buckets that the publication touched, and a refresh never builds more
+    // plans than buckets it visits.
+    TEST_ASSERT(timing.candidate_scans > 0);
+    TEST_ASSERT(timing.candidate_rebuilds <= timing.candidate_scans);
 
     check_timing_text(timing, result.stats.structured.planning_passes,
                       result.stats.structured_run.commits);
