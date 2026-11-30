@@ -1191,6 +1191,100 @@ void test_cofactorizer_step_rejection_counts() {
     std::cout << "  Cofactorizer step rejection counts: PASSED" << std::endl;
 }
 
+// The classification steps of the uint64 path end in the step timings of the
+// Cofactorizer, one count per call. The fixture is that of
+// test_cofactorizer_step_rejection_counts, f(x) = x^2 + 5 with N = 15 and
+// m = 5, so the rational value of (c + 5, 1) is c. The seeded path reads no
+// GNFS_COFACTOR_BRENT. One large prime is not allowed and two are, with a
+// bound of 5000: every cofactor below is classified on the rational side and
+// turns the candidate down there, so the counters hold the classification of
+// that cofactor and nothing else.
+void test_cofactorizer_classify_step_counters() {
+    std::cout << "Testing Cofactorizer classify step counters..." << std::endl;
+
+    core::PolynomialContext ctx(core::Integer(15),
+                                {core::Integer(5), core::Integer(0), core::Integer(1)},
+                                core::Integer(5));
+    CHECK(ctx.verify());
+    const factor_base::FactorBase fb(core::FactorBaseParams{2, 2, 5000});
+    CofactorizerConfig config;
+    config.large_prime_bound = 5000;
+    config.allow_1lp = false;
+    config.allow_2lp = true;
+    config.allow_3lp = false;
+    Cofactorizer cofactorizer(ctx, fb, config);
+    // The all-zero digest is a valid seed. The seeded path asks for one only
+    // when a stage that needs it runs.
+    struct FixedSeed final : CofactorSeedProvider {
+        CofactorSeed256 seed_for(const CofactorSeedRequestV1&) const override {
+            return CofactorSeed256{};
+        }
+    } provider;
+
+    // Classifies `cofactor` as the rational cofactor of (cofactor + 5, 1),
+    // which the configuration turns down, and returns the change of the
+    // classification counters of the instance.
+    const auto classify_of = [&](std::uint64_t cofactor) {
+        const ClassifyStepCounters before = cofactorizer.step_timings().classify;
+        CHECK(!cofactorizer
+                   .verify(static_cast<int64_t>(cofactor + 5), 1, 0, 0,
+                           CofactorAttemptCoordinates{}, provider)
+                   .has_value());
+        return cofactorizer.step_timings().classify.change_since(before);
+    };
+
+    // The prime 104729 lies above the bound: TooLarge after one primality
+    // test, and no other step runs.
+    const ClassifyStepCounters prime = classify_of(104729);
+    CHECK(prime.prime_calls == 1 && prime.power_calls == 0 && prime.trial_calls == 0);
+    CHECK(prime.brent_calls == 0 && prime.rho_calls == 0 && prime.squfof_calls == 0);
+    CHECK(prime.ecm_calls == 0 && prime.squfof_iters == 0);
+
+    // 2401 is 49^2 and 49 is 7^2: two perfect-power tests reach the prime
+    // base, which one large prime turned off makes unacceptable.
+    const ClassifyStepCounters power = classify_of(2401);
+    CHECK(power.prime_calls == 1 && power.power_calls == 2 && power.trial_calls == 0);
+    CHECK(power.brent_calls == 0 && power.rho_calls == 0 && power.squfof_calls == 0);
+    CHECK(power.ecm_calls == 0 && power.squfof_iters == 0);
+
+    // 7 * 104729 has a factor among the 25 small primes, and 101 * 104729,
+    // which is below 2^32, one in the table up to 65521. Both leave 104729
+    // above the bound, so both are composites and neither reaches a
+    // factoring step.
+    const ClassifyStepCounters small = classify_of(7 * 104729);
+    const ClassifyStepCounters mid = classify_of(101 * 104729);
+    for (const ClassifyStepCounters& counters : {small, mid}) {
+        CHECK(counters.prime_calls == 1 && counters.power_calls == 1);
+        CHECK(counters.trial_calls == 1);
+        CHECK(counters.brent_calls == 0 && counters.rho_calls == 0);
+        CHECK(counters.squfof_calls == 0 && counters.ecm_calls == 0);
+        CHECK(counters.squfof_iters == 0);
+    }
+
+    // The instance holds the sum of the four classifications. A step that
+    // never ran holds no time either.
+    const ClassifyStepCounters total = cofactorizer.step_timings().classify;
+    CHECK(total.prime_calls == 4 && total.power_calls == 4 && total.trial_calls == 2);
+    CHECK(total.brent_calls == 0 && total.rho_calls == 0 && total.squfof_calls == 0);
+    CHECK(total.ecm_calls == 0 && total.squfof_fail == 0 && total.rho_fail == 0);
+    CHECK(total.brent_fail == 0 && total.squfof_iters == 0);
+    CHECK(total.squfof_ns == 0 && total.rho_ns == 0 && total.brent_ns == 0);
+    CHECK(total.ecm_ns == 0);
+    CHECK(cofactorizer.step_timings().rational_classify_rejects == 4);
+
+    // accumulate() adds the classification of one value to another, and
+    // reset_stats() clears it with the rest.
+    CofactorStepTimings summed;
+    summed.accumulate(cofactorizer.step_timings());
+    summed.accumulate(cofactorizer.step_timings());
+    CHECK(summed.classify.prime_calls == 8 && summed.classify.power_calls == 8);
+    CHECK(summed.classify.trial_calls == 4 && summed.total == 8);
+    cofactorizer.reset_stats();
+    CHECK(cofactorizer.step_timings() == CofactorStepTimings{});
+
+    std::cout << "  Cofactorizer classify step counters: PASSED" << std::endl;
+}
+
 void test_special_q_valuation_chunks() {
     // f(x) = (x-2)^2 + c(x-2) + norm. Choosing c = 1 + (norm mod (6*91))
     // gives f(1) = 0 mod N, with roots 1 mod 2 and 1,2 mod 3.
@@ -1452,6 +1546,7 @@ int main() {
     failed += !run_case(test_cofactorizer_large_prime_storage);
     failed += !run_case(test_special_q_root_identity_validation);
     failed += !run_case(test_cofactorizer_step_rejection_counts);
+    failed += !run_case(test_cofactorizer_classify_step_counters);
     failed += !run_case(test_explicit_empty_algebraic_prefix);
     failed += !run_case(test_compute_alg_lp_root_projective);
     failed += !run_case(test_compute_alg_lp_root_input_guards);

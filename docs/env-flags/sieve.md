@@ -309,32 +309,51 @@ RSS 采样策略为 `first_max_candidates`。Pipeline 只在当前批次候选�
   `rational_classify` 或 `algebraic`，与 `CofactorizerStats` 的划分一致。(a, b) 无效或
   special-q 根不匹配的候选在第一步之前就返回，只计入 `total`。
 - **开销**：走到构造关系的候选读 8 次时钟，被拒绝的候选更少，每次几十纳秒，相对每候选
-  几十微秒可以忽略。时间一路按纳秒累加，跨工作线程、跨批次、跨轮次求和之后，流水线打这行
+  几十微秒可以忽略；分类内的分步计数另加下面说的几次。时间一路按纳秒累加，跨工作线程、跨批次、
+  跨轮次求和之后，流水线打这行
   日志时才一次换成整型毫秒，所以单个候选的微秒、单个工作线程在单个批次里不到一毫秒的
   一步，都不会在求和之前被舍掉。
 - **各工作线程墙钟之和**：`verify_candidate_batch()` 为每个工作线程建一个 `Cofactorizer`，
   映射结束后把各实例的计数器相加，放进 `CandidateBatchResult::timings`，流水线再跨批次、
   跨轮次累加。汇总值是各工作线程墙钟之和，可以大于阶段的真实墙钟；余因子分解半程的墙钟
   看 `timings.candidate_cofactor_s`。总量不进 `FactorStats`。
+- **分类的分步计数**（`include/gnfs/cofactor/smooth_check.hpp`，`cofactor::ClassifyStepCounters`）：
+  `rational_classify` 与 `algebraic_classify` 两项各自包含按余因子大小的快速拒绝和分类，分类再按
+  uint64 路径的步骤拆开。分类函数在 `std::chrono::steady_clock` 上记每一步的线程时间与次数，写进
+  调用线程的线程局部累加器；`Cofactorizer` 在每次分类前后各读一次，把差值加进自己的
+  `CofactorStepTimings::classify`，所以跨工作线程、跨批次求和的方式与七步时间相同。步骤依次是
+  素性检验、素数幂检验（含对底数的素性检验）、试除（97 以内的 25 个素数，余因子小于 $2^{32}$ 时
+  再试除到 65521 的素数表）、SQUFOF、带种子的 Brent 阶段、legacy Pollard rho、ECM 回退。每个候选
+  在素性检验前后各读一次时钟，之后每走一步再读一次：素数两次，依次走完其余五步到 ECM 的合数七次，
+  带种子的 Brent 阶段启用时再多一次，余因子为 1 的候选不读。SQUFOF 走
+  `factor_with_diagnostics()`，它与 `factor()` 返回同一个因子，并累计每个乘子的前向迭代数。3LP
+  窗口与超出 uint64 的路径不计数。
 - **汇总日志**（`src/api/pipeline.cpp`，`Sieve thread-time:` 行之后，一行 `Info`）：
 
   ```text
-  Cofactor timings for <total> candidates: rational_norm=<ms>ms rational_division=<ms>ms rational_classify=<ms>ms algebraic_norm=<ms>ms algebraic_division=<ms>ms algebraic_classify=<ms>ms build=<ms>ms rejects=gcd:<n>,special_q:<n>,rational_fast:<n>,rational_classify:<n>,algebraic:<n> accepted=<n> fb_rational=<n> fb_algebraic=<n> lp_bound=<n>
+  Cofactor timings for <total> candidates: rational_norm=<ms>ms rational_division=<ms>ms rational_classify=<ms>ms algebraic_norm=<ms>ms algebraic_division=<ms>ms algebraic_classify=<ms>ms build=<ms>ms rejects=gcd:<n>,special_q:<n>,rational_fast:<n>,rational_classify:<n>,algebraic:<n> accepted=<n> fb_rational=<n> fb_algebraic=<n> lp_bound=<n> classify_prime_ms=<ms>ms classify_power_ms=<ms>ms classify_trial_ms=<ms>ms classify_squfof_ms=<ms>ms squfof_calls=<n> squfof_fail=<n> squfof_iters=<n> classify_brent_ms=<ms>ms brent_fail=<n> classify_rho_ms=<ms>ms rho_fail=<n> classify_ecm_ms=<ms>ms ecm_calls=<n>
   ```
 
   `<total>` 是阶段验证过的候选数，前七个数是上面七步在全部候选工作线程上的和，
-  `rejects=` 与 `accepted=` 是各步拒绝与接受的候选数。最后三项来自因子基与配置，整行只打
-  一次：`fb_rational` 是 `fb.rational_count()`，`fb_algebraic` 是
-  `fb.sieve_algebraic_count()`，`lp_bound` 是 `Cofactorizer` 实际使用的 `large_prime_bound`。
+  `rejects=` 与 `accepted=` 是各步拒绝与接受的候选数。`fb_rational` 是 `fb.rational_count()`，
+  `fb_algebraic` 是 `fb.sieve_algebraic_count()`，`lp_bound` 是 `Cofactorizer` 实际使用的
+  `large_prime_bound`。最后十三项是上面分类的分步计数，两侧合计：`classify_prime_ms`、
+  `classify_power_ms`、`classify_trial_ms`、`classify_squfof_ms`、`classify_brent_ms`、
+  `classify_rho_ms`、`classify_ecm_ms` 依次是素性检验、素数幂检验、试除、SQUFOF、带种子的 Brent、
+  legacy rho、ECM 的线程时间；`squfof_calls` 与 `squfof_fail` 是 SQUFOF 的调用数与没有返回因子的
+  调用数，`squfof_iters` 是它试过的每个乘子的前向迭代总数，`brent_fail` 与 `rho_fail` 是两个 rho
+  阶段没有返回因子的调用数，`ecm_calls` 是 ECM 的调用数。整行只打一次。
   `GNFS_DISTRIBUTED_SIEVE_WORKERS` 启用时不走本地 route，这一行不出现；没有做余因子分解的
   阶段各计数为 0。
 - **测试**：`tests/test_cofactor.cpp` 用一组在各步被拒绝的候选核对新计数器与原有 `stats()`
-  的划分一致，并核对 `reset_stats()` 同时清空两组计数；`tests/test_candidate_batch.cpp` 核对
+  的划分一致，并核对 `reset_stats()` 同时清空两组计数；同一文件的
+  `test_cofactorizer_classify_step_counters` 核对分类各步的次数经 `step_timings()` 汇总、相加与
+  清零；`tests/test_candidate_batch.cpp` 核对
   批次结果把每个候选恰好计一次、每个拒绝落在它那一步，带种子的路径计数相同；
   `tests/test_integration.cpp` 核对被 $N$ 整除的候选计入 `gcd`；`tests/test_api.cpp` 的
   `test_pipeline_step_by_step` 核对这行日志出现一次、候选数与 `candidates_total` 一致；
-  `tests/test_ladder_diagnostics.cpp` 解析它。阶梯记录把它写进 `cofactor_timings`，字段见
-  [testing-ci-policy.md](../testing-ci-policy.md)。
+  `tests/test_ladder_diagnostics.cpp` 解析它，含分类的十三项。阶梯记录把它写进
+  `cofactor_timings`，字段见 [testing-ci-policy.md](../testing-ci-policy.md)。
 
 ## Distributed Sieve Route (`GNFS_DISTRIBUTED_SIEVE_WORKERS`)
 

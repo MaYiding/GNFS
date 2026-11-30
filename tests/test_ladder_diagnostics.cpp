@@ -1026,14 +1026,20 @@ void test_cofactor_timings_log_parsing() {
     // accepted count add up to the candidates, because a candidate of the
     // lattice sieve always has a valid (a, b) pair and a matching special-Q
     // root. fb_algebraic is the sieve prefix of the algebraic factor base,
-    // and lp_bound is the large-prime bound, here above 32 bits.
+    // and lp_bound is the large-prime bound, here above 32 bits. The last
+    // thirteen fields are the steps of the uint64 classification: seven times,
+    // then the calls, the failures, and the forward iterations of SQUFOF,
+    // the failures of the two rho stages, and the calls of ECM.
     const std::string cofactor =
         "Cofactor timings for 239252 candidates: rational_norm=912ms "
         "rational_division=14803ms rational_classify=6120ms algebraic_norm=2401ms "
         "algebraic_division=3180ms algebraic_classify=980ms build=154ms "
         "rejects=gcd:0,special_q:412,rational_fast:180233,rational_classify:52210,"
         "algebraic:4871 accepted=1526 fb_rational=6014 fb_algebraic=9042 "
-        "lp_bound=4294967296";
+        "lp_bound=4294967296 classify_prime_ms=811ms classify_power_ms=1203ms "
+        "classify_trial_ms=97ms classify_squfof_ms=5102ms squfof_calls=96210 "
+        "squfof_fail=90114 squfof_iters=4956270 classify_brent_ms=0ms brent_fail=0 "
+        "classify_rho_ms=1804ms rho_fail=12 classify_ecm_ms=3ms ecm_calls=12";
     const auto timings = parse_cofactor_timings(cofactor);
     TEST_ASSERT(timings.has_value());
     TEST_ASSERT(timings->rational_norm_ms == 912U && timings->rational_division_ms == 14803U);
@@ -1045,10 +1051,24 @@ void test_cofactor_timings_log_parsing() {
     TEST_ASSERT(timings->rational_classify_rejects == 52210U);
     TEST_ASSERT(timings->algebraic_rejects == 4871U && timings->fb_rational == 6014U);
     TEST_ASSERT(timings->fb_algebraic == 9042U && timings->lp_bound == 4294967296ULL);
+    TEST_ASSERT(timings->classify_prime_ms == 811U && timings->classify_power_ms == 1203U);
+    TEST_ASSERT(timings->classify_trial_ms == 97U && timings->classify_squfof_ms == 5102U);
+    TEST_ASSERT(timings->squfof_calls == 96210U && timings->squfof_fail == 90114U);
+    TEST_ASSERT(timings->squfof_iters == 4956270U && timings->classify_brent_ms == 0U);
+    TEST_ASSERT(timings->brent_fail == 0U && timings->classify_rho_ms == 1804U);
+    TEST_ASSERT(timings->rho_fail == 12U && timings->classify_ecm_ms == 3U);
+    TEST_ASSERT(timings->ecm_calls == 12U);
     uint64_t rejected = timings->gcd_rejects + timings->special_q_rejects;
     rejected += timings->rational_fast_rejects + timings->rational_classify_rejects;
     rejected += timings->algebraic_rejects;
     TEST_ASSERT(rejected + timings->accepted == timings->total);
+
+    // The classification fields of a well-formed line.
+    const std::string steps =
+        " classify_prime_ms=17ms classify_power_ms=18ms classify_trial_ms=19ms "
+        "classify_squfof_ms=20ms squfof_calls=21 squfof_fail=22 squfof_iters=23 "
+        "classify_brent_ms=24ms brent_fail=25 classify_rho_ms=26ms rho_fail=27 "
+        "classify_ecm_ms=28ms ecm_calls=29";
 
     // A stage that recovered a corpus from a checkpoint cofactorized nothing:
     // every count is zero.
@@ -1057,7 +1077,12 @@ void test_cofactor_timings_log_parsing() {
                                "rational_division=0ms rational_classify=0ms algebraic_norm=0ms "
                                "algebraic_division=0ms algebraic_classify=0ms build=0ms "
                                "rejects=gcd:0,special_q:0,rational_fast:0,rational_classify:0,"
-                               "algebraic:0 accepted=0 fb_rational=0 fb_algebraic=0 lp_bound=0");
+                               "algebraic:0 accepted=0 fb_rational=0 fb_algebraic=0 lp_bound=0 "
+                               "classify_prime_ms=0ms classify_power_ms=0ms "
+                               "classify_trial_ms=0ms classify_squfof_ms=0ms squfof_calls=0 "
+                               "squfof_fail=0 squfof_iters=0 classify_brent_ms=0ms "
+                               "brent_fail=0 classify_rho_ms=0ms rho_fail=0 "
+                               "classify_ecm_ms=0ms ecm_calls=0");
     TEST_ASSERT(nothing.has_value());
     TEST_ASSERT(*nothing == Timings{});
 
@@ -1068,17 +1093,25 @@ void test_cofactor_timings_log_parsing() {
         "rational_classify=3ms algebraic_norm=4ms algebraic_division=5ms "
         "algebraic_classify=6ms build=7ms rejects=gcd:8,special_q:9,rational_fast:10,"
         "rational_classify:11,algebraic:12 accepted=13 fb_rational=14 fb_algebraic=15 "
-        "lp_bound=999999999999999999");
+        "lp_bound=999999999999999999 classify_prime_ms=001ms classify_power_ms=2ms "
+        "classify_trial_ms=3ms classify_squfof_ms=4ms squfof_calls=005 squfof_fail=06 "
+        "squfof_iters=999999999999999999 classify_brent_ms=7ms brent_fail=8 "
+        "classify_rho_ms=9ms rho_fail=10 classify_ecm_ms=11ms ecm_calls=12");
     TEST_ASSERT(padded.has_value());
     TEST_ASSERT(padded->total == 7U && padded->rational_norm_ms == 1U);
     TEST_ASSERT(padded->accepted == 13U && padded->lp_bound == 999999999999999999ULL);
+    TEST_ASSERT(padded->classify_prime_ms == 1U && padded->squfof_calls == 5U);
+    TEST_ASSERT(padded->squfof_fail == 6U && padded->squfof_iters == 999999999999999999ULL);
+    TEST_ASSERT(padded->rho_fail == 10U && padded->ecm_calls == 12U);
 
     // A malformed line yields no timings instead of a partial record: a
     // missing or non-numeric candidate count, a missing field, a missing or
     // another unit, a negative, empty, or non-numeric value, a count too wide
     // for its type, a separator other than one space, another separator
     // inside the rejections, fields out of order, text after the last field,
-    // or a truncated line.
+    // or a truncated line. The variants that keep a well-formed lp_bound
+    // field get the classification fields too, so that each one fails at its
+    // own malformation; the ones that change the end of the line fail there.
     const std::string prefix = "Cofactor timings for ";
     for (const std::string& tail : std::vector<std::string>{
              "candidates: rational_norm=1ms rational_division=2ms rational_classify=3ms "
@@ -1208,11 +1241,72 @@ void test_cofactor_timings_log_parsing() {
              "rejects=gcd:8,special_q:9,rational_fast:10,rational_classify:11,algebraic:12 "
              "accepted=13 fb_rational=14 fb_algebraic=15 lp_bound=16",
          }) {
-        TEST_ASSERT(!parse_cofactor_timings(prefix + tail).has_value());
+        TEST_ASSERT(!parse_cofactor_timings(prefix + tail + steps).has_value());
     }
     TEST_ASSERT(!parse_cofactor_timings("Cofactor timings for").has_value());
     TEST_ASSERT(!parse_cofactor_timings("Cofactor timings for ").has_value());
     TEST_ASSERT(!parse_cofactor_timings("Cofactor timings").has_value());
+
+    // A line that ends at lp_bound lacks the classification fields, and the
+    // fields follow the same rule among themselves: a missing field, a time
+    // without its unit, a unit on a count, a negative, a separator other than
+    // one space, another order, a count too wide for its type, text after
+    // ecm_calls, and a truncated last field each yield no timings. The
+    // unchanged line parses, so each failure comes from the one change.
+    const std::string line = prefix + "12 candidates: rational_norm=1ms rational_division=2ms " +
+                             "rational_classify=3ms algebraic_norm=4ms algebraic_division=5ms " +
+                             "algebraic_classify=6ms build=7ms " +
+                             "rejects=gcd:8,special_q:9,rational_fast:10,rational_classify:11," +
+                             "algebraic:12 accepted=13 fb_rational=14 fb_algebraic=15 " +
+                             "lp_bound=16";
+    const auto changed = [&](std::string_view from, std::string_view to) {
+        std::string text = line + steps;
+        const size_t at = text.find(from);
+        TEST_ASSERT(at != std::string::npos);
+        text.replace(at, from.size(), to);
+        return text;
+    };
+    const auto whole = parse_cofactor_timings(line + steps);
+    TEST_ASSERT(whole.has_value() && whole->lp_bound == 16U);
+    TEST_ASSERT(whole->classify_prime_ms == 17U && whole->classify_power_ms == 18U);
+    TEST_ASSERT(whole->classify_trial_ms == 19U && whole->classify_squfof_ms == 20U);
+    TEST_ASSERT(whole->squfof_calls == 21U && whole->squfof_fail == 22U);
+    TEST_ASSERT(whole->squfof_iters == 23U && whole->classify_brent_ms == 24U);
+    TEST_ASSERT(whole->brent_fail == 25U && whole->classify_rho_ms == 26U);
+    TEST_ASSERT(whole->rho_fail == 27U && whole->classify_ecm_ms == 28U);
+    TEST_ASSERT(whole->ecm_calls == 29U);
+    TEST_ASSERT(!parse_cofactor_timings(line).has_value());
+    for (const std::string& malformed : std::vector<std::string>{
+             changed(" classify_power_ms=18ms", ""),
+             changed(" squfof_iters=23", ""),
+             changed(" ecm_calls=29", ""),
+             changed("classify_prime_ms=17ms", "classify_prime_ms=17"),
+             changed("classify_ecm_ms=28ms", "classify_ecm_ms=28"),
+             changed("classify_prime_ms=17ms", "classify_prime_ms=17s"),
+             changed("squfof_calls=21", "squfof_calls=21ms"),
+             changed("rho_fail=27", "rho_fail=-27"),
+             changed("squfof_fail=22", "squfof_fail="),
+             changed("squfof_iters=23", "squfof_iters=2a3"),
+             changed("classify_prime_ms=17ms classify_power_ms=18ms",
+                     "classify_prime_ms=17ms,classify_power_ms=18ms"),
+             changed("classify_prime_ms=17ms classify_power_ms=18ms",
+                     "classify_prime_ms=17ms  classify_power_ms=18ms"),
+             changed("classify_prime_ms=17ms classify_power_ms=18ms",
+                     "classify_power_ms=18ms classify_prime_ms=17ms"),
+             changed("squfof_calls=21 squfof_fail=22", "squfof_fail=22 squfof_calls=21"),
+             changed("classify_brent_ms=24ms brent_fail=25",
+                     "brent_fail=25 classify_brent_ms=24ms"),
+             changed("classify_rho_ms=26ms rho_fail=27", "rho_fail=27 classify_rho_ms=26ms"),
+             changed("classify_ecm_ms=28ms ecm_calls=29", "ecm_calls=29 classify_ecm_ms=28ms"),
+             changed("squfof_iters=23", "squfof_iters=9999999999999999999"),
+             changed("ecm_calls=29", "ecm_calls=9999999999999999999"),
+             changed("classify_ecm_ms=28ms", "classify_ecm_ms=9999999999999999999ms"),
+             line + steps + " extra",
+             line + steps + " ",
+             line + steps.substr(0, steps.size() - 2),
+         }) {
+        TEST_ASSERT(!parse_cofactor_timings(malformed).has_value());
+    }
 
     // Another text and another level are no summary, and each parser reads
     // its own line only.
