@@ -2255,6 +2255,205 @@ struct Pipeline::SieveCollectionStorage final {
     SieveCollectionStorage& operator=(const SieveCollectionStorage&) = delete;
 };
 
+// How one sieve collection reduces the relations that it collects: the
+// configuration that every reduction shares, the probes of the raw prefix that
+// the collector owns, and the time and the statistics that each of them records.
+struct Pipeline::SieveReductionPlan final {
+    // Borrows the pipeline of the stage, its run context, and its relation store.
+    Pipeline& pipeline;
+    const SieveRunContext& run;
+    SieveCollectionStorage& storage;
+
+    bool structured_ooc_route = false;
+    std::optional<relation::OOCSnapshotDescriptor> last_structured_ooc_source;
+    std::optional<relation::OOCSnapshotDescriptor> last_legacy_ooc_source;
+    // Wall-clock time of every reduction so far; the sieve time excludes it.
+    double collection_filter_s = 0.0;
+
+    SieveReductionPlan(Pipeline& owner, const SieveRunContext& run_context,
+                       SieveCollectionStorage& relation_storage)
+        : pipeline(owner), run(run_context), storage(relation_storage) {
+        structured_ooc_route =
+            storage.coll_config.ooc_enabled &&
+            run.structured_policy.selection == relation::StructuredFilterSelection::Structured;
+    }
+
+    SieveReductionPlan(const SieveReductionPlan&) = delete;
+    SieveReductionPlan& operator=(const SieveReductionPlan&) = delete;
+
+    // Reduce an owned snapshot of the raw relations.
+    [[nodiscard]] relation::RelationReductionResult
+    reduce_snapshot(relation::RawRelationSnapshot raw_snapshot,
+                    relation::ReductionStrategy legacy_strategy) {
+        auto reduction_config =
+            make_reduction_config(raw_snapshot.size(), legacy_strategy, nullptr);
+        if (reduction_config.strategy == relation::ReductionStrategy::Structured) {
+            auto memory_before = util::process_memory_snapshot();
+            const auto reduction_start = std::chrono::steady_clock::now();
+            auto reduction = relation::RelationReductionEngine::reduce(std::move(raw_snapshot),
+                                                                       reduction_config);
+            const auto telemetry = finish_structured_filter_telemetry(
+                "owned_snapshot", reduction_start, std::move(memory_before));
+            publish_structured_reduction(reduction, reduction_config, telemetry);
+            return reduction;
+        }
+        auto reduction =
+            relation::RelationReductionEngine::reduce(std::move(raw_snapshot), reduction_config);
+        return reduction;
+    }
+
+    // Reduce raw relations that the stage owns as a vector.
+    [[nodiscard]] relation::RelationReductionResult
+    reduce_vector(std::vector<Relation> raw_relations,
+                  relation::ReductionStrategy legacy_strategy) {
+        const uint64_t generation = pipeline.allocate_relation_generation();
+        return reduce_snapshot(relation::RawRelationSnapshot(generation, std::move(raw_relations)),
+                               legacy_strategy);
+    }
+
+    // Reduce the stable raw prefix that the collector owns. OOC collection
+    // must stay appendable when another adaptive round is needed.
+    [[nodiscard]] relation::RelationReductionResult
+    reduce_collector_snapshot(relation::ReductionStrategy legacy_strategy) {
+        if (!structured_ooc_route) {
+            if (!storage.coll_config.ooc_enabled) {
+                return reduce_vector(storage.collector.snapshot_relations(), legacy_strategy);
+            }
+
+            std::pair<std::vector<Relation>, relation::OOCSnapshotDescriptor> snapshot;
+            if (storage.recovered_finalized_ooc) {
+                const auto descriptor = storage.collector.finalize_ooc();
+                if (!descriptor.has_value()) {
+                    throw std::logic_error(
+                        "recovered legacy OOC collector has no finalized descriptor");
+                }
+                snapshot = {storage.collector.snapshot_relations(), *descriptor};
+            } else {
+                snapshot = storage.collector.with_unique_ooc_prefix(
+                    [](const relation::CollectorUniqueOOCPrefixSource& source) {
+                        return std::pair(source.read_all_verified(), source.descriptor());
+                    });
+            }
+
+            auto reduction = reduce_vector(std::move(snapshot.first), legacy_strategy);
+            if (reduction.stats.input_relations != snapshot.second.count) {
+                throw std::logic_error(
+                    "legacy OOC reduction input count differs from its raw prefix");
+            }
+            last_legacy_ooc_source = snapshot.second;
+            return reduction;
+        }
+        if (!run.structured_preflight.ooc_paths.has_value()) {
+            throw std::logic_error("structured OOC reduction is missing its frozen run paths");
+        }
+
+        const uint64_t generation = pipeline.allocate_relation_generation();
+        const auto generation_paths =
+            run.structured_preflight.ooc_paths->generation_paths(generation);
+        std::optional<relation::RelationReductionConfig> reduction_config;
+        std::optional<StructuredFilterRuntimeTelemetry> telemetry;
+        std::optional<relation::StructuredReductionTelemetryRecord> stage_telemetry;
+        auto reduction_and_source = storage.collector.with_unique_ooc_prefix(
+            [&](const relation::CollectorUniqueOOCPrefixSource& source) {
+                reduction_config.emplace(
+                    make_reduction_config(source.count(), legacy_strategy, &generation_paths));
+                auto memory_before = util::process_memory_snapshot();
+                const auto reduction_start = std::chrono::steady_clock::now();
+                auto reduction = [&] {
+                    if (!run.structured_preflight.stage_telemetry_enabled) {
+                        return relation::RelationReductionEngine::reduce_direct_borrowed_structured(
+                            generation, source, *reduction_config);
+                    }
+                    relation::StructuredReductionTelemetry observer;
+                    auto observed = relation::RelationReductionEngine::
+                        reduce_direct_borrowed_structured_observed(generation, source,
+                                                                   *reduction_config, observer);
+                    stage_telemetry.emplace(observer.snapshot());
+                    return observed;
+                }();
+                telemetry.emplace(finish_structured_filter_telemetry(
+                    "direct_ooc_prefix", reduction_start, std::move(memory_before)));
+                return std::pair(std::move(reduction), source.descriptor());
+            });
+
+        if (!reduction_config.has_value() || !telemetry.has_value()) {
+            throw std::logic_error("structured OOC reduction did not freeze its configuration");
+        }
+        auto reduction = std::move(reduction_and_source.first);
+        const relation::OOCSnapshotDescriptor source_descriptor = reduction_and_source.second;
+        publish_structured_reduction(reduction, *reduction_config, *telemetry);
+        if (stage_telemetry.has_value()) {
+            const std::string record = structured_filter_stage_record(*stage_telemetry);
+            pipeline.emit_log(LogLevel::Info, Phase::Sieving, record);
+            std::fprintf(stderr, "[%s]\n", record.c_str());
+        }
+        if (reduction.stats.input_relations != source_descriptor.count) {
+            throw std::logic_error(
+                "structured OOC reduction input count differs from its raw prefix");
+        }
+        last_structured_ooc_source = source_descriptor;
+        return reduction;
+    }
+
+    // Run one reduction and record its wall-clock time and its statistics.
+    template <typename Operation> [[nodiscard]] auto measure_reduction(Operation&& operation) {
+        pipeline.emit_progress(Phase::Filtering, "Reducing collected relations");
+        const auto started = std::chrono::steady_clock::now();
+        auto reduction = operation();
+        const double duration =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+        collection_filter_s += duration;
+        pipeline.stats_.timings.filter_s = collection_filter_s;
+        pipeline.stats_.relations_after_filter = reduction.stats.output_relations;
+        pipeline.stats_.singletons_removed = reduction.stats.singleton_rows_removed;
+        pipeline.stats_.merged_relations = reduction.stats.merged_relations;
+        pipeline.emit_progress(Phase::Filtering, "Relation reduction complete", 1.0);
+        return reduction;
+    }
+
+private:
+    // The configuration of one reduction. A direct OOC reduction names the
+    // generation paths of its structured output.
+    [[nodiscard]] relation::RelationReductionConfig
+    make_reduction_config(size_t input_relations, relation::ReductionStrategy legacy_strategy,
+                          const detail::StructuredOOCGenerationPaths* ooc_generation_paths) const {
+        relation::RelationReductionConfig reduction_config;
+        reduction_config.filter.remove_singletons = true;
+        reduction_config.filter.max_passes = 10;
+        reduction_config.large_primes_enabled = run.lp_enabled;
+        reduction_config.merge_rounds = 10;
+        reduction_config.merge_policy = run.frozen_merge_policy;
+        reduction_config.strategy =
+            relation::select_reduction_strategy(run.structured_policy, legacy_strategy);
+        if (reduction_config.strategy == relation::ReductionStrategy::Structured) {
+            reduction_config.structured = relation::make_structured_filter_experimental_config(
+                input_relations, relation::structured_filter_hardware_workers());
+            if (ooc_generation_paths != nullptr) {
+                reduction_config.structured->output_ooc_base_path =
+                    ooc_generation_paths->output_requested_base;
+                reduction_config.structured->output_ooc_cleanup =
+                    relation::OOCCleanupPolicy::RemoveArtifacts;
+            }
+        } else if (ooc_generation_paths != nullptr) {
+            throw std::logic_error(
+                "structured OOC generation paths require the structured strategy");
+        }
+        return reduction_config;
+    }
+
+    // Emit the record of a structured reduction.
+    void publish_structured_reduction(const relation::RelationReductionResult& reduction,
+                                      const relation::RelationReductionConfig& reduction_config,
+                                      const StructuredFilterRuntimeTelemetry& telemetry) const {
+        if (reduction_config.strategy == relation::ReductionStrategy::Structured) {
+            const std::string record = structured_filter_record(
+                run.structured_policy, reduction, *reduction_config.structured, telemetry);
+            pipeline.emit_log(LogLevel::Info, Phase::Sieving, record);
+            std::fprintf(stderr, "[%s]\n", record.c_str());
+        }
+    }
+};
+
 // The progress of one special-q run: the adaptive lattice manager, the
 // counters that a checkpoint restores, and the telemetry of the local batches.
 struct Pipeline::SieveRunState final {
@@ -2334,214 +2533,8 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
     SieveRunContext run(ctx, fb, structured_preflight, options, t0, params_);
     const SieveCollectionSetup setup = configure_sieve_collection(run);
     SieveCollectionStorage storage(setup);
-    emit_progress(Phase::Sieving, "Starting sieve");
-    if (run.cofac_config.allow_3lp) {
-        emit_log(LogLevel::Info, Phase::Sieving,
-                 "GNFS_3LP=1 enabled: cofactorizer accepts 3LP relations");
-        std::fprintf(stderr, "[3lp] cofactor + filter accept 3LP (lp_bits=%zu B^3 bound)\n",
-                     static_cast<size_t>(gnfs::util::ctz64(params_.large_prime_bound | 1)));
-    }
-    if (storage.coll_config.ooc_enabled && storage.sieve_resume_path.empty()) {
-        const std::string& reason_str = run.structured_preflight.ooc_reason;
-        const size_t lp_bits_est = relation::estimate_lp_bits(params_.large_prime_bound);
-        emit_log(LogLevel::Info, Phase::Sieving,
-                 std::string("OOC mode enabled (") + reason_str +
-                     "): base=" + storage.coll_config.ooc_base_path);
-        std::fprintf(stderr, "[ooc] streaming relations to %s.{reldata,relidx} (%s, lp_bits=%zu)\n",
-                     storage.coll_config.ooc_base_path.c_str(), reason_str.c_str(), lp_bits_est);
-    }
-    if (storage.recovered_finalized_ooc) {
-        emit_log(LogLevel::Info, Phase::Sieving,
-                 "recovered a finalized OOC corpus; skipping further sieve appends");
-    }
-    // CLAUDE.md 强制约定:拒绝 gcd(a-bm, N)>1 的关系
-    storage.collector.set_polynomial_context(run.ctx.n(), run.ctx.m());
-
-    // Target
-    const size_t factor_base_cols =
-        gnfs::util::saturating_size_add(run.fb.rational_count(), run.fb.sieve_algebraic_count());
-    run.matrix_cols = gnfs::util::saturating_size_add(factor_base_cols, params_.target_excess);
-    run.initial_target = params_.raw_relation_target(run.matrix_cols);
-    run.batch_target = run.initial_target;
-    relations_target_ = run.initial_target;
-
-    auto make_reduction_config =
-        [&](size_t input_relations, relation::ReductionStrategy legacy_strategy,
-            const detail::StructuredOOCGenerationPaths* ooc_generation_paths) {
-            relation::RelationReductionConfig reduction_config;
-            reduction_config.filter.remove_singletons = true;
-            reduction_config.filter.max_passes = 10;
-            reduction_config.large_primes_enabled = run.lp_enabled;
-            reduction_config.merge_rounds = 10;
-            reduction_config.merge_policy = run.frozen_merge_policy;
-            reduction_config.strategy =
-                relation::select_reduction_strategy(run.structured_policy, legacy_strategy);
-            if (reduction_config.strategy == relation::ReductionStrategy::Structured) {
-                reduction_config.structured = relation::make_structured_filter_experimental_config(
-                    input_relations, relation::structured_filter_hardware_workers());
-                if (ooc_generation_paths != nullptr) {
-                    reduction_config.structured->output_ooc_base_path =
-                        ooc_generation_paths->output_requested_base;
-                    reduction_config.structured->output_ooc_cleanup =
-                        relation::OOCCleanupPolicy::RemoveArtifacts;
-                }
-            } else if (ooc_generation_paths != nullptr) {
-                throw std::logic_error(
-                    "structured OOC generation paths require the structured strategy");
-            }
-            return reduction_config;
-        };
-
-    auto publish_structured_reduction =
-        [&](const relation::RelationReductionResult& reduction,
-            const relation::RelationReductionConfig& reduction_config,
-            const StructuredFilterRuntimeTelemetry& telemetry) {
-            if (reduction_config.strategy == relation::ReductionStrategy::Structured) {
-                const std::string record = structured_filter_record(
-                    run.structured_policy, reduction, *reduction_config.structured, telemetry);
-                emit_log(LogLevel::Info, Phase::Sieving, record);
-                std::fprintf(stderr, "[%s]\n", record.c_str());
-            }
-        };
-
-    auto reduce_snapshot = [&](relation::RawRelationSnapshot raw_snapshot,
-                               relation::ReductionStrategy legacy_strategy) {
-        auto reduction_config =
-            make_reduction_config(raw_snapshot.size(), legacy_strategy, nullptr);
-        if (reduction_config.strategy == relation::ReductionStrategy::Structured) {
-            auto memory_before = util::process_memory_snapshot();
-            const auto reduction_start = std::chrono::steady_clock::now();
-            auto reduction = relation::RelationReductionEngine::reduce(std::move(raw_snapshot),
-                                                                       reduction_config);
-            const auto telemetry = finish_structured_filter_telemetry(
-                "owned_snapshot", reduction_start, std::move(memory_before));
-            publish_structured_reduction(reduction, reduction_config, telemetry);
-            return reduction;
-        }
-        auto reduction =
-            relation::RelationReductionEngine::reduce(std::move(raw_snapshot), reduction_config);
-        return reduction;
-    };
-
-    auto reduce_vector = [&](std::vector<Relation> raw_relations,
-                             relation::ReductionStrategy legacy_strategy) {
-        const uint64_t generation = allocate_relation_generation();
-        return reduce_snapshot(relation::RawRelationSnapshot(generation, std::move(raw_relations)),
-                               legacy_strategy);
-    };
-
-    const bool structured_ooc_route =
-        storage.coll_config.ooc_enabled &&
-        run.structured_policy.selection == relation::StructuredFilterSelection::Structured;
-    std::optional<relation::OOCSnapshotDescriptor> last_structured_ooc_source;
-    std::optional<relation::OOCSnapshotDescriptor> last_legacy_ooc_source;
-    auto reduce_collector_snapshot = [&](relation::ReductionStrategy legacy_strategy) {
-        if (!structured_ooc_route) {
-            if (!storage.coll_config.ooc_enabled) {
-                return reduce_vector(storage.collector.snapshot_relations(), legacy_strategy);
-            }
-
-            std::pair<std::vector<Relation>, relation::OOCSnapshotDescriptor> snapshot;
-            if (storage.recovered_finalized_ooc) {
-                const auto descriptor = storage.collector.finalize_ooc();
-                if (!descriptor.has_value()) {
-                    throw std::logic_error(
-                        "recovered legacy OOC collector has no finalized descriptor");
-                }
-                snapshot = {storage.collector.snapshot_relations(), *descriptor};
-            } else {
-                snapshot = storage.collector.with_unique_ooc_prefix(
-                    [](const relation::CollectorUniqueOOCPrefixSource& source) {
-                        return std::pair(source.read_all_verified(), source.descriptor());
-                    });
-            }
-
-            auto reduction = reduce_vector(std::move(snapshot.first), legacy_strategy);
-            if (reduction.stats.input_relations != snapshot.second.count) {
-                throw std::logic_error(
-                    "legacy OOC reduction input count differs from its raw prefix");
-            }
-            last_legacy_ooc_source = snapshot.second;
-            return reduction;
-        }
-        if (!run.structured_preflight.ooc_paths.has_value()) {
-            throw std::logic_error("structured OOC reduction is missing its frozen run paths");
-        }
-
-        const uint64_t generation = allocate_relation_generation();
-        const auto generation_paths =
-            run.structured_preflight.ooc_paths->generation_paths(generation);
-        std::optional<relation::RelationReductionConfig> reduction_config;
-        std::optional<StructuredFilterRuntimeTelemetry> telemetry;
-        std::optional<relation::StructuredReductionTelemetryRecord> stage_telemetry;
-        auto reduction_and_source = storage.collector.with_unique_ooc_prefix(
-            [&](const relation::CollectorUniqueOOCPrefixSource& source) {
-                reduction_config.emplace(
-                    make_reduction_config(source.count(), legacy_strategy, &generation_paths));
-                auto memory_before = util::process_memory_snapshot();
-                const auto reduction_start = std::chrono::steady_clock::now();
-                auto reduction = [&] {
-                    if (!run.structured_preflight.stage_telemetry_enabled) {
-                        return relation::RelationReductionEngine::reduce_direct_borrowed_structured(
-                            generation, source, *reduction_config);
-                    }
-                    relation::StructuredReductionTelemetry observer;
-                    auto observed = relation::RelationReductionEngine::
-                        reduce_direct_borrowed_structured_observed(generation, source,
-                                                                   *reduction_config, observer);
-                    stage_telemetry.emplace(observer.snapshot());
-                    return observed;
-                }();
-                telemetry.emplace(finish_structured_filter_telemetry(
-                    "direct_ooc_prefix", reduction_start, std::move(memory_before)));
-                return std::pair(std::move(reduction), source.descriptor());
-            });
-
-        if (!reduction_config.has_value() || !telemetry.has_value()) {
-            throw std::logic_error("structured OOC reduction did not freeze its configuration");
-        }
-        auto reduction = std::move(reduction_and_source.first);
-        const relation::OOCSnapshotDescriptor source_descriptor = reduction_and_source.second;
-        publish_structured_reduction(reduction, *reduction_config, *telemetry);
-        if (stage_telemetry.has_value()) {
-            const std::string record = structured_filter_stage_record(*stage_telemetry);
-            emit_log(LogLevel::Info, Phase::Sieving, record);
-            std::fprintf(stderr, "[%s]\n", record.c_str());
-        }
-        if (reduction.stats.input_relations != source_descriptor.count) {
-            throw std::logic_error(
-                "structured OOC reduction input count differs from its raw prefix");
-        }
-        last_structured_ooc_source = source_descriptor;
-        return reduction;
-    };
-
-    stats_.candidates_statistics_complete = true;
-    double collection_filter_s = 0.0;
-    stats_.timings.filter_s = 0.0;
-    stats_.relations_after_filter = 0;
-    stats_.singletons_removed = 0;
-    stats_.merged_relations = 0;
-    auto measure_reduction = [&](auto&& operation) {
-        emit_progress(Phase::Filtering, "Reducing collected relations");
-        const auto started = std::chrono::steady_clock::now();
-        auto reduction = operation();
-        const double duration =
-            std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-        collection_filter_s += duration;
-        stats_.timings.filter_s = collection_filter_s;
-        stats_.relations_after_filter = reduction.stats.output_relations;
-        stats_.singletons_removed = reduction.stats.singleton_rows_removed;
-        stats_.merged_relations = reduction.stats.merged_relations;
-        emit_progress(Phase::Filtering, "Relation reduction complete", 1.0);
-        return reduction;
-    };
-
-    emit_log(LogLevel::Info, Phase::Sieving,
-             "target=" + std::to_string(run.initial_target) +
-                 " matrix_cols=" + std::to_string(run.matrix_cols) + " sq_range=[" +
-                 std::to_string(run.sq_range.min_q) + "," + std::to_string(run.sq_range.max_q) +
-                 "]");
+    start_sieve_collection(run, storage);
+    SieveReductionPlan reduction_plan(*this, run, storage);
     SieveRunState state(*this, run, storage);
 
     // ── Distributed sieve dispatch (ENV GNFS_DISTRIBUTED_SIEVE_WORKERS=N) ──
@@ -2625,10 +2618,11 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
 
             // Run filter+merge once on collected relations (mirrors the
             // adaptive-loop body but only one pass — no adaptive retry).
-            auto dist_reduction = measure_reduction([&] {
-                return reduce_vector(std::move(dist_rels),
-                                     run.lp_enabled ? relation::ReductionStrategy::StandardV0
-                                                    : relation::ReductionStrategy::NoLargePrimes);
+            auto dist_reduction = reduction_plan.measure_reduction([&] {
+                return reduction_plan.reduce_vector(
+                    std::move(dist_rels), run.lp_enabled
+                                              ? relation::ReductionStrategy::StandardV0
+                                              : relation::ReductionStrategy::NoLargePrimes);
             });
             // The distributed workers own every relation payload; the eager
             // master collector is unused. Remove its exact fresh empty pair
@@ -3027,8 +3021,8 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
                                             : relation::ReductionStrategy::StandardV0);
         // Avoid retaining the previous reduced corpus while materializing the next probe.
         outcome.last_reduction.reset();
-        outcome.last_reduction.emplace(
-            measure_reduction([&] { return reduce_collector_snapshot(strategy); }));
+        outcome.last_reduction.emplace(reduction_plan.measure_reduction(
+            [&] { return reduction_plan.reduce_collector_snapshot(strategy); }));
         ++stats_.sieve_rounds_completed;
         const auto& reduction_stats = outcome.last_reduction->stats;
 
@@ -3124,8 +3118,8 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
                                   ? relation::ReductionStrategy::NoLargePrimes
                                   : (use_v3 ? relation::ReductionStrategy::StandardV0WithV3
                                             : relation::ReductionStrategy::StandardV0);
-        outcome.last_reduction.emplace(
-            measure_reduction([&] { return reduce_collector_snapshot(strategy); }));
+        outcome.last_reduction.emplace(reduction_plan.measure_reduction(
+            [&] { return reduction_plan.reduce_collector_snapshot(strategy); }));
         ++stats_.sieve_rounds_completed;
     }
     if (!storage.sieve_resume_path.empty() && !storage.recovered_finalized_ooc) {
@@ -3141,18 +3135,18 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
     // terminal raw prefix. Prove that while the collector still owns the raw
     // pair; only then transfer and remove those no-longer-needed artifacts.
     const bool remove_legacy_terminal_raw_ooc =
-        storage.coll_config.ooc_enabled && !structured_ooc_route &&
+        storage.coll_config.ooc_enabled && !reduction_plan.structured_ooc_route &&
         run.options.legacy_raw_ooc_cleanup == LegacyRawOOCCleanupPolicy::RemoveArtifacts;
     std::optional<relation::OOCSnapshotDescriptor> terminal_ooc_descriptor;
-    if (structured_ooc_route) {
-        if (!last_structured_ooc_source.has_value()) {
+    if (reduction_plan.structured_ooc_route) {
+        if (!reduction_plan.last_structured_ooc_source.has_value()) {
             throw std::logic_error("structured OOC route has no successful raw-prefix probe");
         }
         terminal_ooc_descriptor = storage.collector.finalize_ooc();
         if (!terminal_ooc_descriptor.has_value()) {
             throw std::logic_error("structured OOC route did not finalize an OOC store");
         }
-        const auto& probed = *last_structured_ooc_source;
+        const auto& probed = *reduction_plan.last_structured_ooc_source;
         const bool same_terminal_prefix =
             terminal_ooc_descriptor->format_version == probed.format_version &&
             terminal_ooc_descriptor->store_id == probed.store_id &&
@@ -3175,11 +3169,11 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
                 throw std::logic_error(
                     "legacy raw OOC cleanup requested without a finalized OOC store");
             }
-            if (!last_legacy_ooc_source.has_value()) {
+            if (!reduction_plan.last_legacy_ooc_source.has_value()) {
                 throw std::logic_error(
                     "legacy raw OOC cleanup requested without a proven reduction prefix");
             }
-            const auto& probed = *last_legacy_ooc_source;
+            const auto& probed = *reduction_plan.last_legacy_ooc_source;
             const bool same_physical_prefix =
                 terminal_ooc_descriptor->format_version == probed.format_version &&
                 terminal_ooc_descriptor->store_id == probed.store_id &&
@@ -3200,8 +3194,9 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
     }
 
     auto t1 = std::chrono::high_resolution_clock::now();
-    stats_.timings.sieve_s = std::max(
-        0.0, std::chrono::duration<double>(t1 - run.started_at).count() - collection_filter_s);
+    stats_.timings.sieve_s =
+        std::max(0.0, std::chrono::duration<double>(t1 - run.started_at).count() -
+                          reduction_plan.collection_filter_s);
 
     // Collect final stats
     stats_.relations_found = storage.collector.size();
@@ -3296,7 +3291,7 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
             outcome.last_reduction->corpus, outcome.last_reduction->stats.output_digest,
             "structured OOC reduction changed after its terminal sieve snapshot");
     }
-    if (structured_ooc_route || remove_legacy_terminal_raw_ooc) {
+    if (reduction_plan.structured_ooc_route || remove_legacy_terminal_raw_ooc) {
         // Keep the validated, finalized raw pair owned by the collector across
         // every user callback above. If a callback throws, unwinding removes
         // any provisional reduced output but leaves the authoritative raw
@@ -3490,6 +3485,53 @@ Pipeline::configure_sieve_collection(SieveRunContext& run) {
     setup.verify_ooc_payload_after_callbacks =
         static_cast<bool>(progress_cb_) || static_cast<bool>(log_cb_);
     return setup;
+}
+
+// The first callback of the stage, the polynomial context of the collector,
+// the relation targets, and the reset of the reduction statistics.
+void Pipeline::start_sieve_collection(SieveRunContext& run, SieveCollectionStorage& storage) {
+    emit_progress(Phase::Sieving, "Starting sieve");
+    if (run.cofac_config.allow_3lp) {
+        emit_log(LogLevel::Info, Phase::Sieving,
+                 "GNFS_3LP=1 enabled: cofactorizer accepts 3LP relations");
+        std::fprintf(stderr, "[3lp] cofactor + filter accept 3LP (lp_bits=%zu B^3 bound)\n",
+                     static_cast<size_t>(gnfs::util::ctz64(params_.large_prime_bound | 1)));
+    }
+    if (storage.coll_config.ooc_enabled && storage.sieve_resume_path.empty()) {
+        const std::string& reason_str = run.structured_preflight.ooc_reason;
+        const size_t lp_bits_est = relation::estimate_lp_bits(params_.large_prime_bound);
+        emit_log(LogLevel::Info, Phase::Sieving,
+                 std::string("OOC mode enabled (") + reason_str +
+                     "): base=" + storage.coll_config.ooc_base_path);
+        std::fprintf(stderr, "[ooc] streaming relations to %s.{reldata,relidx} (%s, lp_bits=%zu)\n",
+                     storage.coll_config.ooc_base_path.c_str(), reason_str.c_str(), lp_bits_est);
+    }
+    if (storage.recovered_finalized_ooc) {
+        emit_log(LogLevel::Info, Phase::Sieving,
+                 "recovered a finalized OOC corpus; skipping further sieve appends");
+    }
+    // CLAUDE.md 强制约定:拒绝 gcd(a-bm, N)>1 的关系
+    storage.collector.set_polynomial_context(run.ctx.n(), run.ctx.m());
+
+    // Target
+    const size_t factor_base_cols =
+        gnfs::util::saturating_size_add(run.fb.rational_count(), run.fb.sieve_algebraic_count());
+    run.matrix_cols = gnfs::util::saturating_size_add(factor_base_cols, params_.target_excess);
+    run.initial_target = params_.raw_relation_target(run.matrix_cols);
+    run.batch_target = run.initial_target;
+    relations_target_ = run.initial_target;
+
+    stats_.candidates_statistics_complete = true;
+    stats_.timings.filter_s = 0.0;
+    stats_.relations_after_filter = 0;
+    stats_.singletons_removed = 0;
+    stats_.merged_relations = 0;
+
+    emit_log(LogLevel::Info, Phase::Sieving,
+             "target=" + std::to_string(run.initial_target) +
+                 " matrix_cols=" + std::to_string(run.matrix_cols) + " sq_range=[" +
+                 std::to_string(run.sq_range.min_q) + "," + std::to_string(run.sq_range.max_q) +
+                 "]");
 }
 
 // ============================================================

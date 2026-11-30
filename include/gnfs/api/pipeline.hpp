@@ -339,11 +339,13 @@ private:
     struct SieveRunContext;
     struct SieveCollectionSetup;
     struct SieveCollectionStorage;
+    struct SieveReductionPlan;
     struct SieveRunState;
     struct SieveCollectionOutcome;
 
     void reset_sieve_collection_stats();
     [[nodiscard]] SieveCollectionSetup configure_sieve_collection(SieveRunContext& run);
+    void start_sieve_collection(SieveRunContext& run, SieveCollectionStorage& storage);
 
     static void refresh_relation_corpus_checked(relation::RelationCorpus& corpus,
                                                 const relation::CorpusDigest& expected,
