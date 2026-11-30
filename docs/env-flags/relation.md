@@ -148,6 +148,30 @@ counters、所有主 cap、batch、workers、stop reason、reduction-engine wall
 `self_lifetime`；unsupported 字段使用显式 support bit 和数值 0。peak growth 只表示
 归约测量窗口内进程高水位的增量，不能解释成净分配量。
 
+同一个 structured generation 紧接着再发一行 Info 日志 `Reduction timings:`，把
+`reduction_engine_wall_us` 里 budgeted parallel driver 的时间按阶段拆开。owned 与 direct
+两条 route 都发，与 stage telemetry 开关无关；它和 `structured_filter` 记录一样同时发到日志
+回调与 stderr，不新增开关，也不改变归约的预算、默认值与输出：
+
+```text
+Reduction timings: passes=<n> commits=<n> candidate_ms=<ms> select_ms=<ms> admit_ms=<ms> plan_check_ms=<ms> materialize_ms=<ms> commit_check_ms=<ms> commit_ms=<ms> peel_ms=<ms> validate_ms=<ms> other_ms=<ms> total_ms=<ms> pass_ms_min=<ms> pass_ms_median=<ms> pass_ms_max=<ms> clock_samples=<n>
+```
+
+`passes` 与 `commits` 就是同一归约的 `planning_passes` 与 `commits` 计数，日志不另设计数。
+各 `*_ms` 为整毫秒，只在阶段边界读 `std::chrono::steady_clock`，不在逐条关系的循环里取样。
+阶段按 `src/relation/structured_reduction.cpp` 的 `reduce_budgeted_parallel()` 划分：
+`candidate` 构造并排序一轮的全部 two-way 与 tree-basis 候选；`select` 选取冲突无关批次并维护
+候选表；`admit` 做候选的预算元数据与策略拒绝，以及物化后的预算复核与 payload 检查；
+`plan_check` 逐个精确校验派发批次的计划；`materialize` 并行物化该批次；`commit_check` 在提交前
+再校验每个已物化的结果，含与第二次物化的比对；`commit` 是发布本身；`peel` 是 driver 的
+singleton 剥离；`validate` 是 `validate_state()` 的整状态完整性校验，时间从触发它的阶段里扣除；
+`other` 收其余时间（循环簿记、候选结构的释放等），所以各阶段之和恒等于 `total`。`total` 只覆盖
+这一次 `reduce_budgeted_parallel()` 调用，不含 incidence 构建与输出物化，因此小于
+`reduction_engine_wall_us`。`pass_ms_min`、`pass_ms_median`、`pass_ms_max` 是各 planning pass
+墙钟时间的最小、中位与最大值，pass 数为偶数时中位取中间两个里较小的一个；`clock_samples`
+是读时钟的次数。整行是观测量，重复运行不逐值相同。`tests/test_structured_reduction_timing.cpp`
+核对这些字段之间的关系。
+
 ### Structured stage telemetry (GNFS_STRUCTURED_FILTER_STAGE_TELEMETRY)
 
 `GNFS_STRUCTURED_FILTER_STAGE_TELEMETRY` 是 direct-OOC structured route 的阶段遥测
