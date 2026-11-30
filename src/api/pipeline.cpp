@@ -764,6 +764,15 @@ std::string structured_filter_record(
            " process_peak_rss_growth_bytes=" + std::to_string(peak_growth_bytes(telemetry));
 }
 
+// The stage timings of one structured reduction, as the line that follows its
+// structured_filter record.
+[[nodiscard]] std::string
+structured_reduction_timings_line(const relation::RelationReductionResult& reduction) {
+    return relation::structured_reduction_timing_record(reduction.structured_timing,
+                                                        reduction.stats.structured.planning_passes,
+                                                        reduction.stats.structured_run.commits);
+}
+
 void append_stage_record_field(std::string& record, std::string_view name, std::string_view value) {
     record.push_back(' ');
     record.append(name);
@@ -2455,9 +2464,7 @@ private:
             std::fprintf(stderr, "[%s]\n", record.c_str());
             // As with the record, the line goes to the log callback and to
             // stderr, because a caller may install no callback that prints.
-            const std::string timings = relation::structured_reduction_timing_record(
-                reduction.structured_timing, reduction.stats.structured.planning_passes,
-                reduction.stats.structured_run.commits);
+            const std::string timings = structured_reduction_timings_line(reduction);
             pipeline.emit_log(LogLevel::Info, Phase::Sieving, timings);
             std::fprintf(stderr, "[%s]\n", timings.c_str());
         }
@@ -3662,6 +3669,11 @@ relation::RelationReductionResult Pipeline::filter(std::vector<Relation> relatio
             structured_policy, reduction, *reduction_config.structured, *structured_telemetry);
         emit_log(LogLevel::Info, Phase::Filtering, record);
         std::fprintf(stderr, "[%s]\n", record.c_str());
+        // The stage timings follow the record on this entry too, through the
+        // same two sinks as on the sieve route.
+        const std::string timings = structured_reduction_timings_line(reduction);
+        emit_log(LogLevel::Info, Phase::Filtering, timings);
+        std::fprintf(stderr, "[%s]\n", timings.c_str());
     } else if (lp_enabled) {
         // LP merge (only when LP is genuinely enabled on a legacy strategy)
         // BACKLOG #1 diagnostic: pre-merge LP-key weight histogram.
