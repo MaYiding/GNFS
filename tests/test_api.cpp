@@ -29,6 +29,7 @@
 #include <gnfs/util/utf8_path.hpp>
 
 #include "support/ladder_diagnostics.hpp"
+#include "support/scoped_environment_stderr.hpp"
 #include "support/test_assert.hpp"
 
 #include <algorithm>
@@ -3162,6 +3163,106 @@ bool test_structured_filter_public_off_equivalence() {
         lhs.output_relations != rhs.output_relations || stage_records != 0 ||
         lhs.output_lp_columns != rhs.output_lp_columns) {
         std::cout << "(unset and explicit OFF diverged) ";
+        return false;
+    }
+    return true;
+}
+
+// The structured lines of one reduction in the order in which the log
+// callback sees them: the record, its timings, and the stage record when the
+// stage telemetry is on.
+using StructuredLineSequence = std::vector<std::string>;
+
+void observe_structured_line(const LogEntry& entry, StructuredLineSequence& sequence) {
+    if (entry.message.starts_with("structured_filter_stage ")) {
+        sequence.push_back("stage");
+    } else if (entry.message.starts_with("structured_filter ")) {
+        sequence.push_back("record");
+    } else if (entry.message.starts_with("Reduction timings: ")) {
+        sequence.push_back("timings");
+    }
+}
+
+// True when `next` is the start of the line of `text` that follows the first
+// line that starts with `previous`.
+bool stderr_line_follows(const std::string& text, std::string_view previous,
+                         std::string_view next) {
+    const size_t start = text.find(previous);
+    if (start == std::string::npos) {
+        return false;
+    }
+    const size_t end = text.find('\n', start);
+    return end != std::string::npos && std::string_view(text).substr(end + 1).starts_with(next);
+}
+
+// Pipeline::filter() sends the Reduction timings line right after the
+// structured_filter record of its route, to the log callback and to stderr.
+bool test_structured_timings_follow_record_public_filter() {
+    ScopedEnvironmentVariable structured("GNFS_STRUCTURED_FILTER", "1");
+    ScopedEnvironmentVariable stage_telemetry("GNFS_STRUCTURED_FILTER_STAGE_TELEMETRY", "0");
+    ScopedEnvironmentVariable v0_bfs("GNFS_V0_BFS", "0");
+    ScopedEnvironmentVariable cascade("GNFS_CASCADE_V3", "0");
+
+    Integer n("1000036000099");
+    Config cfg;
+    cfg.verbose = false;
+    Pipeline pipeline(n, cfg);
+    StructuredLineSequence sequence;
+    pipeline.set_log_callback(
+        [&](const LogEntry& entry) { observe_structured_line(entry, sequence); });
+
+    gnfs::tests::support::ScopedStderrCapture stderr_capture;
+    const auto reduction = pipeline.filter(make_structured_route_corpus());
+    const std::string stderr_text = stderr_capture.finish();
+    if (reduction.stats.strategy != gnfs::relation::ReductionStrategy::Structured ||
+        sequence != StructuredLineSequence{"record", "timings"} ||
+        !stderr_line_follows(stderr_text, "[structured_filter schema=1 ", "[Reduction timings: ")) {
+        std::cout << "(the public filter did not log the timings right after its record) ";
+        return false;
+    }
+    return true;
+}
+
+// The direct OOC route sends the Reduction timings line right after the
+// structured_filter record and before the stage record, to the log callback
+// and to stderr.
+bool test_structured_timings_follow_record_direct_ooc() {
+    const std::string base = gnfs::util::temp_path("gnfs_test_structured_timings_" +
+                                                   std::to_string(gnfs::util::process_id()));
+    SieveResumeArtifacts artifacts(base);
+    ScopedEnvironmentVariable structured("GNFS_STRUCTURED_FILTER", "1");
+    ScopedEnvironmentVariable stage_telemetry("GNFS_STRUCTURED_FILTER_STAGE_TELEMETRY", "1");
+    ScopedEnvironmentVariable ooc("GNFS_OOC_RELATIONS", "1");
+    ScopedEnvironmentVariable ooc_path("GNFS_OOC_BASE_PATH", base);
+    ScopedEnvironmentVariable resume("GNFS_SIEVE_RESUME", std::nullopt);
+    ScopedEnvironmentVariable full_resume("GNFS_RESUME", std::nullopt);
+    ScopedEnvironmentVariable distributed("GNFS_DISTRIBUTED_SIEVE_WORKERS", "0");
+    ScopedEnvironmentVariable v0_bfs("GNFS_V0_BFS", "0");
+    ScopedEnvironmentVariable cascade("GNFS_CASCADE_V3", "0");
+    ScopedEnvironmentVariable three_lp("GNFS_3LP", "0");
+
+    Config cfg;
+    cfg.rational_bound = 5;
+    cfg.algebraic_bound = 5;
+    cfg.large_prime_bound = 101;
+    cfg.verbose = false;
+    Pipeline pipeline(Integer(143), cfg);
+    auto ctx = pipeline.select_polynomial();
+    auto fb = pipeline.build_factor_base(ctx);
+
+    StructuredLineSequence sequence;
+    pipeline.set_log_callback(
+        [&](const LogEntry& entry) { observe_structured_line(entry, sequence); });
+
+    SieveCollectionOptions options;
+    options.adaptive_round_limit = 1;
+    gnfs::tests::support::ScopedStderrCapture stderr_capture;
+    const auto reduction = pipeline.sieve_and_collect(ctx, fb, options);
+    const std::string stderr_text = stderr_capture.finish();
+    if (reduction.stats.strategy != gnfs::relation::ReductionStrategy::Structured ||
+        sequence != StructuredLineSequence{"record", "timings", "stage"} ||
+        !stderr_line_follows(stderr_text, "[structured_filter schema=1 ", "[Reduction timings: ")) {
+        std::cout << "(the direct OOC route did not log the timings right after its record) ";
         return false;
     }
     return true;
@@ -6426,6 +6527,8 @@ int main() {
     TEST(structured_ooc_path_namespace_contract);
     TEST(structured_filter_public_route);
     TEST(structured_filter_public_off_equivalence);
+    TEST(structured_timings_follow_record_public_filter);
+    TEST(structured_timings_follow_record_direct_ooc);
     TEST(structured_filter_invalid_env_precedes_generation);
     TEST(sieve_collection_options_preflight);
     TEST(structured_filter_adaptive_route);

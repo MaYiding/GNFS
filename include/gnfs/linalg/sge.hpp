@@ -4,6 +4,7 @@
 #include "sparse_matrix.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <iostream>
 #include <stdexcept>
@@ -29,6 +30,29 @@ struct SGEResult {
     /// weight-2 merges 因 composition cap 跳过的次数 (BACKLOG #6 safety).
     /// >0 表示触发 cap, 防止 row_composition O(n) 膨胀 BUT 也限制 merge throughput.
     size_t weight2_skipped_cap = 0;
+
+    // Stage accounting of preprocess(). The fields are informational: no step
+    // of the elimination reads them, so the reduced matrix, col_map, and
+    // row_composition do not depend on them. All times are readings of
+    // std::chrono::steady_clock in nanoseconds, taken only at a stage boundary.
+    /// Time of the weight-1 cascade of every pass, including the scan over all
+    /// columns that starts each pass. Zero when eliminate_weight1 is false.
+    std::int64_t weight1_cascade_ns = 0;
+    /// Time of the weight-2 merge stage of every pass. Zero when
+    /// eliminate_weight2 is false.
+    std::int64_t weight2_merge_ns = 0;
+    /// Time of everything else in preprocess(): the working copy with its
+    /// column index, the bookkeeping of the pass loop, and the reduced matrix.
+    std::int64_t other_ns = 0;
+    /// Sum over the weight-2 merges of the weight that the merged-away row had
+    /// when it was merged. A merge that the composition cap skipped adds
+    /// nothing, so the sum has weight2_merged terms.
+    size_t weight2_merged_weight = 0;
+    /// The batch-pivot size that drove the pass loop, in [1,
+    /// kSGEBatchPivotsMax]. Zero when preprocess() returned before the loop
+    /// because the matrix had no row or no column, and then the three times
+    /// are zero as well.
+    int effective_batch_pivots = 0;
 
     /// 将 BL 在降维矩阵上找到的依赖展开回原始行索引
     [[nodiscard]] std::vector<bool> expand_dependency(const std::vector<bool>& reduced_dep) const {
@@ -158,6 +182,17 @@ public:
             return result;
         }
 
+        // Clock of the stage accounting. The two stages below add their own
+        // intervals to the result, and the end of preprocess() puts the rest
+        // of this interval into other_ns. The inputs that returned above need
+        // no elimination and keep every timing field at zero.
+        const auto preprocess_started = std::chrono::steady_clock::now();
+        const auto elapsed_nanoseconds = [](std::chrono::steady_clock::time_point start) noexcept {
+            const auto elapsed = std::chrono::steady_clock::now() - start;
+            return static_cast<std::int64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count());
+        };
+
         // Resolve the effective batch-pivot size exactly once for this
         // preprocess call. `batch_pivots == 0` means "fall back to the ENV";
         // any explicit positive value is honoured (and clamped to the same
@@ -171,6 +206,7 @@ public:
                 raw = kSGEBatchPivotsMax;
             return raw;
         }();
+        result.effective_batch_pivots = effective_batch;
 
         // ── Working copy ──
         std::vector<SparseRow> working_rows(n_rows);
@@ -343,6 +379,9 @@ public:
             --alive_rows;
             --alive_cols;
             ++result.weight2_merged;
+            // xor_with() leaves r2 untouched, so this is the weight that the
+            // merge brought into r1.
+            result.weight2_merged_weight += working_rows[r2].weight();
             return true;
         };
 
@@ -354,6 +393,7 @@ public:
             // When a row is removed, other columns lose a contributor.
             // Use a worklist to handle cascading w1 columns.
             if (config.eliminate_weight1) {
+                const auto weight1_started = std::chrono::steady_clock::now();
                 w1_work.clear();
                 for (uint32_t c = 0; c < n_cols; ++c) {
                     if (col_alive[c] && col_to_rows[c].size() == 1)
@@ -452,12 +492,14 @@ public:
                         }
                     }
                 }
+                result.weight1_cascade_ns += elapsed_nanoseconds(weight1_started);
             }
 
             // Phase 2: Merge ALL weight-2 columns in one pass
             // For each w2 column c with rows {r1, r2}: merge r2 into r1, kill r2 and c.
             // Process greedily — if r2 was already killed by a prior merge, skip.
             if (config.eliminate_weight2) {
+                const auto weight2_started = std::chrono::steady_clock::now();
                 if (effective_batch == 1) {
                     // Original sequential per-column scan, byte-identical to
                     // the historical implementation.
@@ -551,6 +593,7 @@ public:
                         }
                     }
                 }
+                result.weight2_merge_ns += elapsed_nanoseconds(weight2_started);
             }
 
             ++result.passes;
@@ -608,6 +651,11 @@ public:
                       << ", w1=" << result.weight1_eliminated << ", w2=" << result.weight2_merged
                       << ")\n";
         }
+
+        // Both stages lie inside the interval that started above, so the
+        // difference is the time spent outside them and is never negative.
+        result.other_ns = elapsed_nanoseconds(preprocess_started) - result.weight1_cascade_ns -
+                          result.weight2_merge_ns;
 
         return result;
     }

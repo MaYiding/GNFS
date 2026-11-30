@@ -21,7 +21,7 @@ using core::Integer;
 /// Brent variant of Pollard rho with batched GCD.
 ///
 /// Position in the dispatch chain (when ENV `GNFS_COFACTOR_BRENT=1`):
-///   trial-div → SQUFOF → BrentPollardRho → Pollard rho (legacy) → ECM
+///   trial-div → BrentPollardRho → Pollard rho (legacy) → SQUFOF → ECM
 ///
 /// Algorithm reference: Richard P. Brent, "An Improved Monte Carlo
 /// Factorization Algorithm", BIT 20 (1980), pp. 176-184.

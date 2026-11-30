@@ -2,6 +2,7 @@
 
 #include "gnfs/util/process_memory.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -9,7 +10,9 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <string>
 #include <string_view>
+#include <vector>
 
 namespace gnfs::relation {
 
@@ -374,5 +377,175 @@ private:
 
     friend class RelationReductionEngine;
 };
+
+/// Stage of one planning pass of the budgeted parallel reduction driver.
+///
+/// The driver reads std::chrono::steady_clock only when it switches between
+/// two stages, never once per relation or per candidate. The order fixes the
+/// entries of StructuredReductionTiming::stage_wall_ns and the fields of its
+/// text form.
+///
+/// A stage time is the wall time of the driver thread while that stage is
+/// current. No stage sums the time of the worker threads. Materialization is
+/// the only stage that runs on more than one thread: it measures the call of
+/// ordered_parallel_map from the driver thread, so it holds the start-up of
+/// the worker threads and the wait for the slowest slot, and the worker time
+/// behind it can be up to the worker count times larger.
+enum class StructuredReductionTimingStage : uint8_t {
+    /// plan_two_way_merges() and plan_tree_basis_merges(): every candidate
+    /// plan of the epoch is built and ordered.
+    CandidateEnumeration,
+    /// select_conflict_free_batch() and the candidate lists of the scheduler.
+    BatchSelection,
+    /// Budget metadata and policy admission of the candidates before dispatch,
+    /// and the budget re-check and payload inspection after preparation.
+    BudgetAdmission,
+    /// Exact validation of every plan of the dispatched batch.
+    PlanValidation,
+    /// Parallel materialization of the dispatched batch, as the driver thread
+    /// waits for its workers.
+    Materialization,
+    /// Re-validation of every prepared outcome against a second materialization.
+    CommitCheck,
+    /// Publication of the batch: prospective rank, bucket degrees, and the
+    /// logical state update.
+    CommitPublish,
+    /// peel_singletons() that the driver runs.
+    SingletonPeel,
+    /// Whole-state integrity validation (validate_state) wherever the driver
+    /// triggers it. The time is taken out of the stage that called it.
+    StateValidation,
+    /// Time of the driver call that belongs to no other stage. It is the
+    /// remainder of the total, so every entry adds up to the total.
+    Other,
+    Count,
+};
+
+inline constexpr size_t structured_reduction_timing_stage_count =
+    static_cast<size_t>(StructuredReductionTimingStage::Count);
+
+[[nodiscard]] constexpr std::string_view
+structured_reduction_timing_stage_name(StructuredReductionTimingStage stage) noexcept {
+    switch (stage) {
+    case StructuredReductionTimingStage::CandidateEnumeration:
+        return "candidate";
+    case StructuredReductionTimingStage::BatchSelection:
+        return "select";
+    case StructuredReductionTimingStage::BudgetAdmission:
+        return "admit";
+    case StructuredReductionTimingStage::PlanValidation:
+        return "plan_check";
+    case StructuredReductionTimingStage::Materialization:
+        return "materialize";
+    case StructuredReductionTimingStage::CommitCheck:
+        return "commit_check";
+    case StructuredReductionTimingStage::CommitPublish:
+        return "commit";
+    case StructuredReductionTimingStage::SingletonPeel:
+        return "peel";
+    case StructuredReductionTimingStage::StateValidation:
+        return "validate";
+    case StructuredReductionTimingStage::Other:
+        return "other";
+    case StructuredReductionTimingStage::Count:
+        return "count";
+    }
+    return "unknown";
+}
+
+/// Wall-clock breakdown of the latest reduce_budgeted_parallel() call of one
+/// reducer. RelationReductionResult carries it out of the engine.
+///
+/// Every time is wall time of the driver thread, in nanoseconds of
+/// std::chrono::steady_clock, and no entry adds the time of other threads.
+/// The record is an observation: two runs of the same input report different
+/// times, so it takes no part in the equality of any reduction statistics. A
+/// reducer that has not run the parallel driver has an empty record.
+struct StructuredReductionTiming final {
+    /// Wall time of the whole driver call, from its first to its last sample.
+    uint64_t total_wall_ns = 0;
+    /// Wall time of the driver thread per stage, indexed by
+    /// StructuredReductionTimingStage. The entries add up to total_wall_ns
+    /// because Other holds the remainder.
+    std::array<uint64_t, structured_reduction_timing_stage_count> stage_wall_ns{};
+    /// Wall time of every planning pass, in pass order. Its size equals the
+    /// planning_passes statistic that the same call added.
+    std::vector<uint64_t> pass_wall_ns;
+    /// Number of clock reads. It grows with the number of stage switches.
+    uint64_t clock_samples = 0;
+
+    [[nodiscard]] uint64_t pass_wall_min_ns() const noexcept {
+        uint64_t min_ns = std::numeric_limits<uint64_t>::max();
+        for (const uint64_t pass_ns : pass_wall_ns) {
+            min_ns = pass_ns < min_ns ? pass_ns : min_ns;
+        }
+        return pass_wall_ns.empty() ? uint64_t{0} : min_ns;
+    }
+
+    /// The lower of the two middle passes when the count is even, so the
+    /// result is always one of the observed passes.
+    [[nodiscard]] uint64_t pass_wall_median_ns() const {
+        if (pass_wall_ns.size() < 2) {
+            return pass_wall_min_ns();
+        }
+        std::vector<uint64_t> sorted = pass_wall_ns;
+        std::sort(sorted.begin(), sorted.end());
+        return sorted[(sorted.size() - 1) / 2];
+    }
+
+    [[nodiscard]] uint64_t pass_wall_max_ns() const noexcept {
+        uint64_t max_ns = 0;
+        for (const uint64_t pass_ns : pass_wall_ns) {
+            max_ns = pass_ns > max_ns ? pass_ns : max_ns;
+        }
+        return max_ns;
+    }
+
+    /// Every stage entry added together, saturating at the largest value.
+    [[nodiscard]] uint64_t stage_wall_sum_ns() const noexcept {
+        constexpr uint64_t max = std::numeric_limits<uint64_t>::max();
+        uint64_t sum = 0;
+        for (const uint64_t stage_ns : stage_wall_ns) {
+            sum = sum > max - stage_ns ? max : sum + stage_ns;
+        }
+        return sum;
+    }
+};
+
+/// The one-line text form of a timing record. The pipeline logs it right after
+/// the structured_filter record of the same reduction:
+///
+///   Reduction timings: passes=<n> commits=<n> candidate_ms=<ms> select_ms=<ms>
+///   admit_ms=<ms> plan_check_ms=<ms> materialize_ms=<ms> commit_check_ms=<ms>
+///   commit_ms=<ms> peel_ms=<ms> validate_ms=<ms> other_ms=<ms> total_ms=<ms>
+///   pass_ms_min=<ms> pass_ms_median=<ms> pass_ms_max=<ms> clock_samples=<n>
+///
+/// `passes` and `commits` are the engine's own counters, planning_passes and
+/// StructuredReductionRunResult::commits, so the line defines no second count
+/// of either. Every time is a whole millisecond, cut from its nanosecond value
+/// on its own. The nanosecond entries add up to the nanosecond total, but the
+/// printed stages can add up to one millisecond per stage, ten in all, below
+/// total_ms. The text holds only ASCII.
+[[nodiscard]] inline std::string
+structured_reduction_timing_record(const StructuredReductionTiming& timing, size_t passes,
+                                   size_t commits) {
+    constexpr uint64_t ns_per_ms = UINT64_C(1000000);
+    const auto ms = [](uint64_t nanoseconds) { return std::to_string(nanoseconds / ns_per_ms); };
+    std::string record = "Reduction timings: passes=" + std::to_string(passes) +
+                         " commits=" + std::to_string(commits);
+    for (size_t stage = 0; stage < structured_reduction_timing_stage_count; ++stage) {
+        const auto stage_id = static_cast<StructuredReductionTimingStage>(stage);
+        record += ' ';
+        record += structured_reduction_timing_stage_name(stage_id);
+        record += "_ms=";
+        record += ms(timing.stage_wall_ns[stage]);
+    }
+    record += " total_ms=" + ms(timing.total_wall_ns);
+    record += " pass_ms_min=" + ms(timing.pass_wall_min_ns());
+    record += " pass_ms_median=" + ms(timing.pass_wall_median_ns());
+    record += " pass_ms_max=" + ms(timing.pass_wall_max_ns());
+    record += " clock_samples=" + std::to_string(timing.clock_samples);
+    return record;
+}
 
 } // namespace gnfs::relation

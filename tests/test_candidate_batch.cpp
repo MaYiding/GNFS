@@ -23,6 +23,7 @@ namespace {
 using gnfs::cofactor::candidate_attempt_coordinates_v1;
 using gnfs::cofactor::CandidateBatchOptions;
 using gnfs::cofactor::CandidateBatchResult;
+using gnfs::cofactor::ClassifyStepCounters;
 using gnfs::cofactor::Cofactorizer;
 using gnfs::cofactor::CofactorizerConfig;
 using gnfs::cofactor::CofactorSeed256;
@@ -156,8 +157,24 @@ void require_same_batches(const std::vector<std::vector<Relation>>& actual,
     }
 }
 
+[[nodiscard]] bool same_classify_counts(const ClassifyStepCounters& lhs,
+                                        const ClassifyStepCounters& rhs) {
+    // The calls and the iteration count of the classification steps are the
+    // same for a candidate whoever classifies it; only the times are not.
+    return lhs.prime_calls == rhs.prime_calls && lhs.power_calls == rhs.power_calls &&
+           lhs.trial_calls == rhs.trial_calls && lhs.squfof_calls == rhs.squfof_calls &&
+           lhs.squfof_fail == rhs.squfof_fail && lhs.squfof_iters == rhs.squfof_iters &&
+           lhs.brent_calls == rhs.brent_calls && lhs.brent_fail == rhs.brent_fail &&
+           lhs.rho_calls == rhs.rho_calls && lhs.rho_fail == rhs.rho_fail &&
+           lhs.ecm_calls == rhs.ecm_calls;
+}
+
+// Verifies the candidates of `sieve_results` in order with one Cofactorizer on
+// the calling thread. `timings`, when given, receives the step timings of
+// that instance.
 [[nodiscard]] std::vector<std::vector<Relation>>
-serial_oracle(const Fixture& fixture, std::span<const SieveResult> sieve_results) {
+serial_oracle(const Fixture& fixture, std::span<const SieveResult> sieve_results,
+              CofactorStepTimings* timings = nullptr) {
     Cofactorizer cofactorizer(fixture.ctx, fixture.fb, fixture.config);
     std::vector<std::vector<Relation>> relations(sieve_results.size());
     for (size_t special_q_index = 0; special_q_index < sieve_results.size(); ++special_q_index) {
@@ -169,6 +186,9 @@ serial_oracle(const Fixture& fixture, std::span<const SieveResult> sieve_results
                 relations[special_q_index].push_back(std::move(*relation));
             }
         }
+    }
+    if (timings != nullptr) {
+        *timings = cofactorizer.step_timings();
     }
     return relations;
 }
@@ -251,7 +271,10 @@ void test_stable_attempt_coordinates() {
 void test_worker_and_chunk_invariance(const Fixture& fixture) {
     const auto sieve_results = make_sieve_results();
     require_valid_special_q_lattice_points(sieve_results);
-    const auto expected = serial_oracle(fixture, sieve_results);
+    // The serial oracle classifies the ten candidates on this thread, so its
+    // step timings hold the reference counts for every batch below.
+    CofactorStepTimings serial_timings;
+    const auto expected = serial_oracle(fixture, sieve_results, &serial_timings);
     const ThrowOnSeedProvider seed_provider;
     require(expected.size() == 3 && expected[0].size() == 3 && expected[1].empty() &&
                 expected[2].size() == 3,
@@ -263,14 +286,20 @@ void test_worker_and_chunk_invariance(const Fixture& fixture) {
     constexpr std::array<size_t, 4> chunk_sizes{1, 2, 3, 256};
     constexpr std::array<uint32_t, 4> worker_counts{1, 2, 4, 64};
     // The step timings carry wall-clock times, which no run can reproduce,
-    // so the seeded path compares its counts with those of the plain path.
+    // so the counts are compared: the seven counts of the candidates, and
+    // the classification counters, which do not depend on the path, the
+    // chunk size, or the worker. A batch therefore matches the serial
+    // oracle, and the seeded path matches the plain one, whatever the worker
+    // count: the thread-local classification counters of the workers add up
+    // to the work on the candidates, whichever worker ran a candidate.
     const auto same_step_counts = [](const CofactorStepTimings& lhs,
                                      const CofactorStepTimings& rhs) {
         return lhs.total == rhs.total && lhs.gcd_rejects == rhs.gcd_rejects &&
                lhs.special_q_rejects == rhs.special_q_rejects &&
                lhs.rational_fast_rejects == rhs.rational_fast_rejects &&
                lhs.rational_classify_rejects == rhs.rational_classify_rejects &&
-               lhs.algebraic_rejects == rhs.algebraic_rejects && lhs.accepted == rhs.accepted;
+               lhs.algebraic_rejects == rhs.algebraic_rejects && lhs.accepted == rhs.accepted &&
+               same_classify_counts(lhs.classify, rhs.classify);
     };
     const size_t accepted = expected[0].size() + expected[1].size() + expected[2].size();
     for (const size_t chunk_size : chunk_sizes) {
@@ -313,6 +342,8 @@ void test_worker_and_chunk_invariance(const Fixture& fixture) {
             rejected += timings.algebraic_rejects;
             require(rejected == result.total_candidates - accepted,
                     "candidate batch step timings lost a rejection");
+            require(same_step_counts(timings, serial_timings),
+                    "candidate batch step timings differ from the serial oracle");
             require(seeded_result.total_candidates == result.total_candidates,
                     "seeded candidate batch total differs");
             require(seeded_result.planned_chunks == result.planned_chunks,

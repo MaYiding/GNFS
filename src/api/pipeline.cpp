@@ -764,6 +764,15 @@ std::string structured_filter_record(
            " process_peak_rss_growth_bytes=" + std::to_string(peak_growth_bytes(telemetry));
 }
 
+// The stage timings of one structured reduction, as the line that follows its
+// structured_filter record.
+[[nodiscard]] std::string
+structured_reduction_timings_line(const relation::RelationReductionResult& reduction) {
+    return relation::structured_reduction_timing_record(reduction.structured_timing,
+                                                        reduction.stats.structured.planning_passes,
+                                                        reduction.stats.structured_run.commits);
+}
+
 void append_stage_record_field(std::string& record, std::string_view name, std::string_view value) {
     record.push_back(' ');
     record.append(name);
@@ -2031,18 +2040,27 @@ void add_sieve_geometry(std::vector<SieveGeometryGroup>& groups, const sieve::Si
 //   algebraic_division=<ms>ms algebraic_classify=<ms>ms build=<ms>ms
 //   rejects=gcd:<n>,special_q:<n>,rational_fast:<n>,rational_classify:<n>,algebraic:<n>
 //   accepted=<n> fb_rational=<n> fb_algebraic=<n> lp_bound=<n>
+//   classify_prime_ms=<ms>ms classify_power_ms=<ms>ms classify_trial_ms=<ms>ms
+//   classify_squfof_ms=<ms>ms squfof_calls=<n> squfof_fail=<n> squfof_iters=<n>
+//   classify_brent_ms=<ms>ms brent_fail=<n> classify_rho_ms=<ms>ms rho_fail=<n>
+//   classify_ecm_ms=<ms>ms ecm_calls=<n>
 // The seven times are the steps of Cofactorizer::verify() added over every
 // candidate worker of every batch (cofactor::CofactorStepTimings), in whole
 // milliseconds that this function takes from the nanosecond sums once, so no
 // step of a worker in a batch rounds away before the sum. They are sums of
 // per-worker wall-clock times and no wall-clock time of the stage. The
 // rejection counts split the candidates that did not return a relation by
-// the step that turned them down. The last three fields name the factor base
-// and the large-prime bound that the workers verified against.
+// the step that turned them down. The next three fields name the factor base
+// and the large-prime bound that the workers verified against. The thirteen
+// fields at the end split the two classification steps by the step of the
+// uint64 classification that took the time (cofactor::ClassifyStepCounters):
+// seven times, and the calls, the failures, and the forward iterations of
+// the factoring steps.
 [[nodiscard]] std::string cofactor_timings_message(const cofactor::CofactorStepTimings& timings,
                                                    size_t rational_count, size_t algebraic_count,
                                                    uint64_t large_prime_bound) {
     const auto ms = [](uint64_t nanoseconds) { return std::to_string(nanoseconds / 1000000U); };
+    const cofactor::ClassifyStepCounters& steps = timings.classify;
     return "Cofactor timings for " + std::to_string(timings.total) +
            " candidates: rational_norm=" + ms(timings.rational_norm_ns) +
            "ms rational_division=" + ms(timings.rational_division_ns) +
@@ -2059,7 +2077,20 @@ void add_sieve_geometry(std::vector<SieveGeometryGroup>& groups, const sieve::Si
            " accepted=" + std::to_string(timings.accepted) +
            " fb_rational=" + std::to_string(rational_count) +
            " fb_algebraic=" + std::to_string(algebraic_count) +
-           " lp_bound=" + std::to_string(large_prime_bound);
+           " lp_bound=" + std::to_string(large_prime_bound) +
+           " classify_prime_ms=" + ms(steps.prime_ns) +
+           "ms classify_power_ms=" + ms(steps.power_ns) +
+           "ms classify_trial_ms=" + ms(steps.trial_ns) +
+           "ms classify_squfof_ms=" + ms(steps.squfof_ns) +
+           "ms squfof_calls=" + std::to_string(steps.squfof_calls) +
+           " squfof_fail=" + std::to_string(steps.squfof_fail) +
+           " squfof_iters=" + std::to_string(steps.squfof_iters) +
+           " classify_brent_ms=" + ms(steps.brent_ns) +
+           "ms brent_fail=" + std::to_string(steps.brent_fail) +
+           " classify_rho_ms=" + ms(steps.rho_ns) +
+           "ms rho_fail=" + std::to_string(steps.rho_fail) +
+           " classify_ecm_ms=" + ms(steps.ecm_ns) +
+           "ms ecm_calls=" + std::to_string(steps.ecm_calls);
 }
 
 } // namespace
@@ -2192,7 +2223,8 @@ struct Pipeline::SieveRunContext final {
         // Cofactorizer
         cofac_config.large_prime_bound = factor_base.params().large_prime_bound;
         cofac_config.allow_1lp = true;
-        // 2LP requires SQUFOF which is expensive for large LP ranges.
+        // 2LP requires factoring the cofactors above B (Pollard rho, SQUFOF,
+        // ECM), which is expensive for large LP ranges.
         // Only enable for ≥50 digits where the LP key space is large enough to benefit.
         cofac_config.allow_2lp = (params.digits >= 50);
         // 3LP cofactor + filter/merge upgrade (BACKLOG #1 algo breakthrough route).
@@ -2443,7 +2475,8 @@ private:
         return reduction_config;
     }
 
-    // Emit the record of a structured reduction.
+    // Emit the record of a structured reduction, then the stage timings of the
+    // reduction that it describes.
     void publish_structured_reduction(const relation::RelationReductionResult& reduction,
                                       const relation::RelationReductionConfig& reduction_config,
                                       const StructuredFilterRuntimeTelemetry& telemetry) const {
@@ -2452,6 +2485,11 @@ private:
                 run.structured_policy, reduction, *reduction_config.structured, telemetry);
             pipeline.emit_log(LogLevel::Info, Phase::Sieving, record);
             std::fprintf(stderr, "[%s]\n", record.c_str());
+            // As with the record, the line goes to the log callback and to
+            // stderr, because a caller may install no callback that prints.
+            const std::string timings = structured_reduction_timings_line(reduction);
+            pipeline.emit_log(LogLevel::Info, Phase::Sieving, timings);
+            std::fprintf(stderr, "[%s]\n", timings.c_str());
         }
     }
 };
@@ -3518,8 +3556,8 @@ void Pipeline::report_sieve_collection_summary(SieveRunContext& run,
                                       run.fb.sieve_algebraic_count(), cofactor_large_prime_bound));
 
     // Emit BrentPollardRho stats when the ENV-gated path is enabled.
-    // `tried==0` if either ENV is unset or every candidate took the SQUFOF
-    // fast path; skip the line in those cases to avoid noise.
+    // `tried==0` if the ENV is unset or the stage cofactorized nothing;
+    // skip the line in those cases to avoid noise.
     if (cofactor::brent_pollard_enabled()) {
         const auto& bp_stats = cofactor::BrentPollardRho::global_stats();
         uint64_t tried = bp_stats.tried.load(std::memory_order_relaxed);
@@ -3654,6 +3692,11 @@ relation::RelationReductionResult Pipeline::filter(std::vector<Relation> relatio
             structured_policy, reduction, *reduction_config.structured, *structured_telemetry);
         emit_log(LogLevel::Info, Phase::Filtering, record);
         std::fprintf(stderr, "[%s]\n", record.c_str());
+        // The stage timings follow the record on this entry too, through the
+        // same two sinks as on the sieve route.
+        const std::string timings = structured_reduction_timings_line(reduction);
+        emit_log(LogLevel::Info, Phase::Filtering, timings);
+        std::fprintf(stderr, "[%s]\n", timings.c_str());
     } else if (lp_enabled) {
         // LP merge (only when LP is genuinely enabled on a legacy strategy)
         // BACKLOG #1 diagnostic: pre-merge LP-key weight histogram.
@@ -3805,6 +3848,28 @@ struct LinalgStepTimings final {
            "ms block_wiedemann=" + std::to_string(timings.block_wiedemann_ms) +
            "ms expand=" + std::to_string(timings.expand_ms) +
            "ms rows=" + std::to_string(reduced_rows) + " cols=" + std::to_string(reduced_cols);
+}
+
+// The stage split of the structured Gaussian elimination that
+// Pipeline::matrix_phase logs right after the `SGE:` shape line. The counts
+// and the nanoseconds come from SGE::preprocess(). The three times are whole
+// milliseconds cut down from the nanoseconds, so their sum never exceeds the
+// `sge` step of the summary above. The text is fixed:
+//   SGE timings: passes=<n> batch_pivots=<n> w1_ms=<ms> w2_ms=<ms> other_ms=<ms>
+//   w1_eliminated=<n> w2_merged=<n> w2_cap_skips=<n> merged_weight=<n>
+[[nodiscard]] std::string sge_timings_message(const linalg::SGEResult& sge) {
+    const auto milliseconds = [](std::int64_t nanoseconds) {
+        return std::to_string(static_cast<long long>(nanoseconds / 1'000'000));
+    };
+    return "SGE timings: passes=" + std::to_string(sge.passes) +
+           " batch_pivots=" + std::to_string(sge.effective_batch_pivots) +
+           " w1_ms=" + milliseconds(sge.weight1_cascade_ns) +
+           " w2_ms=" + milliseconds(sge.weight2_merge_ns) +
+           " other_ms=" + milliseconds(sge.other_ns) +
+           " w1_eliminated=" + std::to_string(sge.weight1_eliminated) +
+           " w2_merged=" + std::to_string(sge.weight2_merged) +
+           " w2_cap_skips=" + std::to_string(sge.weight2_skipped_cap) +
+           " merged_weight=" + std::to_string(sge.weight2_merged_weight);
 }
 
 } // namespace
@@ -4225,6 +4290,15 @@ Pipeline::MatrixResult Pipeline::matrix_phase(relation::RelationReductionResult&
         // 50d empirical (CLAUDE.md cites 30-60% reduction expectation).
         emit_log(LogLevel::Info, Phase::LinearAlgebra, std::string(buf));
         std::fprintf(stderr, "[sge] %s\n", buf);
+    }
+
+    // The stage split of the same call, right after the shape line. It goes to
+    // the log and to stderr like the shape line, so it also reaches the test
+    // log of a process that has no log callback.
+    {
+        const std::string timings = sge_timings_message(sge_result);
+        emit_log(LogLevel::Info, Phase::LinearAlgebra, timings);
+        std::fprintf(stderr, "[sge] %s\n", timings.c_str());
     }
 
     // For thin matrices (rows ≤ cols, BACKLOG #80), the dense elimination is

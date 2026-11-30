@@ -11,7 +11,7 @@
 // multiple times — adaptive sieve rounds revisit identical small-cofactor
 // candidates produced by repeated Special-Q windows; bucket merges flush
 // the same residual cofactor through `classify_cofactor` again. The full
-// pipeline (trial division -> SQUFOF -> Brent rho -> Pollard rho -> ECM)
+// pipeline (trial division -> Brent rho -> Pollard rho -> SQUFOF -> ECM)
 // takes microseconds (cheap path) up to milliseconds (ECM Stage 2). An
 // LRU cache lets repeat queries return in O(1) hash-lookup time.
 //

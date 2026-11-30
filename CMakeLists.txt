@@ -2102,6 +2102,16 @@ if(GNFS_BUILD_TESTS)
     add_test(NAME SGEBatchPivots COMMAND test_sge_batch_pivots)
     set_tests_properties(SGEBatchPivots PROPERTIES LABELS "instant" TIMEOUT 60)
 
+    # SGE stage accounting: SGE::preprocess() records the time of its
+    # weight-1 cascade and weight-2 merge stages and the merge counts that
+    # Pipeline::matrix_phase() logs as `SGE timings`.
+    add_executable(test_sge_timings
+        tests/test_sge_timings.cpp
+    )
+    target_link_libraries(test_sge_timings PRIVATE gnfs_core Threads::Threads)
+    add_test(NAME SGETimings COMMAND test_sge_timings)
+    set_tests_properties(SGETimings PROPERTIES LABELS "instant" TIMEOUT 10)
+
     add_executable(test_sqrt
         tests/test_sqrt.cpp
     )
@@ -2518,6 +2528,14 @@ if(GNFS_BUILD_TESTS)
     target_link_libraries(test_structured_materialization PRIVATE gnfs_core Threads::Threads)
     add_test(NAME StructuredMaterialization COMMAND test_structured_materialization)
     set_tests_properties(StructuredMaterialization PROPERTIES LABELS "instant" TIMEOUT 10)
+
+    # Per-stage wall-clock record of the budgeted parallel reduction driver.
+    add_executable(test_structured_reduction_timing
+        tests/test_structured_reduction_timing.cpp
+    )
+    target_link_libraries(test_structured_reduction_timing PRIVATE gnfs_core Threads::Threads)
+    add_test(NAME StructuredReductionTiming COMMAND test_structured_reduction_timing)
+    set_tests_properties(StructuredReductionTiming PROPERTIES LABELS "instant" TIMEOUT 10)
 
     # Phase 0 radix-sort ENV gate + bit-for-bit parity with std::sort path
     add_executable(test_filter_radix_sort
