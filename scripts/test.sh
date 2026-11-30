@@ -329,6 +329,7 @@ ALL_TEST_BINARIES=(
     test_structured_parallel_failures
     test_structured_incidence_builder
     test_structured_materialization
+    test_structured_reduction_timing
     test_regressions
     test_polynomial_context
     test_base_m
@@ -662,6 +663,7 @@ TEST_TIMEOUT=(
     test_structured_parallel_failures 10
     test_structured_incidence_builder 10
     test_structured_materialization 10
+    test_structured_reduction_timing 10
     test_filter_radix_sort   60
     test_lp_bloom            60
     test_lp_key_hash         60
@@ -934,6 +936,7 @@ TEST_TIER=(
     test_structured_parallel_failures "instant"
     test_structured_incidence_builder "instant"
     test_structured_materialization "instant"
+    test_structured_reduction_timing "instant"
     test_filter_radix_sort   "instant"
     test_lp_bloom            "instant"
     test_lp_key_hash         "instant"

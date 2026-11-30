@@ -2519,6 +2519,14 @@ if(GNFS_BUILD_TESTS)
     add_test(NAME StructuredMaterialization COMMAND test_structured_materialization)
     set_tests_properties(StructuredMaterialization PROPERTIES LABELS "instant" TIMEOUT 10)
 
+    # Per-stage wall-clock record of the budgeted parallel reduction driver.
+    add_executable(test_structured_reduction_timing
+        tests/test_structured_reduction_timing.cpp
+    )
+    target_link_libraries(test_structured_reduction_timing PRIVATE gnfs_core Threads::Threads)
+    add_test(NAME StructuredReductionTiming COMMAND test_structured_reduction_timing)
+    set_tests_properties(StructuredReductionTiming PROPERTIES LABELS "instant" TIMEOUT 10)
+
     # Phase 0 radix-sort ENV gate + bit-for-bit parity with std::sort path
     add_executable(test_filter_radix_sort
         tests/test_filter_radix_sort.cpp
