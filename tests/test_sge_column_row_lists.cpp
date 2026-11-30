@@ -620,7 +620,8 @@ void compare_all_configs(const SparseMatrix& matrix, const char* label, Totals& 
 // ---------------------------------------------------------------------------
 
 // The lists themselves: the order of the appends survives every removal,
-// wherever the removed row stands.
+// wherever the removed row stands, and the node of a removed entry is handed
+// out again by the next append.
 void test_list_order() {
     std::cout << "Testing SGE column row lists: order of a list..." << std::endl;
 
@@ -642,6 +643,14 @@ void test_list_order() {
     TEST_ASSERT(lists.size(0) == 2);
     TEST_ASSERT(lists.first_row(0) == 3);
     TEST_ASSERT(lists.second_row(0) == 9);
+
+    // The node of the removed entry went back to the pool, and the next
+    // append takes it instead of growing the pool.
+    TEST_ASSERT(lists.push_back(0, 11) == seven);
+    TEST_ASSERT(lists.size(0) == 3);
+    TEST_ASSERT(lists.first_row(0) == 3);
+    TEST_ASSERT(lists.second_row(0) == 9);
+    lists.erase(0, seven);
 
     // The head goes: an append still lands behind the rest.
     lists.erase(0, three);

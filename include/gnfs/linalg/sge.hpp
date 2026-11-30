@@ -246,6 +246,13 @@ public:
         // (r, c) is therefore `row_nodes[r][j]` for the position j of c in the
         // row, without a search.
         //
+        // The pool holds one node per entry of the matrix and is never
+        // reallocated: it is reserved to the count of matrix entries before
+        // the build, and after the build a merge links a new node only right
+        // after it unlinked one. The row array of a row is released when the
+        // row dies, so the two arrays together never take more than 16 bytes
+        // per entry.
+        //
         // The row numbers and the column numbers are 32-bit in the index;
         // SparseMatrix already bounds the column count.
         if (n_rows > static_cast<size_t>(SGEColumnRowLists::kNone)) {
@@ -319,6 +326,8 @@ public:
                     --alive_cols;
                 }
             }
+            // The row is dead, and nothing reads its node ids again.
+            row_nodes[r] = std::vector<SGEColumnRowLists::NodeId>();
             ++result.weight1_eliminated;
             return true;
         };
@@ -428,6 +437,8 @@ public:
             col_alive[c] = false;
             --alive_rows;
             --alive_cols;
+            // r2 is dead, and nothing reads its node ids again.
+            row_nodes[r2] = std::vector<SGEColumnRowLists::NodeId>();
             ++result.weight2_merged;
             // xor_with() leaves r2 untouched, so this is the weight that the
             // merge brought into r1.

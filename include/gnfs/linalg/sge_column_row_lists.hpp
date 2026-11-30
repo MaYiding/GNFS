@@ -22,7 +22,9 @@
 //
 //   - One node per matrix entry, in one pool. A node is three `uint32_t`: the
 //     row and the ids of the previous and the next node of its column. Ids
-//     index the pool, so the pool can grow without invalidating them.
+//     index the pool, so the pool can grow without invalidating them, and
+//     erase() returns its node to a free list from which the next append takes
+//     one.
 //   - One head, one tail, and one length per column. An append goes to the
 //     tail, which is the order of the former `push_back`.
 //   - The caller finds the node of an entry without a search. preprocess()
@@ -33,13 +35,19 @@
 // costs O(w), the weight of the row, where the vectors cost the sum of the
 // weights of those columns.
 //
-// Memory. The pool holds one node per entry of the matrix and one more for
-// every entry that a merge brings into its surviving row; that second number
-// is the `merged_weight` of the `SGE timings` line (5,129,830 for the matrix
-// above). A node is 12 bytes and its id in the row array 4 bytes more, so the
-// matrix above takes at most (17.0 million + 5.1 million) × 16 bytes, about
-// 355 MB. The vectors took 8 bytes per entry and grew by doubling, so this is
-// the same order of magnitude.
+// Memory. The pool never holds more nodes than the matrix has entries.
+// preprocess() reserves that count before it builds the index, and from then
+// on it allocates a node only right after it freed one: a merge unlinks the
+// node of the merged-away row in a column before it links the node that the
+// surviving row adds in that column. So the free nodes cover every later
+// append, and the pool is never reallocated: no larger buffer is ever built
+// next to the old one, whatever growth a standard library would pick. A node
+// is 12 bytes. preprocess() also releases the row array of a row when the row
+// dies, so the arrays hold at most one 4-byte id per entry as well. The index
+// therefore takes at most 16 bytes per entry of the matrix, about 272 MB for
+// the matrix above, plus a small header per column and per row. The vectors
+// took 8 bytes per entry, kept their capacity after every erase, and grew by
+// doubling.
 //
 // Node ids fit in 32 bits because the pool holds at most 2^32 - 1 nodes. A
 // matrix with that many entries holds 17 GB of column indices before the index
@@ -66,7 +74,8 @@ public:
     explicit SGEColumnRowLists(std::uint32_t num_cols) : columns_(num_cols) {}
 
     /// Reserve room for `count` nodes. With the count of matrix entries, the
-    /// pool is not reallocated while the index is being built.
+    /// pool is never reallocated: once the index is built, a node is allocated
+    /// only after one was freed.
     void reserve_nodes(std::size_t count) {
         nodes_.reserve(count);
     }
@@ -98,7 +107,9 @@ public:
 
     /// Remove the entry of `node` from column `col`, where preprocess() used
     /// `erase(std::remove(...))`. The node must belong to an entry of column
-    /// `col`, which has exactly one node per entry, and it is dead afterwards.
+    /// `col`, which has exactly one node per entry. The node goes back to the
+    /// pool and the next `push_back` hands it out again, so its id must not be
+    /// used after the call.
     void erase(std::uint32_t col, NodeId node) noexcept {
         Node& entry = nodes_[node];
         Column& column = columns_[col];
@@ -115,7 +126,8 @@ public:
             nodes_[next].previous = previous;
         }
         entry.previous = kNone;
-        entry.next = kNone;
+        entry.next = free_head_;
+        free_head_ = node;
         --column.size;
     }
 
@@ -132,13 +144,20 @@ private:
         std::uint32_t size = 0;
     };
 
-    /// Add one unlinked node for `row` to the pool and return its id.
+    /// Return one unlinked node for `row`: the node that erase() freed last,
+    /// or a new one at the end of the pool while none is free.
     NodeId allocate(std::size_t row) {
-        if (nodes_.size() >= static_cast<std::size_t>(kNone)) {
-            throw std::length_error("SGEColumnRowLists: node pool is full (2^32 - 1 nodes)");
+        NodeId node = free_head_;
+        if (node == kNone) {
+            if (nodes_.size() >= static_cast<std::size_t>(kNone)) {
+                throw std::length_error("SGEColumnRowLists: node pool is full (2^32 - 1 nodes)");
+            }
+            nodes_.push_back(Node{static_cast<NodeId>(row), kNone, kNone});
+            return static_cast<NodeId>(nodes_.size() - 1);
         }
-        nodes_.push_back(Node{static_cast<NodeId>(row), kNone, kNone});
-        return static_cast<NodeId>(nodes_.size() - 1);
+        free_head_ = nodes_[node].next;
+        nodes_[node] = Node{static_cast<NodeId>(row), kNone, kNone};
+        return node;
     }
 
     /// Link the unlinked `node` at the end of column `col`.
@@ -157,6 +176,8 @@ private:
 
     std::vector<Column> columns_;
     std::vector<Node> nodes_;
+    /// The free nodes, chained through their `next` field.
+    NodeId free_head_ = kNone;
 };
 
 } // namespace gnfs::linalg
