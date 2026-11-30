@@ -3161,7 +3161,7 @@ void Pipeline::process_special_q_batch(SieveRunContext& run, SieveCollectionStor
     if (!storage.sieve_resume_path.empty()) {
         ++state.last_checkpoint_batch;
         if (state.last_checkpoint_batch >= CHECKPOINT_BATCH_INTERVAL) {
-            publish_sieve_checkpoint(round, false);
+            publish_sieve_checkpoint(run, storage, state, round, false);
         }
     }
 
