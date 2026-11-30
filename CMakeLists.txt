@@ -2112,6 +2112,17 @@ if(GNFS_BUILD_TESTS)
     add_test(NAME SGETimings COMMAND test_sge_timings)
     set_tests_properties(SGETimings PROPERTIES LABELS "instant" TIMEOUT 10)
 
+    # SGE column-to-row index: the linked lists of preprocess() give the same
+    # reduced matrix, row compositions, column map, and counters as the vector
+    # index they replaced, which the test keeps as its reference. See
+    # include/gnfs/linalg/sge_column_row_lists.hpp.
+    add_executable(test_sge_column_row_lists
+        tests/test_sge_column_row_lists.cpp
+    )
+    target_link_libraries(test_sge_column_row_lists PRIVATE gnfs_core Threads::Threads)
+    add_test(NAME SGEColumnRowLists COMMAND test_sge_column_row_lists)
+    set_tests_properties(SGEColumnRowLists PROPERTIES LABELS "instant" TIMEOUT 30)
+
     add_executable(test_sqrt
         tests/test_sqrt.cpp
     )
