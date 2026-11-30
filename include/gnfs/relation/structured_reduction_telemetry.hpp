@@ -392,10 +392,14 @@ private:
 /// the worker threads and the wait for the slowest slot, and the worker time
 /// behind it can be up to the worker count times larger.
 enum class StructuredReductionTimingStage : uint8_t {
-    /// plan_two_way_merges() and plan_tree_basis_merges(): every candidate
-    /// plan of the epoch is built and ordered.
+    /// The candidate enumeration of one planning pass. The first pass builds
+    /// the candidate plan of every LP bucket that has one; a later pass
+    /// rebuilds only the buckets that the previous publication and its peel
+    /// touched, and keeps the stored sort keys of all other buckets.
     CandidateEnumeration,
-    /// select_conflict_free_batch() and the candidate lists of the scheduler.
+    /// The conflict-free wave of one selection step: the on-demand plans of
+    /// the candidates that the greedy scan visits, and
+    /// select_conflict_free_batch() over them.
     BatchSelection,
     /// Budget metadata and policy admission of the candidates before dispatch,
     /// and the budget re-check and payload inspection after preparation.
@@ -473,6 +477,13 @@ struct StructuredReductionTiming final {
     std::vector<uint64_t> pass_wall_ns;
     /// Number of clock reads. It grows with the number of stage switches.
     uint64_t clock_samples = 0;
+    /// LP buckets that the candidate enumeration of the later passes visited:
+    /// those touched by the previous publication and its peel, each once per
+    /// pass. The first pass enumerates every bucket and counts nothing here.
+    uint64_t candidate_scans = 0;
+    /// Candidate plans that those visits built. A visited bucket whose active
+    /// degree left [2,8] builds none.
+    uint64_t candidate_rebuilds = 0;
 
     [[nodiscard]] uint64_t pass_wall_min_ns() const noexcept {
         uint64_t min_ns = std::numeric_limits<uint64_t>::max();
@@ -519,13 +530,16 @@ struct StructuredReductionTiming final {
 ///   admit_ms=<ms> plan_check_ms=<ms> materialize_ms=<ms> commit_check_ms=<ms>
 ///   commit_ms=<ms> peel_ms=<ms> validate_ms=<ms> other_ms=<ms> total_ms=<ms>
 ///   pass_ms_min=<ms> pass_ms_median=<ms> pass_ms_max=<ms> clock_samples=<n>
+///   candidate_scans=<n> candidate_rebuilds=<n>
 ///
 /// `passes` and `commits` are the engine's own counters, planning_passes and
 /// StructuredReductionRunResult::commits, so the line defines no second count
 /// of either. Every time is a whole millisecond, cut from its nanosecond value
 /// on its own. The nanosecond entries add up to the nanosecond total, but the
 /// printed stages can add up to one millisecond per stage, ten in all, below
-/// total_ms. The text holds only ASCII.
+/// total_ms. `candidate_scans` and `candidate_rebuilds` are the two candidate
+/// counters of the record; they are counts, not times. The text holds only
+/// ASCII.
 [[nodiscard]] inline std::string
 structured_reduction_timing_record(const StructuredReductionTiming& timing, size_t passes,
                                    size_t commits) {
@@ -545,6 +559,8 @@ structured_reduction_timing_record(const StructuredReductionTiming& timing, size
     record += " pass_ms_median=" + ms(timing.pass_wall_median_ns());
     record += " pass_ms_max=" + ms(timing.pass_wall_max_ns());
     record += " clock_samples=" + std::to_string(timing.clock_samples);
+    record += " candidate_scans=" + std::to_string(timing.candidate_scans);
+    record += " candidate_rebuilds=" + std::to_string(timing.candidate_rebuilds);
     return record;
 }
 
