@@ -1191,6 +1191,348 @@ void test_cofactorizer_step_rejection_counts() {
     std::cout << "  Cofactorizer step rejection counts: PASSED" << std::endl;
 }
 
+// Classifies a uint64 cofactor the way classify_cofactor() did before Pollard
+// rho moved ahead of SQUFOF: the 2LP window, the primality test, the
+// perfect-power test, trial division by `%`, and then SQUFOF::factor() and
+// pollard_rho() in that order, with the caps and the budgets of the
+// classification. It has no ECM, so a cofactor that neither method splits
+// comes back Composite.
+static CofactorClassification reference_classify_squfof_first(uint64_t c, uint64_t bound) {
+    CofactorClassification result;
+    if (c == 1) {
+        result.type = CofactorClass::Smooth;
+        return result;
+    }
+    // Above the square of the bound, as with 3LP off. A bound whose square
+    // does not fit uint64 keeps the window open, as in the classification.
+    const bool square_fits = bound != 0 && bound <= UINT64_MAX / bound;
+    if (square_fits && (c / bound > bound || (c / bound == bound && c % bound != 0))) {
+        result.type = CofactorClass::TooLarge;
+        return result;
+    }
+    if (is_probable_prime_u64(c)) {
+        if (c <= bound) {
+            result.type = CofactorClass::Prime;
+            result.factor1 = c;
+        } else {
+            result.type = CofactorClass::TooLarge;
+        }
+        return result;
+    }
+
+    uint64_t base;
+    uint8_t exp;
+    if (is_perfect_power(c, base, exp) && exp > 1) {
+        for (;;) {
+            if (is_probable_prime_u64(base)) {
+                if (base <= bound) {
+                    result.type = CofactorClass::PrimePower;
+                    result.factor1 = base;
+                    result.power = exp;
+                } else {
+                    result.type = CofactorClass::TooLarge;
+                }
+                return result;
+            }
+            uint64_t nested_base;
+            uint8_t nested_exp;
+            if (!is_perfect_power(base, nested_base, nested_exp))
+                break;
+            base = nested_base;
+            exp = static_cast<uint8_t>(exp * nested_exp);
+        }
+    }
+
+    constexpr uint64_t small_primes[] = {2,  3,  5,  7,  11, 13, 17, 19, 23, 29, 31, 37, 41,
+                                         43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97};
+    uint64_t factor = 1;
+    for (uint64_t p : small_primes) {
+        if (c % p == 0) {
+            factor = p;
+            break;
+        }
+    }
+    if (factor == 1 && c < UINT64_C(0x100000000)) {
+        const uint64_t limit = static_cast<uint64_t>(std::sqrt(static_cast<double>(c))) + 1;
+        for (uint64_t p : get_mid_primes()) {
+            if (p > limit)
+                break;
+            if (c % p == 0) {
+                factor = p;
+                break;
+            }
+        }
+    }
+    if (factor == 1 && c < (UINT64_C(1) << 62)) {
+        const uint32_t cap = (c < (UINT64_C(1) << 40))   ? 2000
+                             : (c < (UINT64_C(1) << 50)) ? 5000
+                                                         : 20000;
+        factor = SQUFOF::factor(c, cap);
+    }
+    if (factor == 1) {
+        factor = pollard_rho(c, (c < (UINT64_C(1) << 40)) ? 10000 : 100000);
+    }
+    if (factor != 1 && factor != c) {
+        const uint64_t other = c / factor;
+        if (is_probable_prime_u64(factor) && is_probable_prime_u64(other) && factor <= bound &&
+            other <= bound) {
+            result.type = CofactorClass::Semiprime;
+            result.factor1 = std::min(factor, other);
+            result.factor2 = std::max(factor, other);
+            return result;
+        }
+    }
+    result.type = CofactorClass::Composite;
+    return result;
+}
+
+// The order of the factoring steps changes no classification: the class and
+// the two factors follow from the cofactor and the bound alone, whichever of
+// SQUFOF and Pollard rho splits the cofactor. The batch covers every class
+// of the 2LP window with the bound 2^23 of a 50-digit run, and ends with the
+// three semiprimes of test_cofactorizer_classify_step_counters under the
+// bound 2^30 that they use there.
+void test_cofactor_classification_rho_first_matches_squfof_first() {
+    std::cout << "Testing classification against the SQUFOF-first reference..." << std::endl;
+
+    constexpr uint64_t bound = UINT64_C(1) << 23;
+    const uint64_t below[] = {101, 103, 251, 1009, 65537, 104729, 1299709, 8388593};
+    const uint64_t above[] = {8388617, 8389651, 8488609};
+    std::vector<std::pair<uint64_t, uint64_t>> batch;
+    const auto add = [&](uint64_t c, uint64_t b) { batch.emplace_back(c, b); };
+
+    add(1, bound);
+    add(49, bound);
+    add(77, bound);
+    add(7 * 104729, bound);
+    add(101 * 103, bound);
+    // The square and the cube of a composite without a small prime factor.
+    add(UINT64_C(10403) * 10403, bound);
+    add(UINT64_C(10403) * 10403 * 10403, bound);
+    for (uint64_t p : below) {
+        // A prime at most the bound.
+        add(p, bound);
+        for (uint64_t q : below) {
+            // Two primes at most the bound.
+            add(p * q, bound);
+        }
+        for (uint64_t q : above) {
+            // One prime above the bound, or a composite above the square.
+            add(p * q, bound);
+        }
+        for (uint64_t power = p * p; power <= bound * bound; power *= p) {
+            // Prime powers, all with the base at most the bound.
+            add(power, bound);
+            if (power > bound * bound / p) {
+                break;
+            }
+        }
+    }
+    for (uint64_t q : above) {
+        // A prime above the bound and at most its square.
+        add(q, bound);
+    }
+    add(UINT64_C(8388617) * 8389651, bound);
+    // Pollard rho splits the first of these, SQUFOF only the second, and
+    // neither the third; the larger factor of each lies above 2^30.
+    constexpr uint64_t bound_2_30 = UINT64_C(1) << 30;
+    add(UINT64_C(104729) * 1073741827, bound_2_30);
+    add(UINT64_C(725160113) * 1122632317, bound_2_30);
+    add(UINT64_C(538496149) * 1179938381, bound_2_30);
+
+    std::vector<size_t> classes(8, 0);
+    for (const auto& [c, b] : batch) {
+        const CofactorClassification actual = classify_cofactor(core::Integer(c), b);
+        const CofactorClassification expected = reference_classify_squfof_first(c, b);
+        CHECK(actual.type == expected.type);
+        CHECK(actual.factor1 == expected.factor1 && actual.factor2 == expected.factor2);
+        CHECK(actual.factor3 == expected.factor3 && actual.power == expected.power);
+        classes[static_cast<size_t>(actual.type)] += 1;
+    }
+    // The batch reached Smooth once, Prime for the eight primes below the
+    // bound, and the four classes of the composites many times; ThreeLP
+    // needs 3LP and Unknown never comes out of the uint64 path.
+    CHECK(classes[static_cast<size_t>(CofactorClass::Smooth)] == 1);
+    CHECK(classes[static_cast<size_t>(CofactorClass::Prime)] == 8);
+    CHECK(classes[static_cast<size_t>(CofactorClass::PrimePower)] >= 25);
+    CHECK(classes[static_cast<size_t>(CofactorClass::Semiprime)] >= 40);
+    CHECK(classes[static_cast<size_t>(CofactorClass::Composite)] >= 27);
+    CHECK(classes[static_cast<size_t>(CofactorClass::TooLarge)] >= 6);
+    CHECK(classes[static_cast<size_t>(CofactorClass::ThreeLP)] == 0);
+    CHECK(classes[static_cast<size_t>(CofactorClass::Unknown)] == 0);
+
+    // What the construction promises, without the reference.
+    const auto semiprime = classify_cofactor(core::Integer(UINT64_C(104729) * 1299709), bound);
+    CHECK(semiprime.type == CofactorClass::Semiprime);
+    CHECK(semiprime.factor1 == 104729 && semiprime.factor2 == 1299709);
+    const auto one_above = classify_cofactor(core::Integer(UINT64_C(104729) * 8388617), bound);
+    CHECK(one_above.type == CofactorClass::Composite);
+    CHECK(one_above.factor1 == 0 && one_above.factor2 == 0);
+    const auto prime_above = classify_cofactor(core::Integer(8388617), bound);
+    CHECK(prime_above.type == CofactorClass::TooLarge);
+    const auto prime_below = classify_cofactor(core::Integer(8388593), bound);
+    CHECK(prime_below.type == CofactorClass::Prime && prime_below.factor1 == 8388593);
+    const auto square = classify_cofactor(core::Integer(UINT64_C(65537) * 65537), bound);
+    CHECK(square.type == CofactorClass::PrimePower);
+    CHECK(square.factor1 == 65537 && square.power == 2);
+    const auto beyond = classify_cofactor(core::Integer(UINT64_C(8388617) * 8389651), bound);
+    CHECK(beyond.type == CofactorClass::TooLarge);
+
+    std::cout << "  SQUFOF-first reference: PASSED" << std::endl;
+}
+
+// The classification steps of the uint64 path end in the step timings of the
+// Cofactorizer, one count per call. The fixture is that of
+// test_cofactorizer_step_rejection_counts, f(x) = x^2 + 5 with N = 15 and
+// m = 5, so the rational value of (c + 5, 1) is c. The seeded path reads no
+// GNFS_COFACTOR_BRENT. One large prime is not allowed and two are: the first
+// instance has a bound of 5000 and the larger cofactors below one of 2^30,
+// and every cofactor is classified on the rational side and turns the
+// candidate down there, so the counters hold the classification of that
+// cofactor and nothing else.
+void test_cofactorizer_classify_step_counters() {
+    std::cout << "Testing Cofactorizer classify step counters..." << std::endl;
+
+    core::PolynomialContext ctx(core::Integer(15),
+                                {core::Integer(5), core::Integer(0), core::Integer(1)},
+                                core::Integer(5));
+    CHECK(ctx.verify());
+    const factor_base::FactorBase fb(core::FactorBaseParams{2, 2, 5000});
+    CofactorizerConfig config;
+    config.large_prime_bound = 5000;
+    config.allow_1lp = false;
+    config.allow_2lp = true;
+    config.allow_3lp = false;
+    Cofactorizer cofactorizer(ctx, fb, config);
+    // The all-zero digest is a valid seed. The seeded path asks for one only
+    // when a stage that needs it runs.
+    struct FixedSeed final : CofactorSeedProvider {
+        CofactorSeed256 seed_for(const CofactorSeedRequestV1&) const override {
+            return CofactorSeed256{};
+        }
+    } provider;
+
+    // Verifies (cofactor + 5, 1) on `instance` through the seeded path, so
+    // that the rational cofactor is `cofactor`, and returns the relation.
+    const auto seeded_verify = [&](Cofactorizer& instance, std::uint64_t cofactor) {
+        return instance.verify(static_cast<int64_t>(cofactor + 5), 1, 0, 0,
+                               CofactorAttemptCoordinates{}, provider);
+    };
+    // Classifies `cofactor` on `instance`, which every configuration below
+    // turns down, and returns the change of the classification counters.
+    const auto classify_of = [&](Cofactorizer& instance, std::uint64_t cofactor) {
+        const ClassifyStepCounters before = instance.step_timings().classify;
+        CHECK(!seeded_verify(instance, cofactor).has_value());
+        return instance.step_timings().classify.change_since(before);
+    };
+
+    // The prime 104729 lies above the bound: TooLarge after one primality
+    // test, and no other step runs.
+    const ClassifyStepCounters prime = classify_of(cofactorizer, 104729);
+    CHECK(prime.prime_calls == 1 && prime.power_calls == 0 && prime.trial_calls == 0);
+    CHECK(prime.brent_calls == 0 && prime.rho_calls == 0 && prime.squfof_calls == 0);
+    CHECK(prime.ecm_calls == 0 && prime.squfof_iters == 0);
+
+    // 2401 is 49^2 and 49 is 7^2: two perfect-power tests reach the prime
+    // base, which one large prime turned off makes unacceptable.
+    const ClassifyStepCounters power = classify_of(cofactorizer, 2401);
+    CHECK(power.prime_calls == 1 && power.power_calls == 2 && power.trial_calls == 0);
+    CHECK(power.brent_calls == 0 && power.rho_calls == 0 && power.squfof_calls == 0);
+    CHECK(power.ecm_calls == 0 && power.squfof_iters == 0);
+
+    // 7 * 104729 has a factor among the 25 small primes, and 101 * 104729,
+    // which is below 2^32, one in the table up to 65521. Both leave 104729
+    // above the bound, so both are composites and neither reaches a
+    // factoring step.
+    const ClassifyStepCounters small = classify_of(cofactorizer, 7 * 104729);
+    const ClassifyStepCounters mid = classify_of(cofactorizer, 101 * 104729);
+    for (const ClassifyStepCounters& counters : {small, mid}) {
+        CHECK(counters.prime_calls == 1 && counters.power_calls == 1);
+        CHECK(counters.trial_calls == 1);
+        CHECK(counters.brent_calls == 0 && counters.rho_calls == 0);
+        CHECK(counters.squfof_calls == 0 && counters.ecm_calls == 0);
+        CHECK(counters.squfof_iters == 0);
+    }
+
+    // The instance holds the sum of the four classifications. A step that
+    // never ran holds no time either.
+    const ClassifyStepCounters total = cofactorizer.step_timings().classify;
+    CHECK(total.prime_calls == 4 && total.power_calls == 4 && total.trial_calls == 2);
+    CHECK(total.brent_calls == 0 && total.rho_calls == 0 && total.squfof_calls == 0);
+    CHECK(total.ecm_calls == 0 && total.squfof_fail == 0 && total.rho_fail == 0);
+    CHECK(total.brent_fail == 0 && total.squfof_iters == 0);
+    CHECK(total.squfof_ns == 0 && total.rho_ns == 0 && total.brent_ns == 0);
+    CHECK(total.ecm_ns == 0);
+    CHECK(cofactorizer.step_timings().rational_classify_rejects == 4);
+
+    // accumulate() adds the classification of one value to another, and
+    // reset_stats() clears it with the rest.
+    CofactorStepTimings summed;
+    summed.accumulate(cofactorizer.step_timings());
+    summed.accumulate(cofactorizer.step_timings());
+    CHECK(summed.classify.prime_calls == 8 && summed.classify.power_calls == 8);
+    CHECK(summed.classify.trial_calls == 4 && summed.total == 8);
+    cofactorizer.reset_stats();
+    CHECK(cofactorizer.step_timings() == CofactorStepTimings{});
+
+    // The factoring steps, with a bound of 2^30. The three semiprimes have
+    // their larger factor above the bound, so each turns its candidate down
+    // after its classification. Pollard rho splits 104729 * 1073741827. It
+    // fails on 725160113 * 1122632317 within its 100,000 evaluations, and
+    // SQUFOF then splits it with its multiplier 15 after the multiplier 1
+    // spent its cap of 20,000 iterations. It fails on 538496149 * 1179938381
+    // as well, SQUFOF fails on that one after the cap on each of the seven
+    // multipliers whose discriminant fits, and the classification goes on to
+    // ECM. The outcomes are those of the fixed polynomials of both methods
+    // on these three cofactors.
+    CofactorizerConfig large_config = config;
+    large_config.large_prime_bound = UINT64_C(1) << 30;
+    Cofactorizer large(ctx, fb, large_config);
+    constexpr std::uint64_t rho_split_cofactor = UINT64_C(104729) * 1073741827;
+    constexpr std::uint64_t squfof_split_cofactor = UINT64_C(725160113) * 1122632317;
+    constexpr std::uint64_t neither_cofactor = UINT64_C(538496149) * 1179938381;
+
+    const ClassifyStepCounters rho_split = classify_of(large, rho_split_cofactor);
+    CHECK(rho_split.prime_calls == 1 && rho_split.power_calls == 1);
+    CHECK(rho_split.trial_calls == 1 && rho_split.brent_calls == 0);
+    CHECK(rho_split.rho_calls == 1 && rho_split.rho_fail == 0);
+    CHECK(rho_split.squfof_calls == 0 && rho_split.squfof_fail == 0);
+    CHECK(rho_split.squfof_iters == 0 && rho_split.ecm_calls == 0);
+    CHECK(rho_split.squfof_ns == 0 && rho_split.ecm_ns == 0);
+
+    const ClassifyStepCounters squfof_split = classify_of(large, squfof_split_cofactor);
+    CHECK(squfof_split.brent_calls == 0 && squfof_split.rho_calls == 1);
+    CHECK(squfof_split.rho_fail == 1 && squfof_split.squfof_calls == 1);
+    CHECK(squfof_split.squfof_fail == 0 && squfof_split.squfof_iters == 20000 + 20);
+    CHECK(squfof_split.ecm_calls == 0 && squfof_split.ecm_ns == 0);
+
+    const ClassifyStepCounters neither = classify_of(large, neither_cofactor);
+    CHECK(neither.brent_calls == 0 && neither.rho_calls == 1 && neither.rho_fail == 1);
+    CHECK(neither.squfof_calls == 1 && neither.squfof_fail == 1);
+    CHECK(neither.squfof_iters == 7 * 20000 && neither.ecm_calls == 1);
+
+    const ClassifyStepCounters large_total = large.step_timings().classify;
+    CHECK(large_total.prime_calls == 3 && large_total.trial_calls == 3);
+    CHECK(large_total.rho_calls == 3 && large_total.rho_fail == 2);
+    CHECK(large_total.squfof_calls == 2 && large_total.squfof_fail == 1);
+    CHECK(large_total.squfof_iters == 20000 + 20 + 7 * 20000);
+    CHECK(large_total.ecm_calls == 1 && large_total.brent_calls == 0);
+    CHECK(large.step_timings().rational_classify_rejects == 3);
+
+    // With the seeded Brent stage on and its budget of 10,000 evaluations,
+    // the first polynomial of the stage splits the first cofactor, and
+    // neither rho stage nor SQUFOF runs.
+    CofactorizerConfig brent_config = large_config;
+    brent_config.seeded_brent_pollard_enabled = true;
+    Cofactorizer with_brent(ctx, fb, brent_config);
+    const ClassifyStepCounters brent_split = classify_of(with_brent, rho_split_cofactor);
+    CHECK(brent_split.brent_calls == 1 && brent_split.brent_fail == 0);
+    CHECK(brent_split.rho_calls == 0 && brent_split.squfof_calls == 0);
+    CHECK(brent_split.ecm_calls == 0 && brent_split.squfof_iters == 0);
+
+    std::cout << "  Cofactorizer classify step counters: PASSED" << std::endl;
+}
+
 void test_special_q_valuation_chunks() {
     // f(x) = (x-2)^2 + c(x-2) + norm. Choosing c = 1 + (norm mod (6*91))
     // gives f(1) = 0 mod N, with roots 1 mod 2 and 1,2 mod 3.
@@ -1436,6 +1778,7 @@ int main() {
     failed += !run_case(test_perfect_power);
     failed += !run_case(test_pollard_rho);
     failed += !run_case(test_cofactor_classification);
+    failed += !run_case(test_cofactor_classification_rho_first_matches_squfof_first);
     failed += !run_case(test_zero_algebraic_norm_rejected);
     failed += !run_case(test_trial_division);
     failed += !run_case(test_quick_divide_remainder);
@@ -1452,6 +1795,7 @@ int main() {
     failed += !run_case(test_cofactorizer_large_prime_storage);
     failed += !run_case(test_special_q_root_identity_validation);
     failed += !run_case(test_cofactorizer_step_rejection_counts);
+    failed += !run_case(test_cofactorizer_classify_step_counters);
     failed += !run_case(test_explicit_empty_algebraic_prefix);
     failed += !run_case(test_compute_alg_lp_root_projective);
     failed += !run_case(test_compute_alg_lp_root_input_guards);

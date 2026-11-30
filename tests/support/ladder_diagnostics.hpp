@@ -942,14 +942,18 @@ parse_linalg_timings_log(const gnfs::api::LogEntry& entry) {
 // The local sieve route ends with a third Info log, after the two above. It
 // carries the steps of Cofactorizer::verify() added over every candidate
 // worker of every batch, in whole milliseconds, the candidates that each step
-// rejected, and the factor base and the large-prime bound that the workers
-// verified against:
+// rejected, the factor base and the large-prime bound that the workers
+// verified against, and the steps of the uint64 classification:
 //
 //   Cofactor timings for <total> candidates: rational_norm=<ms>ms
 //   rational_division=<ms>ms rational_classify=<ms>ms algebraic_norm=<ms>ms
 //   algebraic_division=<ms>ms algebraic_classify=<ms>ms build=<ms>ms
 //   rejects=gcd:<n>,special_q:<n>,rational_fast:<n>,rational_classify:<n>,algebraic:<n>
 //   accepted=<n> fb_rational=<n> fb_algebraic=<n> lp_bound=<n>
+//   classify_prime_ms=<ms>ms classify_power_ms=<ms>ms classify_trial_ms=<ms>ms
+//   classify_squfof_ms=<ms>ms squfof_calls=<n> squfof_fail=<n> squfof_iters=<n>
+//   classify_brent_ms=<ms>ms brent_fail=<n> classify_rho_ms=<ms>ms rho_fail=<n>
+//   classify_ecm_ms=<ms>ms ecm_calls=<n>
 constexpr std::string_view kCofactorTimingsPrefix = "Cofactor timings for ";
 constexpr std::string_view kCandidatesField = " candidates: rational_norm=";
 constexpr std::string_view kRationalDivisionField = " rational_division=";
@@ -967,12 +971,26 @@ constexpr std::string_view kAcceptedField = " accepted=";
 constexpr std::string_view kFbRationalField = " fb_rational=";
 constexpr std::string_view kFbAlgebraicField = " fb_algebraic=";
 constexpr std::string_view kLpBoundField = " lp_bound=";
+constexpr std::string_view kClassifyPrimeField = " classify_prime_ms=";
+constexpr std::string_view kClassifyPowerField = " classify_power_ms=";
+constexpr std::string_view kClassifyTrialField = " classify_trial_ms=";
+constexpr std::string_view kClassifySqufofField = " classify_squfof_ms=";
+constexpr std::string_view kSqufofCallsField = " squfof_calls=";
+constexpr std::string_view kSqufofFailField = " squfof_fail=";
+constexpr std::string_view kSqufofItersField = " squfof_iters=";
+constexpr std::string_view kClassifyBrentField = " classify_brent_ms=";
+constexpr std::string_view kBrentFailField = " brent_fail=";
+constexpr std::string_view kClassifyRhoField = " classify_rho_ms=";
+constexpr std::string_view kRhoFailField = " rho_fail=";
+constexpr std::string_view kClassifyEcmField = " classify_ecm_ms=";
+constexpr std::string_view kEcmCallsField = " ecm_calls=";
 
 // The cofactorization of every batch of the local sieve route: the steps of
 // Cofactorizer::verify() added over every candidate worker, in whole
-// milliseconds, the candidates that each step rejected, and the factor base
-// and the large-prime bound that the workers verified against. A stage that
-// cofactorized nothing reports zeros.
+// milliseconds, the candidates that each step rejected, the factor base
+// and the large-prime bound that the workers verified against, and the steps
+// of the uint64 classification. A stage that cofactorized nothing reports
+// zeros.
 struct CofactorTimings final {
     // The rational norm, with the gcd of it and N.
     uint64_t rational_norm_ms = 0;
@@ -1009,6 +1027,25 @@ struct CofactorTimings final {
     uint64_t fb_rational = 0;
     uint64_t fb_algebraic = 0;
     uint64_t lp_bound = 0;
+    // The steps of the uint64 classification of both sides, added over every
+    // candidate worker: the thread time of the primality test, of the
+    // perfect-power test, of the trial division, of SQUFOF, of the seeded
+    // Brent stage, of the legacy Pollard rho, and of the ECM fallback, in
+    // whole milliseconds, with the calls and the failures of the factoring
+    // steps and the forward iterations that SQUFOF attempted.
+    uint64_t classify_prime_ms = 0;
+    uint64_t classify_power_ms = 0;
+    uint64_t classify_trial_ms = 0;
+    uint64_t classify_squfof_ms = 0;
+    uint64_t squfof_calls = 0;
+    uint64_t squfof_fail = 0;
+    uint64_t squfof_iters = 0;
+    uint64_t classify_brent_ms = 0;
+    uint64_t brent_fail = 0;
+    uint64_t classify_rho_ms = 0;
+    uint64_t rho_fail = 0;
+    uint64_t classify_ecm_ms = 0;
+    uint64_t ecm_calls = 0;
 
     [[nodiscard]] bool operator==(const CofactorTimings&) const = default;
 };
@@ -1050,7 +1087,20 @@ parse_cofactor_timings_log(const gnfs::api::LogEntry& entry) {
         !take_count(kAcceptedField, timings.accepted) ||
         !take_count(kFbRationalField, timings.fb_rational) ||
         !take_count(kFbAlgebraicField, timings.fb_algebraic) ||
-        !take_count(kLpBoundField, timings.lp_bound)) {
+        !take_count(kLpBoundField, timings.lp_bound) ||
+        !take_field(kClassifyPrimeField, timings.classify_prime_ms) ||
+        !take_field(kClassifyPowerField, timings.classify_power_ms) ||
+        !take_field(kClassifyTrialField, timings.classify_trial_ms) ||
+        !take_field(kClassifySqufofField, timings.classify_squfof_ms) ||
+        !take_count(kSqufofCallsField, timings.squfof_calls) ||
+        !take_count(kSqufofFailField, timings.squfof_fail) ||
+        !take_count(kSqufofItersField, timings.squfof_iters) ||
+        !take_field(kClassifyBrentField, timings.classify_brent_ms) ||
+        !take_count(kBrentFailField, timings.brent_fail) ||
+        !take_field(kClassifyRhoField, timings.classify_rho_ms) ||
+        !take_count(kRhoFailField, timings.rho_fail) ||
+        !take_field(kClassifyEcmField, timings.classify_ecm_ms) ||
+        !take_count(kEcmCallsField, timings.ecm_calls)) {
         return std::nullopt;
     }
     // Nothing may follow the last field.

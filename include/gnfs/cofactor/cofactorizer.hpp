@@ -142,6 +142,11 @@ struct CofactorizerStats {
 /// step, so total alone counts them. A rejection while the relation is built
 /// counts under the side of the list that it would have extended, as in
 /// CofactorizerStats.
+///
+/// The `classify` member splits the two classification steps further: it
+/// holds the time and the calls of each step that classified a uint64
+/// cofactor, taken from the counters of the thread that ran the
+/// classification (see ClassifyStepCounters in smooth_check.hpp).
 struct CofactorStepTimings final {
     /// The rational norm, with the gcd of it and N.
     uint64_t rational_norm_ns = 0;
@@ -159,6 +164,8 @@ struct CofactorStepTimings final {
     uint64_t algebraic_classify_ns = 0;
     /// The construction of the relation.
     uint64_t build_ns = 0;
+    /// The steps of the classification of the uint64 cofactors of both sides.
+    ClassifyStepCounters classify;
     /// Every candidate that the instance received, rejected or not.
     uint64_t total = 0;
     /// Candidates whose rational norm shares a factor with N.
@@ -191,6 +198,7 @@ struct CofactorStepTimings final {
         algebraic_division_ns += other.algebraic_division_ns;
         algebraic_classify_ns += other.algebraic_classify_ns;
         build_ns += other.build_ns;
+        classify.accumulate(other.classify);
         total += other.total;
         gcd_rejects += other.gcd_rejects;
         special_q_rejects += other.special_q_rejects;
@@ -399,6 +407,9 @@ private:
                                    step_started);
             }
         }
+        // The classification adds its steps to the counters of the calling
+        // thread. The instance keeps what this call changed.
+        const ClassifyStepCounters classify_started = detail::classify_step_counters();
         CofactorClassification rat_class =
             provider == nullptr
                 ? classify_cofactor(rat_result.cofactor, large_prime_bound_, config_.allow_3lp)
@@ -407,6 +418,7 @@ private:
                       /*smoothness_bound=*/0, coordinates, CofactorSide::rational, *provider,
                       config_.seeded_ecm_brent_suyama_degree, config_.seeded_brent_pollard_enabled,
                       config_.max_factorization_attempts);
+        step_.classify.accumulate(detail::classify_step_counters().change_since(classify_started));
 
         // Rational-first 短路: 有理侧不可接受 → 跳过代数试除
         if (!is_acceptable_cofactor(rat_class) ||
@@ -509,6 +521,8 @@ private:
                                    step_started);
             }
         }
+        // The algebraic classification keeps its change the same way.
+        const ClassifyStepCounters algebraic_classify_started = detail::classify_step_counters();
         CofactorClassification alg_class =
             provider == nullptr
                 ? classify_cofactor(alg_result.cofactor, large_prime_bound_, config_.allow_3lp)
@@ -517,6 +531,8 @@ private:
                       /*smoothness_bound=*/0, coordinates, CofactorSide::algebraic, *provider,
                       config_.seeded_ecm_brent_suyama_degree, config_.seeded_brent_pollard_enabled,
                       config_.max_factorization_attempts);
+        step_.classify.accumulate(
+            detail::classify_step_counters().change_since(algebraic_classify_started));
 
         if (!is_acceptable_cofactor(alg_class) ||
             !factor_columns_fit(alg_result, fb_.sieve_algebraic_count())) {

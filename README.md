@@ -412,7 +412,7 @@ flowchart LR
 | ① 多项式选择 | Kleinjung 格搜索 + base-m | `SelectorDispatch` 按规模分发；Murphy E 评分 |
 | ② 因子基 | Cantor-Zassenhaus 求根 | 多线程并行；25 位规模 0.31 s → 0.02 s |
 | ③ 格筛 | Special-Q 格筛 + bucket sieve | 多线程 scatter；`CompactSmallPrime` 12 B 紧凑表示 |
-| ④ 余因子 | 试除 → SQUFOF → ECM Stage 1+2 | SQUFOF 比 Pollard rho 快 10–100 倍；ECM D=2310 |
+| ④ 余因子 | 试除 → Pollard rho → SQUFOF → ECM Stage 1+2 | 2LP 窗口内 Pollard rho 的求值次数约为大素数上界平方根的量级，SQUFOF 作回退；ECM D=2310 |
 | ⑤ 关系收集 | V0 贪心 + V3 BFS clique | 自适应 cascade；`GNFS_V0_BFS` 启用 BFS chain |
 | ⑥ 线性代数 | SGE → 稠密消元（`BlockLanczos`）/ Block Wiedemann | SGE 缩减 30–60%；thin matrix BW 处理 NO_EXCESS |
 | ⑦ 平方根 | Nguyen Hybrid（主） + Couveignes（备选） | K 小素数 + Hensel + CRT，比大素数 CRT 快 200 倍 |

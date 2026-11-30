@@ -2031,18 +2031,27 @@ void add_sieve_geometry(std::vector<SieveGeometryGroup>& groups, const sieve::Si
 //   algebraic_division=<ms>ms algebraic_classify=<ms>ms build=<ms>ms
 //   rejects=gcd:<n>,special_q:<n>,rational_fast:<n>,rational_classify:<n>,algebraic:<n>
 //   accepted=<n> fb_rational=<n> fb_algebraic=<n> lp_bound=<n>
+//   classify_prime_ms=<ms>ms classify_power_ms=<ms>ms classify_trial_ms=<ms>ms
+//   classify_squfof_ms=<ms>ms squfof_calls=<n> squfof_fail=<n> squfof_iters=<n>
+//   classify_brent_ms=<ms>ms brent_fail=<n> classify_rho_ms=<ms>ms rho_fail=<n>
+//   classify_ecm_ms=<ms>ms ecm_calls=<n>
 // The seven times are the steps of Cofactorizer::verify() added over every
 // candidate worker of every batch (cofactor::CofactorStepTimings), in whole
 // milliseconds that this function takes from the nanosecond sums once, so no
 // step of a worker in a batch rounds away before the sum. They are sums of
 // per-worker wall-clock times and no wall-clock time of the stage. The
 // rejection counts split the candidates that did not return a relation by
-// the step that turned them down. The last three fields name the factor base
-// and the large-prime bound that the workers verified against.
+// the step that turned them down. The next three fields name the factor base
+// and the large-prime bound that the workers verified against. The thirteen
+// fields at the end split the two classification steps by the step of the
+// uint64 classification that took the time (cofactor::ClassifyStepCounters):
+// seven times, and the calls, the failures, and the forward iterations of
+// the factoring steps.
 [[nodiscard]] std::string cofactor_timings_message(const cofactor::CofactorStepTimings& timings,
                                                    size_t rational_count, size_t algebraic_count,
                                                    uint64_t large_prime_bound) {
     const auto ms = [](uint64_t nanoseconds) { return std::to_string(nanoseconds / 1000000U); };
+    const cofactor::ClassifyStepCounters& steps = timings.classify;
     return "Cofactor timings for " + std::to_string(timings.total) +
            " candidates: rational_norm=" + ms(timings.rational_norm_ns) +
            "ms rational_division=" + ms(timings.rational_division_ns) +
@@ -2059,7 +2068,20 @@ void add_sieve_geometry(std::vector<SieveGeometryGroup>& groups, const sieve::Si
            " accepted=" + std::to_string(timings.accepted) +
            " fb_rational=" + std::to_string(rational_count) +
            " fb_algebraic=" + std::to_string(algebraic_count) +
-           " lp_bound=" + std::to_string(large_prime_bound);
+           " lp_bound=" + std::to_string(large_prime_bound) +
+           " classify_prime_ms=" + ms(steps.prime_ns) +
+           "ms classify_power_ms=" + ms(steps.power_ns) +
+           "ms classify_trial_ms=" + ms(steps.trial_ns) +
+           "ms classify_squfof_ms=" + ms(steps.squfof_ns) +
+           "ms squfof_calls=" + std::to_string(steps.squfof_calls) +
+           " squfof_fail=" + std::to_string(steps.squfof_fail) +
+           " squfof_iters=" + std::to_string(steps.squfof_iters) +
+           " classify_brent_ms=" + ms(steps.brent_ns) +
+           "ms brent_fail=" + std::to_string(steps.brent_fail) +
+           " classify_rho_ms=" + ms(steps.rho_ns) +
+           "ms rho_fail=" + std::to_string(steps.rho_fail) +
+           " classify_ecm_ms=" + ms(steps.ecm_ns) +
+           "ms ecm_calls=" + std::to_string(steps.ecm_calls);
 }
 
 } // namespace
@@ -2192,7 +2214,8 @@ struct Pipeline::SieveRunContext final {
         // Cofactorizer
         cofac_config.large_prime_bound = factor_base.params().large_prime_bound;
         cofac_config.allow_1lp = true;
-        // 2LP requires SQUFOF which is expensive for large LP ranges.
+        // 2LP requires factoring the cofactors above B (Pollard rho, SQUFOF,
+        // ECM), which is expensive for large LP ranges.
         // Only enable for ≥50 digits where the LP key space is large enough to benefit.
         cofac_config.allow_2lp = (params.digits >= 50);
         // 3LP cofactor + filter/merge upgrade (BACKLOG #1 algo breakthrough route).
@@ -3518,8 +3541,8 @@ void Pipeline::report_sieve_collection_summary(SieveRunContext& run,
                                       run.fb.sieve_algebraic_count(), cofactor_large_prime_bound));
 
     // Emit BrentPollardRho stats when the ENV-gated path is enabled.
-    // `tried==0` if either ENV is unset or every candidate took the SQUFOF
-    // fast path; skip the line in those cases to avoid noise.
+    // `tried==0` if the ENV is unset or the stage cofactorized nothing;
+    // skip the line in those cases to avoid noise.
     if (cofactor::brent_pollard_enabled()) {
         const auto& bp_stats = cofactor::BrentPollardRho::global_stats();
         uint64_t tried = bp_stats.tried.load(std::memory_order_relaxed);

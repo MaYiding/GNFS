@@ -81,10 +81,10 @@ namespace gnfs::cofactor {
 
 /// Enumeration of cofactor pipeline stages tracked by the telemetry helper.
 ///
-/// Ordering matches the canonical dispatch order in
-/// `smooth_check.hpp::classify_cofactor`:
-///   TrialDivision → SQUFOF → BrentPollardRho (opt-in) → Pollard rho (legacy)
-///   → ECM Stage 1 → ECM Stage 2.
+/// The stages of the uint64 path in `smooth_check.hpp::classify_cofactor`
+/// are TrialDivision → BrentPollardRho (opt-in) → Pollard rho (legacy) →
+/// Squfof → ECM Stage 1 → ECM Stage 2. The values only index the counters,
+/// so they keep their historical order.
 ///
 /// `kNumStages` is the sentinel count for fixed-size arrays. It is NOT a
 /// valid stage to pass to StageTimer.

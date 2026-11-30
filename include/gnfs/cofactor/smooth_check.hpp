@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -541,7 +542,106 @@ try_classify_three_lp(uint64_t c, uint64_t large_prime_bound) {
     return r;
 }
 
+/// Thread time and call counts of the steps that classify a uint64 cofactor,
+/// added over the cofactors of both sides.
+///
+/// classify_cofactor_impl_v1 runs these steps on a uint64 cofactor in the 2LP
+/// window and adds each one to a counter that belongs to the calling thread
+/// (detail::classify_step_counters()). A Cofactorizer adds the change of one
+/// classification to the `classify` member of its CofactorStepTimings, so a
+/// sum over the workers is the time on the threads that ran the steps. The
+/// times are nanoseconds of std::chrono::steady_clock, and no counter enters
+/// a decision. The 3LP window and the arbitrary-precision path count nothing.
+struct ClassifyStepCounters final {
+    /// The primality test of the cofactor.
+    std::uint64_t prime_ns = 0;
+    std::uint64_t prime_calls = 0;
+    /// The perfect-power test, with the primality tests of the base it finds.
+    std::uint64_t power_ns = 0;
+    std::uint64_t power_calls = 0;
+    /// The trial division by the 25 primes up to 97 and, below 2^32, by the
+    /// primes up to 65521.
+    std::uint64_t trial_ns = 0;
+    std::uint64_t trial_calls = 0;
+    /// SQUFOF. A call fails when it returns 1, and squfof_iters counts the
+    /// forward iterations of every multiplier that the calls attempted.
+    std::uint64_t squfof_ns = 0;
+    std::uint64_t squfof_calls = 0;
+    std::uint64_t squfof_fail = 0;
+    std::uint64_t squfof_iters = 0;
+    /// The seeded Brent stage, when its gate and budget let it run. A call
+    /// fails when it yields no proper factor of the cofactor.
+    std::uint64_t brent_ns = 0;
+    std::uint64_t brent_calls = 0;
+    std::uint64_t brent_fail = 0;
+    /// The legacy Pollard rho, which fails when it returns 1.
+    std::uint64_t rho_ns = 0;
+    std::uint64_t rho_calls = 0;
+    std::uint64_t rho_fail = 0;
+    /// The ECM fallback.
+    std::uint64_t ecm_ns = 0;
+    std::uint64_t ecm_calls = 0;
+
+    [[nodiscard]] bool operator==(const ClassifyStepCounters&) const = default;
+
+    /// Adds the counters of `other` to these.
+    void accumulate(const ClassifyStepCounters& other) noexcept {
+        prime_ns += other.prime_ns;
+        prime_calls += other.prime_calls;
+        power_ns += other.power_ns;
+        power_calls += other.power_calls;
+        trial_ns += other.trial_ns;
+        trial_calls += other.trial_calls;
+        squfof_ns += other.squfof_ns;
+        squfof_calls += other.squfof_calls;
+        squfof_fail += other.squfof_fail;
+        squfof_iters += other.squfof_iters;
+        brent_ns += other.brent_ns;
+        brent_calls += other.brent_calls;
+        brent_fail += other.brent_fail;
+        rho_ns += other.rho_ns;
+        rho_calls += other.rho_calls;
+        rho_fail += other.rho_fail;
+        ecm_ns += other.ecm_ns;
+        ecm_calls += other.ecm_calls;
+    }
+
+    /// The counters that were added to this value after `earlier` held it.
+    [[nodiscard]] ClassifyStepCounters
+    change_since(const ClassifyStepCounters& earlier) const noexcept {
+        ClassifyStepCounters change;
+        change.prime_ns = prime_ns - earlier.prime_ns;
+        change.prime_calls = prime_calls - earlier.prime_calls;
+        change.power_ns = power_ns - earlier.power_ns;
+        change.power_calls = power_calls - earlier.power_calls;
+        change.trial_ns = trial_ns - earlier.trial_ns;
+        change.trial_calls = trial_calls - earlier.trial_calls;
+        change.squfof_ns = squfof_ns - earlier.squfof_ns;
+        change.squfof_calls = squfof_calls - earlier.squfof_calls;
+        change.squfof_fail = squfof_fail - earlier.squfof_fail;
+        change.squfof_iters = squfof_iters - earlier.squfof_iters;
+        change.brent_ns = brent_ns - earlier.brent_ns;
+        change.brent_calls = brent_calls - earlier.brent_calls;
+        change.brent_fail = brent_fail - earlier.brent_fail;
+        change.rho_ns = rho_ns - earlier.rho_ns;
+        change.rho_calls = rho_calls - earlier.rho_calls;
+        change.rho_fail = rho_fail - earlier.rho_fail;
+        change.ecm_ns = ecm_ns - earlier.ecm_ns;
+        change.ecm_calls = ecm_calls - earlier.ecm_calls;
+        return change;
+    }
+};
+
 namespace detail {
+
+/// The classification counters of the calling thread.
+///
+/// The classification adds to them and never resets them, so a reader takes
+/// the value before and after its calls and keeps the difference.
+[[nodiscard]] inline ClassifyStepCounters& classify_step_counters() noexcept {
+    thread_local ClassifyStepCounters counters;
+    return counters;
+}
 
 struct SeededCofactorRandomnessV1 final {
     CofactorAttemptCoordinates coordinates{};
@@ -586,18 +686,25 @@ quick_factor_with_seeded_randomness_v1(const Integer& cofactor,
     return ECM::quick_factor(cofactor, schedule, randomness->ecm_brent_suyama_degree);
 }
 
+/// Whether the Brent stage of the uint64 semiprime path runs. The legacy
+/// path needs its cached GNFS_COFACTOR_BRENT gate, the explicit seeded path
+/// its own flag and a nonzero evaluation budget.
+[[nodiscard]] inline bool brent_stage_enabled_v1(const SeededCofactorRandomnessV1* randomness) {
+    if (randomness == nullptr) {
+        return brent_pollard_enabled();
+    }
+    return randomness->brent_pollard_enabled &&
+           randomness->brent_pollard_budget.max_function_evaluations != 0;
+}
+
 [[nodiscard]] inline std::optional<std::pair<Integer, Integer>>
 brent_split_with_seeded_randomness_v1(std::uint64_t cofactor, std::uint64_t legacy_budget,
                                       const SeededCofactorRandomnessV1* randomness) {
-    if (randomness == nullptr) {
-        if (!brent_pollard_enabled()) {
-            return std::nullopt;
-        }
-        return BrentPollardRho::split(Integer(cofactor), legacy_budget, /*seed=*/1);
-    }
-    if (!randomness->brent_pollard_enabled ||
-        randomness->brent_pollard_budget.max_function_evaluations == 0) {
+    if (!brent_stage_enabled_v1(randomness)) {
         return std::nullopt;
+    }
+    if (randomness == nullptr) {
+        return BrentPollardRho::split(Integer(cofactor), legacy_budget, /*seed=*/1);
     }
     if (randomness->provider == nullptr) {
         throw std::invalid_argument("seeded cofactor randomness requires a provider");
@@ -847,8 +954,25 @@ classify_cofactor_impl_v1(const Integer& cofactor, uint64_t large_prime_bound, b
             return result;
         }
 
+        // The steps below add their time and their calls to the counters of
+        // this thread. One read of the clock ends a step and starts the next:
+        // a cofactor that is prime costs two reads, one that reaches ECM
+        // seven, and a cofactor of 1 none. No counter enters a decision.
+        ClassifyStepCounters& steps = classify_step_counters();
+        auto step_started = std::chrono::steady_clock::now();
+        const auto end_step = [&step_started](std::uint64_t& nanoseconds) {
+            const auto now = std::chrono::steady_clock::now();
+            const auto elapsed =
+                std::chrono::duration_cast<std::chrono::nanoseconds>(now - step_started).count();
+            nanoseconds += elapsed > 0 ? static_cast<std::uint64_t>(elapsed) : 0;
+            step_started = now;
+        };
+
         // 检查是否是素数
-        if (is_probable_prime_u64(c)) {
+        const bool c_is_prime = is_probable_prime_u64(c);
+        end_step(steps.prime_ns);
+        ++steps.prime_calls;
+        if (c_is_prime) {
             if (c <= large_prime_bound) {
                 result.type = CofactorClass::Prime;
                 result.factor1 = c;
@@ -862,9 +986,12 @@ classify_cofactor_impl_v1(const Integer& cofactor, uint64_t large_prime_bound, b
         {
             uint64_t base;
             uint8_t exp;
-            if (is_perfect_power(c, base, exp) && exp > 1) {
+            const bool is_power = is_perfect_power(c, base, exp);
+            ++steps.power_calls;
+            if (is_power && exp > 1) {
                 for (;;) {
                     if (is_probable_prime_u64(base)) {
+                        end_step(steps.power_ns);
                         if (base <= large_prime_bound) {
                             result.type = CofactorClass::PrimePower;
                             result.factor1 = base;
@@ -880,7 +1007,9 @@ classify_cofactor_impl_v1(const Integer& cofactor, uint64_t large_prime_bound, b
                     // Keep reducing the base until it is prime or not a power.
                     uint64_t nested_base;
                     uint8_t nested_exp;
-                    if (!is_perfect_power(base, nested_base, nested_exp))
+                    const bool nested_is_power = is_perfect_power(base, nested_base, nested_exp);
+                    ++steps.power_calls;
+                    if (!nested_is_power)
                         break;
                     base = nested_base;
                     // A uint64 value with base >= 2 has total exponent <= 63.
@@ -888,9 +1017,11 @@ classify_cofactor_impl_v1(const Integer& cofactor, uint64_t large_prime_bound, b
                 }
             }
         }
+        end_step(steps.power_ns);
 
         // 检查是否是半素数 (p * q)
-        // 分层策略: 小素数试除 → 中素数试除 → SQUFOF → Pollard rho → ECM
+        // Layered strategy: trial division by the small and the mid primes,
+        // then Pollard rho, SQUFOF, and ECM.
         {
             // Phase 1: 小素数预筛 (2,3,5,...,97)
             // 很多 semiprime 有小因子，25 次除法比 Pollard rho 快 100-1000×
@@ -918,21 +1049,35 @@ classify_cofactor_impl_v1(const Integer& cofactor, uint64_t large_prime_bound, b
                     }
                 }
             }
+            end_step(steps.trial_ns);
+            ++steps.trial_calls;
 
-            // Phase 3a: SQUFOF (O(N^{1/4}))
-            // Limit iterations: for 2LP cofactors (~10^12), O(N^{1/4}) ≈ 1000 iters.
-            // Cap at 2000 to avoid spending too long on hard composites.
-            if (factor == 1 && c < (UINT64_C(1) << 62)) {
-                uint32_t squfof_limit = (c < (UINT64_C(1) << 40))   ? 2000
-                                        : (c < (UINT64_C(1) << 50)) ? 5000
-                                                                    : 20000;
-                factor = SQUFOF::factor(c, squfof_limit);
-            }
-
-            // Phase 3a-1: BrentPollardRho. The legacy path keeps its cached
+            // Phase 3: Pollard rho comes before SQUFOF. In the 2LP window
+            // (c <= B^2) a cofactor with two prime factors has the smaller one
+            // at most sqrt(c), hence at most B, and rho finds a prime factor
+            // p after about 1.2 * sqrt(p) evaluations of f, a few nanoseconds
+            // each: about 3,500 for p near B = 2^23, the bound of a 50-digit
+            // run. The budgets keep their values, and the first polynomial
+            // gets half of each: 5,000 evaluations below 2^40, where p is
+            // below 2^20, and 50,000 above. That budget was measured, with a
+            // line-by-line port of pollard_rho() to Python, on balanced
+            // semiprimes p * q with p and q in [B/2, B) only: none of 120
+            // exhausted it below 2^40 or at B = 2^23 and 2^26, and from
+            // B = 2^28 on a growing share did (2, 16, and 40 of 120 at 2^28,
+            // 2^29, and 2^30, the largest lp_bits); such a cofactor goes on
+            // to SQUFOF and ECM as before. With SQUFOF first, a 50-digit run
+            // with B = 2^23 spent 96% of its cofactorization time in this
+            // classification, 0.94 ms per candidate: a composite that SQUFOF
+            // does not split costs the iteration cap on each of its eleven
+            // multipliers before rho runs. ClassifyStepCounters shows how
+            // often each stage runs and fails. Every method stays in the
+            // chain, so a cofactor keeps its class and factors: they depend
+            // on the factorization alone.
+            //
+            // Phase 3a: BrentPollardRho. The legacy path keeps its cached
             // GNFS_COFACTOR_BRENT gate and fixed integer seed. The explicit
             // path consumes only its frozen gate, budget, and Seed256 provider.
-            if (factor == 1) {
+            if (factor == 1 && brent_stage_enabled_v1(seeded_randomness)) {
                 const uint64_t bp_max = (c < (UINT64_C(1) << 40)) ? 20000 : 200000;
                 auto sp = brent_split_with_seeded_randomness_v1(c, bp_max, seeded_randomness);
                 if (sp && sp->first.fits_uint64()) {
@@ -941,12 +1086,43 @@ classify_cofactor_impl_v1(const Integer& cofactor, uint64_t large_prime_bound, b
                         factor = f;
                     }
                 }
+                ++steps.brent_calls;
+                if (factor == 1) {
+                    ++steps.brent_fail;
+                }
+                end_step(steps.brent_ns);
             }
 
-            // Phase 3b: Pollard rho (Brent variant) — fallback if SQUFOF fails
+            // Phase 3b: Pollard rho (Brent variant)
             if (factor == 1) {
                 size_t max_iter = (c < (UINT64_C(1) << 40)) ? 10000 : 100000;
                 factor = pollard_rho(c, max_iter);
+                ++steps.rho_calls;
+                if (factor == 1) {
+                    ++steps.rho_fail;
+                }
+                end_step(steps.rho_ns);
+            }
+
+            // Phase 4: SQUFOF (O(N^{1/4})), after both rho stages.
+            // Limit iterations: for 2LP cofactors (~10^12), O(N^{1/4}) ≈ 1000 iters.
+            // Cap at 2000 to avoid spending too long on hard composites.
+            if (factor == 1 && c < (UINT64_C(1) << 62)) {
+                uint32_t squfof_limit = (c < (UINT64_C(1) << 40))   ? 2000
+                                        : (c < (UINT64_C(1) << 50)) ? 5000
+                                                                    : 20000;
+                // The diagnostics variant returns what factor() returns and
+                // counts the forward iteration of every multiplier it tried.
+                SQUFOF::Diagnostics diagnostics;
+                factor = SQUFOF::factor_with_diagnostics(c, squfof_limit, diagnostics);
+                for (const auto& slot : diagnostics.slots) {
+                    steps.squfof_iters += slot.forward_iterations;
+                }
+                ++steps.squfof_calls;
+                if (factor == 1) {
+                    ++steps.squfof_fail;
+                }
+                end_step(steps.squfof_ns);
             }
 
             if (factor != 1 && factor != c) {
@@ -964,10 +1140,12 @@ classify_cofactor_impl_v1(const Integer& cofactor, uint64_t large_prime_bound, b
             }
         }
 
-        // Phase 4: ECM 回退 (仅 Pollard rho 失败时)
+        // Phase 5: the ECM fallback, after both rho stages and SQUFOF failed
         {
             Integer c_int(static_cast<unsigned long long>(c));
             auto ecm_result = quick_factor_with_seeded_randomness_v1(c_int, seeded_randomness);
+            ++steps.ecm_calls;
+            end_step(steps.ecm_ns);
             if (ecm_result && ecm_result->fits_uint64()) {
                 uint64_t f1 = ecm_result->to_uint64();
                 if (f1 != 1 && f1 != c) {

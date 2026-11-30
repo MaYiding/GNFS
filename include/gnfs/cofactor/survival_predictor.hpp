@@ -13,7 +13,7 @@ namespace gnfs::cofactor {
 /// Smoothness survival rate predictor for cofactor early reject.
 ///
 /// Position in the dispatch chain (when ENV `GNFS_SURVIVAL_FILTER=1`):
-///   survival_filter (this) → trial-div → SQUFOF → BrentPollardRho → Pollard rho (legacy) → ECM
+///   survival_filter (this) → trial-div → BrentPollardRho → Pollard rho (legacy) → SQUFOF → ECM
 ///
 /// Algorithm: Dickman's rho function ρ(u) estimates the density of
 /// y-smooth integers up to x, where u = log(x) / log(y). For a cofactor

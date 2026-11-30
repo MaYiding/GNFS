@@ -696,7 +696,7 @@ and are `null` when the log named none or more than one; `bucket_entries` is
 above:
 
 ```text
-Cofactor timings for <total> candidates: rational_norm=<ms>ms rational_division=<ms>ms rational_classify=<ms>ms algebraic_norm=<ms>ms algebraic_division=<ms>ms algebraic_classify=<ms>ms build=<ms>ms rejects=gcd:<n>,special_q:<n>,rational_fast:<n>,rational_classify:<n>,algebraic:<n> accepted=<n> fb_rational=<n> fb_algebraic=<n> lp_bound=<n>
+Cofactor timings for <total> candidates: rational_norm=<ms>ms rational_division=<ms>ms rational_classify=<ms>ms algebraic_norm=<ms>ms algebraic_division=<ms>ms algebraic_classify=<ms>ms build=<ms>ms rejects=gcd:<n>,special_q:<n>,rational_fast:<n>,rational_classify:<n>,algebraic:<n> accepted=<n> fb_rational=<n> fb_algebraic=<n> lp_bound=<n> classify_prime_ms=<ms>ms classify_power_ms=<ms>ms classify_trial_ms=<ms>ms classify_squfof_ms=<ms>ms squfof_calls=<n> squfof_fail=<n> squfof_iters=<n> classify_brent_ms=<ms>ms brent_fail=<n> classify_rho_ms=<ms>ms rho_fail=<n> classify_ecm_ms=<ms>ms ecm_calls=<n>
 ```
 
 The object holds `total`, the number of candidates that the stage verified,
@@ -719,6 +719,21 @@ special-Q root. `fb_rational`, `fb_algebraic`, and `lp_bound` are the factor
 base and the large-prime bound that the workers verified against. A stage
 that cofactorized nothing reports zeros. The field is `null` when the run
 logged no such line.
+
+The object ends with the steps of the uint64 classification of both sides,
+under the names of the log line. They split part of the two
+`thread_*_classify_ms` sums. `classify_prime_ms`, `classify_power_ms`,
+`classify_trial_ms`, `classify_squfof_ms`, `classify_brent_ms`,
+`classify_rho_ms`, and `classify_ecm_ms` are the thread times, added over
+every candidate worker like the seven sums, of the primality test, of the
+perfect-power test, of the trial division by the primes up to 97 and, below
+2^32, by the primes up to 65521, of SQUFOF, of the seeded Brent stage, of the
+legacy Pollard rho, and of the ECM fallback, each in whole milliseconds.
+`squfof_calls` and `squfof_fail` count the SQUFOF calls and those that
+returned no factor, `squfof_iters` the forward iterations of every multiplier
+that SQUFOF attempted, `brent_fail` and `rho_fail` the calls of the two rho
+stages that returned no factor, and `ecm_calls` the calls of ECM. The 3LP
+window and the arbitrary-precision path count nothing.
 
 `linalg_timings` summarizes the latest solve of the linear algebra phase from
 the `Info` log that `Pipeline::matrix_phase` emits before it returns the

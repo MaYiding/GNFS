@@ -1235,6 +1235,9 @@ void append_linalg_timings(std::ostream& os, const std::optional<diag::LinalgTim
 // Appends the cofactorization summary of the sieve stage as one object, or
 // null when the run logged none. The seven thread_* values are the steps of
 // the candidate workers added together, in milliseconds; the rest are counts.
+// The object ends with the steps of the uint64 classification under the names
+// of the log line: seven thread times in milliseconds, then the calls, the
+// failures, and the forward iterations of the factoring steps.
 void append_cofactor_timings(std::ostream& os,
                              const std::optional<diag::CofactorTimings>& timings) {
     if (!timings.has_value()) {
@@ -1256,7 +1259,19 @@ void append_cofactor_timings(std::ostream& os,
        << ",\"algebraic_rejects\":" << timings->algebraic_rejects
        << ",\"accepted\":" << timings->accepted << ",\"fb_rational\":" << timings->fb_rational
        << ",\"fb_algebraic\":" << timings->fb_algebraic << ",\"lp_bound\":" << timings->lp_bound
-       << '}';
+       << ",\"classify_prime_ms\":" << timings->classify_prime_ms
+       << ",\"classify_power_ms\":" << timings->classify_power_ms
+       << ",\"classify_trial_ms\":" << timings->classify_trial_ms
+       << ",\"classify_squfof_ms\":" << timings->classify_squfof_ms
+       << ",\"squfof_calls\":" << timings->squfof_calls
+       << ",\"squfof_fail\":" << timings->squfof_fail
+       << ",\"squfof_iters\":" << timings->squfof_iters
+       << ",\"classify_brent_ms\":" << timings->classify_brent_ms
+       << ",\"brent_fail\":" << timings->brent_fail
+       << ",\"classify_rho_ms\":" << timings->classify_rho_ms
+       << ",\"rho_fail\":" << timings->rho_fail
+       << ",\"classify_ecm_ms\":" << timings->classify_ecm_ms
+       << ",\"ecm_calls\":" << timings->ecm_calls << '}';
 }
 
 // Appends the polynomial evidence as one object. A property that the
