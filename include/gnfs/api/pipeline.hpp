@@ -363,6 +363,12 @@ private:
     void publish_sieve_checkpoint(SieveRunContext& run, SieveCollectionStorage& storage,
                                   SieveRunState& state, int checkpoint_round,
                                   bool terminal_boundary);
+    void finalize_sieve_collection(SieveRunContext& run, SieveCollectionStorage& storage,
+                                   SieveReductionPlan& reduction_plan, SieveRunState& state,
+                                   SieveCollectionOutcome& outcome);
+    void report_sieve_collection_summary(SieveRunContext& run, SieveCollectionStorage& storage,
+                                         SieveReductionPlan& reduction_plan, SieveRunState& state,
+                                         relation::RelationReductionResult& last_reduction);
 
     static void refresh_relation_corpus_checked(relation::RelationCorpus& corpus,
                                                 const relation::CorpusDigest& expected,

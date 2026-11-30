@@ -1953,8 +1953,9 @@ struct SieveGeometryGroup final {
 namespace {
 
 // The first two of the three summary logs that end the local sieve route of
-// Pipeline::sieve_and_collect_impl. The ladder test parses both
-// (tests/support/ladder_diagnostics.hpp), so their shapes are fixed:
+// Pipeline::sieve_and_collect_impl. report_sieve_collection_summary emits them;
+// the ladder test parses both (tests/support/ladder_diagnostics.hpp), so their
+// shapes are fixed:
 //   Sieve timings for <sq_count> special-q: generation=<s>s cofactor=<s>s
 //   Sieve thread-time: basis=<ms>ms lattice_params=<ms>ms init=<ms>ms
 //   small_primes=<ms>ms large_primes=<ms>ms collect=<ms>ms retries=<n>
@@ -2021,8 +2022,9 @@ void add_sieve_geometry(std::vector<SieveGeometryGroup>& groups, const sieve::Si
 }
 
 // The third summary log of the local sieve route, which
-// Pipeline::sieve_and_collect_impl emits after the two above. The ladder test
-// parses it (tests/support/ladder_diagnostics.hpp), so its shape is fixed:
+// Pipeline::sieve_and_collect_impl emits after the two above through
+// report_sieve_collection_summary. The ladder test parses it
+// (tests/support/ladder_diagnostics.hpp), so its shape is fixed:
 //   Cofactor timings for <total> candidates: rational_norm=<ms>ms
 //   rational_division=<ms>ms rational_classify=<ms>ms algebraic_norm=<ms>ms
 //   algebraic_division=<ms>ms algebraic_classify=<ms>ms build=<ms>ms
@@ -2538,263 +2540,15 @@ Pipeline::sieve_and_collect_impl(const PolynomialContext& ctx, const FactorBase&
     SieveRunState state(*this, run, storage);
 
     report_distributed_sieve_size_gate(run);
-    if (run.distributed_route_selected) {
-        relation::RelationReductionResult dist_reduction =
-            run_distributed_sieve_stage(run, storage, reduction_plan, state);
-        callback_inputs.verify_before_publish();
-        dist_reduction.stage_input_fingerprint_ = input_fingerprint;
-        stats_rollback.commit();
-        return dist_reduction;
-    }
-
+    // Declared after the storage so that both corpora are destroyed before the
+    // collector and its guards.
     SieveCollectionOutcome outcome;
-
-    run_local_special_q_batches(run, storage, reduction_plan, state, outcome);
-
-    if (stats_.sieve_stop_reason == SieveStopReason::NotStarted) {
-        stats_.sieve_stop_reason = SieveStopReason::AdaptiveRoundLimitReached;
-    }
-
-    // A tiny or already-exhausted corpus may leave the adaptive loop without
-    // probing. Still publish one reduced generation for the current stable
-    // raw prefix instead of exposing raw relations through the step API.
-    if (!outcome.last_reduction) {
-        const bool use_v3 =
-            run.lp_enabled &&
-            cascade_v3_enabled_for_round(run.frozen_cascade_v3_mode, state.last_reduction_round);
-        const auto strategy = !run.lp_enabled
-                                  ? relation::ReductionStrategy::NoLargePrimes
-                                  : (use_v3 ? relation::ReductionStrategy::StandardV0WithV3
-                                            : relation::ReductionStrategy::StandardV0);
-        outcome.last_reduction.emplace(reduction_plan.measure_reduction(
-            [&] { return reduction_plan.reduce_collector_snapshot(strategy); }));
-        ++stats_.sieve_rounds_completed;
-    }
-    if (!storage.sieve_resume_path.empty() && !storage.recovered_finalized_ooc) {
-        // Final magic may be recovered after a process exit but before
-        // checkpoint removal. Bind the complete terminal relation sequence and
-        // logical sieve cursor first; finalized recovery therefore never
-        // adopts an extension beyond the checkpoint receipt.
-        publish_sieve_checkpoint(run, storage, state, state.last_reduction_round, true);
-    }
-    // The adaptive loop is the last append boundary. Finalize OOC storage only
-    // after every possible continuation has been decided. A structured OOC
-    // result is authoritative only when its last probe describes the exact
-    // terminal raw prefix. Prove that while the collector still owns the raw
-    // pair; only then transfer and remove those no-longer-needed artifacts.
-    const bool remove_legacy_terminal_raw_ooc =
-        storage.coll_config.ooc_enabled && !reduction_plan.structured_ooc_route &&
-        run.options.legacy_raw_ooc_cleanup == LegacyRawOOCCleanupPolicy::RemoveArtifacts;
-    std::optional<relation::OOCSnapshotDescriptor> terminal_ooc_descriptor;
-    if (reduction_plan.structured_ooc_route) {
-        if (!reduction_plan.last_structured_ooc_source.has_value()) {
-            throw std::logic_error("structured OOC route has no successful raw-prefix probe");
-        }
-        terminal_ooc_descriptor = storage.collector.finalize_ooc();
-        if (!terminal_ooc_descriptor.has_value()) {
-            throw std::logic_error("structured OOC route did not finalize an OOC store");
-        }
-        const auto& probed = *reduction_plan.last_structured_ooc_source;
-        const bool same_terminal_prefix =
-            terminal_ooc_descriptor->format_version == probed.format_version &&
-            terminal_ooc_descriptor->store_id == probed.store_id &&
-            terminal_ooc_descriptor->count == probed.count &&
-            terminal_ooc_descriptor->data_end == probed.data_end;
-        const bool generation_transition_valid =
-            storage.recovered_finalized_ooc
-                ? terminal_ooc_descriptor->generation == probed.generation
-                : probed.generation != std::numeric_limits<uint64_t>::max() &&
-                      terminal_ooc_descriptor->generation == probed.generation + 1;
-        if (!same_terminal_prefix || !generation_transition_valid ||
-            outcome.last_reduction->stats.input_relations != terminal_ooc_descriptor->count) {
-            throw std::logic_error(
-                "structured OOC final reduction does not match the terminal raw prefix");
-        }
+    if (run.distributed_route_selected) {
+        outcome.last_reduction.emplace(
+            run_distributed_sieve_stage(run, storage, reduction_plan, state));
     } else {
-        terminal_ooc_descriptor = storage.collector.finalize_ooc();
-        if (remove_legacy_terminal_raw_ooc) {
-            if (!terminal_ooc_descriptor.has_value()) {
-                throw std::logic_error(
-                    "legacy raw OOC cleanup requested without a finalized OOC store");
-            }
-            if (!reduction_plan.last_legacy_ooc_source.has_value()) {
-                throw std::logic_error(
-                    "legacy raw OOC cleanup requested without a proven reduction prefix");
-            }
-            const auto& probed = *reduction_plan.last_legacy_ooc_source;
-            const bool same_physical_prefix =
-                terminal_ooc_descriptor->format_version == probed.format_version &&
-                terminal_ooc_descriptor->store_id == probed.store_id &&
-                terminal_ooc_descriptor->count == probed.count &&
-                terminal_ooc_descriptor->data_end == probed.data_end;
-            const bool generation_transition_valid =
-                storage.recovered_finalized_ooc
-                    ? terminal_ooc_descriptor->generation == probed.generation
-                    : probed.generation != std::numeric_limits<uint64_t>::max() &&
-                          terminal_ooc_descriptor->generation == probed.generation + 1;
-            if (!same_physical_prefix || !generation_transition_valid ||
-                outcome.last_reduction->stats.input_relations != terminal_ooc_descriptor->count ||
-                storage.collector.size() != terminal_ooc_descriptor->count) {
-                throw std::logic_error(
-                    "legacy reduction does not match the terminal raw OOC prefix");
-            }
-        }
-    }
-
-    auto t1 = std::chrono::high_resolution_clock::now();
-    stats_.timings.sieve_s =
-        std::max(0.0, std::chrono::duration<double>(t1 - run.started_at).count() -
-                          reduction_plan.collection_filter_s);
-
-    // Collect final stats
-    stats_.relations_found = storage.collector.size();
-    auto coll_stats = storage.collector.stats();
-    stats_.full_relations = coll_stats.full_relations;
-    stats_.partial_1lp = coll_stats.partial_1lp;
-    stats_.partial_2lp = coll_stats.partial_2lp;
-    stats_.special_q_processed = state.sq_count;
-    stats_.candidates_total = state.candidates_total;
-
-    emit_log(LogLevel::Info, Phase::Sieving,
-             "done: sq=" + std::to_string(state.sq_count) +
-                 " raw=" + std::to_string(storage.collector.size()) +
-                 " usable=" + std::to_string(outcome.last_reduction->size()) +
-                 " (full=" + std::to_string(coll_stats.full_relations) +
-                 " 1lp=" + std::to_string(coll_stats.partial_1lp) +
-                 " 2lp=" + std::to_string(coll_stats.partial_2lp) + ")");
-    // The summary of the stage: the wall-clock time of its two halves, then
-    // the lattice sieve steps summed over the batch workers, with the
-    // geometries of the special-q at the end, then the steps of the
-    // cofactorization summed over the candidate workers.
-    emit_log(LogLevel::Info, Phase::Sieving,
-             sieve_timings_message(state.sq_count, stats_.timings.candidate_generation_s,
-                                   stats_.timings.candidate_cofactor_s));
-    emit_log(LogLevel::Info, Phase::Sieving,
-             sieve_thread_time_message(state.sieve_thread_time, state.sieve_geometries));
-    // The large-prime bound of the workers is the configured one, or that of
-    // the factor base when the configuration leaves it at zero.
-    const uint64_t cofactor_large_prime_bound = run.cofac_config.large_prime_bound != 0
-                                                    ? run.cofac_config.large_prime_bound
-                                                    : run.fb.params().large_prime_bound;
-    emit_log(LogLevel::Info, Phase::Sieving,
-             cofactor_timings_message(state.cofactor_timings, run.fb.rational_count(),
-                                      run.fb.sieve_algebraic_count(), cofactor_large_prime_bound));
-
-    // Emit BrentPollardRho stats when the ENV-gated path is enabled.
-    // `tried==0` if either ENV is unset or every candidate took the SQUFOF
-    // fast path; skip the line in those cases to avoid noise.
-    if (cofactor::brent_pollard_enabled()) {
-        const auto& bp_stats = cofactor::BrentPollardRho::global_stats();
-        uint64_t tried = bp_stats.tried.load(std::memory_order_relaxed);
-        if (tried > 0) {
-            uint64_t succ = bp_stats.succ.load(std::memory_order_relaxed);
-            uint64_t total_iter = bp_stats.total_iter.load(std::memory_order_relaxed);
-            double avg_iter = static_cast<double>(total_iter) / static_cast<double>(tried);
-            std::fprintf(stderr, "[brent_rho] tried=%llu succ=%llu avg_iter=%.1f\n",
-                         static_cast<unsigned long long>(tried),
-                         static_cast<unsigned long long>(succ), avg_iter);
-        }
-    }
-
-    // BACKLOG #1: emit warning when sieve loop exits without sufficient usable
-    // relations. Two cases: (a) the adaptive round limit was reached without
-    // enough excess (β plateau
-    // signature), (b) SQs exhausted before target met (sieve depth too small).
-    // Phase 5 will then attempt BW thin solve on the under-built matrix.
-    const size_t terminal_lp_cols = outcome.last_reduction->stats.output_lp_columns;
-    if (!relation::has_effective_column_excess(outcome.last_reduction->size(), run.matrix_cols,
-                                               terminal_lp_cols)) {
-        const std::string_view stop_reason = sieve_stop_reason_name(stats_.sieve_stop_reason);
-        std::fprintf(stderr,
-                     "[sieve-warn] exit without excess: usable=%zu base_cols=%zu lp_cols=%zu, "
-                     "stop=%.*s. Phase 5 will attempt BW thin solve.\n",
-                     outcome.last_reduction->size(), run.matrix_cols, terminal_lp_cols,
-                     static_cast<int>(stop_reason.size()), stop_reason.data());
-        emit_log(LogLevel::Warn, Phase::Sieving,
-                 "sieve exit without excess: stop=" + std::string(stop_reason));
-    }
-    emit_progress(Phase::Sieving, "Sieving complete", 1.0);
-
-    // Adaptive lattice telemetry (only print when manager was enabled this run).
-    if (state.adaptive_mgr.config().enabled) {
-        auto al = state.adaptive_mgr.stats().snapshot();
-        std::fprintf(stderr,
-                     "[adaptive_lattice] special_qs=%llu retries=%llu rescues=%llu "
-                     "low_density=%llu hits=%llu cells=%llu\n",
-                     static_cast<unsigned long long>(al.special_qs_processed),
-                     static_cast<unsigned long long>(al.retries_attempted),
-                     static_cast<unsigned long long>(al.rescues_succeeded),
-                     static_cast<unsigned long long>(al.low_density_skipped),
-                     static_cast<unsigned long long>(al.total_hits),
-                     static_cast<unsigned long long>(al.total_cells));
-        emit_log(LogLevel::Info, Phase::Sieving,
-                 "adaptive_lattice special_qs=" + std::to_string(al.special_qs_processed) +
-                     " retries=" + std::to_string(al.retries_attempted) +
-                     " rescues=" + std::to_string(al.rescues_succeeded));
-    }
-
-    if (storage.verify_ooc_payload_after_callbacks &&
-        outcome.last_reduction->storage_kind() == relation::RelationStorageKind::FinalizedOOC) {
-        refresh_relation_corpus_checked(
-            outcome.last_reduction->corpus, outcome.last_reduction->stats.output_digest,
-            "structured OOC reduction changed after its terminal sieve snapshot");
-    }
-    if (reduction_plan.structured_ooc_route || remove_legacy_terminal_raw_ooc) {
-        // Keep the validated, finalized raw pair owned by the collector across
-        // every user callback above. If a callback throws, unwinding removes
-        // any provisional reduced output but leaves the authoritative raw
-        // corpus for diagnosis or retry. Adoption happens only at this final
-        // no-callback boundary; failure retains the collector's raw owner. The
-        // legacy route enters this branch only through its explicit opt-in
-        // cleanup policy. Cleanup is armed only after any paired checkpoint
-        // has been removed successfully.
-        outcome.terminal_raw_cleanup.emplace(storage.collector.handoff_ooc_corpus(
-            outcome.last_reduction->generation, relation::OOCCleanupPolicy::Preserve));
-        if (outcome.terminal_raw_cleanup->storage_kind() !=
-            relation::RelationStorageKind::FinalizedOOC) {
-            throw std::logic_error("terminal raw OOC handoff returned non-OOC storage");
-        }
-        if (!storage.preserve_ooc_for_resume) {
-            // With no paired checkpoint, this handoff is the last owner able to
-            // remove a fresh raw pair if validation below throws.
-            const bool armed = outcome.terminal_raw_cleanup->arm_ooc_cleanup();
-            if (!armed && !storage.recovered_finalized_ooc) {
-                throw std::logic_error("fresh terminal raw OOC handoff lost cleanup ownership");
-            }
-            if (!armed) {
-                std::fprintf(stderr, "[ooc] recovered terminal raw corpus has no durable cleanup "
-                                     "ownership; preserving artifacts\n");
-            }
-        }
-        if (storage.verify_ooc_payload_after_callbacks &&
-            relation::corpus_digest(*outcome.terminal_raw_cleanup) !=
-                outcome.last_reduction->stats.raw_input_digest) {
-            throw std::runtime_error(
-                "terminal raw OOC corpus changed after its reduction snapshot");
-        }
-    }
-
-    // Final no-callback commit. A checked removal failure leaves the
-    // authoritative checkpoint and the preserve-policy raw corpus available.
-    if (!storage.sieve_resume_path.empty()) {
-        sieve::SieveCheckpoint::remove_checked(
-            storage.sieve_resume_path + ".sieve_ckpt",
-            storage.terminal_checkpoint.has_value() ? &*storage.terminal_checkpoint : nullptr);
-        std::fprintf(stderr, "[sieve-resume] completed checkpoint removed\n");
-    }
-
-    if (outcome.terminal_raw_cleanup.has_value()) {
-        // The storage kind was proven above and no operation can change it.
-        // Arming performs no allocation or filesystem access.
-        const bool armed = outcome.terminal_raw_cleanup->arm_ooc_cleanup();
-        if (!armed && !storage.recovered_finalized_ooc) {
-            throw std::logic_error("fresh terminal raw OOC corpus lost cleanup ownership");
-        }
-        if (!armed) {
-            std::fprintf(stderr,
-                         "[ooc] recovered terminal raw corpus remains preserved because its "
-                         "checkpoint did not carry deletion authority\n");
-        }
+        run_local_special_q_batches(run, storage, reduction_plan, state, outcome);
+        finalize_sieve_collection(run, storage, reduction_plan, state, outcome);
     }
     callback_inputs.verify_before_publish();
     outcome.last_reduction->stage_input_fingerprint_ = input_fingerprint;
@@ -3551,6 +3305,269 @@ void Pipeline::publish_sieve_checkpoint(SieveRunContext& run, SieveCollectionSto
                  "checkpoint save reported a post-publication durability error, but the "
                  "intended checkpoint is visible and valid: " +
                      checkpoint_error);
+    }
+}
+
+// The end of the local route: the stop reason, at least one reduced
+// generation, the terminal checkpoint, the finalization of the OOC store,
+// the summary, and the release of the raw artifacts.
+void Pipeline::finalize_sieve_collection(SieveRunContext& run, SieveCollectionStorage& storage,
+                                         SieveReductionPlan& reduction_plan, SieveRunState& state,
+                                         SieveCollectionOutcome& outcome) {
+    if (stats_.sieve_stop_reason == SieveStopReason::NotStarted) {
+        stats_.sieve_stop_reason = SieveStopReason::AdaptiveRoundLimitReached;
+    }
+
+    // A tiny or already-exhausted corpus may leave the adaptive loop without
+    // probing. Still publish one reduced generation for the current stable
+    // raw prefix instead of exposing raw relations through the step API.
+    if (!outcome.last_reduction) {
+        const bool use_v3 =
+            run.lp_enabled &&
+            cascade_v3_enabled_for_round(run.frozen_cascade_v3_mode, state.last_reduction_round);
+        const auto strategy = !run.lp_enabled
+                                  ? relation::ReductionStrategy::NoLargePrimes
+                                  : (use_v3 ? relation::ReductionStrategy::StandardV0WithV3
+                                            : relation::ReductionStrategy::StandardV0);
+        outcome.last_reduction.emplace(reduction_plan.measure_reduction(
+            [&] { return reduction_plan.reduce_collector_snapshot(strategy); }));
+        ++stats_.sieve_rounds_completed;
+    }
+    if (!storage.sieve_resume_path.empty() && !storage.recovered_finalized_ooc) {
+        // Final magic may be recovered after a process exit but before
+        // checkpoint removal. Bind the complete terminal relation sequence and
+        // logical sieve cursor first; finalized recovery therefore never
+        // adopts an extension beyond the checkpoint receipt.
+        publish_sieve_checkpoint(run, storage, state, state.last_reduction_round, true);
+    }
+    // The adaptive loop is the last append boundary. Finalize OOC storage only
+    // after every possible continuation has been decided. A structured OOC
+    // result is authoritative only when its last probe describes the exact
+    // terminal raw prefix. Prove that while the collector still owns the raw
+    // pair; only then transfer and remove those no-longer-needed artifacts.
+    const bool remove_legacy_terminal_raw_ooc =
+        storage.coll_config.ooc_enabled && !reduction_plan.structured_ooc_route &&
+        run.options.legacy_raw_ooc_cleanup == LegacyRawOOCCleanupPolicy::RemoveArtifacts;
+    std::optional<relation::OOCSnapshotDescriptor> terminal_ooc_descriptor;
+    if (reduction_plan.structured_ooc_route) {
+        if (!reduction_plan.last_structured_ooc_source.has_value()) {
+            throw std::logic_error("structured OOC route has no successful raw-prefix probe");
+        }
+        terminal_ooc_descriptor = storage.collector.finalize_ooc();
+        if (!terminal_ooc_descriptor.has_value()) {
+            throw std::logic_error("structured OOC route did not finalize an OOC store");
+        }
+        const auto& probed = *reduction_plan.last_structured_ooc_source;
+        const bool same_terminal_prefix =
+            terminal_ooc_descriptor->format_version == probed.format_version &&
+            terminal_ooc_descriptor->store_id == probed.store_id &&
+            terminal_ooc_descriptor->count == probed.count &&
+            terminal_ooc_descriptor->data_end == probed.data_end;
+        const bool generation_transition_valid =
+            storage.recovered_finalized_ooc
+                ? terminal_ooc_descriptor->generation == probed.generation
+                : probed.generation != std::numeric_limits<uint64_t>::max() &&
+                      terminal_ooc_descriptor->generation == probed.generation + 1;
+        if (!same_terminal_prefix || !generation_transition_valid ||
+            outcome.last_reduction->stats.input_relations != terminal_ooc_descriptor->count) {
+            throw std::logic_error(
+                "structured OOC final reduction does not match the terminal raw prefix");
+        }
+    } else {
+        terminal_ooc_descriptor = storage.collector.finalize_ooc();
+        if (remove_legacy_terminal_raw_ooc) {
+            if (!terminal_ooc_descriptor.has_value()) {
+                throw std::logic_error(
+                    "legacy raw OOC cleanup requested without a finalized OOC store");
+            }
+            if (!reduction_plan.last_legacy_ooc_source.has_value()) {
+                throw std::logic_error(
+                    "legacy raw OOC cleanup requested without a proven reduction prefix");
+            }
+            const auto& probed = *reduction_plan.last_legacy_ooc_source;
+            const bool same_physical_prefix =
+                terminal_ooc_descriptor->format_version == probed.format_version &&
+                terminal_ooc_descriptor->store_id == probed.store_id &&
+                terminal_ooc_descriptor->count == probed.count &&
+                terminal_ooc_descriptor->data_end == probed.data_end;
+            const bool generation_transition_valid =
+                storage.recovered_finalized_ooc
+                    ? terminal_ooc_descriptor->generation == probed.generation
+                    : probed.generation != std::numeric_limits<uint64_t>::max() &&
+                          terminal_ooc_descriptor->generation == probed.generation + 1;
+            if (!same_physical_prefix || !generation_transition_valid ||
+                outcome.last_reduction->stats.input_relations != terminal_ooc_descriptor->count ||
+                storage.collector.size() != terminal_ooc_descriptor->count) {
+                throw std::logic_error(
+                    "legacy reduction does not match the terminal raw OOC prefix");
+            }
+        }
+    }
+
+    report_sieve_collection_summary(run, storage, reduction_plan, state, *outcome.last_reduction);
+
+    if (storage.verify_ooc_payload_after_callbacks &&
+        outcome.last_reduction->storage_kind() == relation::RelationStorageKind::FinalizedOOC) {
+        refresh_relation_corpus_checked(
+            outcome.last_reduction->corpus, outcome.last_reduction->stats.output_digest,
+            "structured OOC reduction changed after its terminal sieve snapshot");
+    }
+    if (reduction_plan.structured_ooc_route || remove_legacy_terminal_raw_ooc) {
+        // Keep the validated, finalized raw pair owned by the collector across
+        // every user callback above. If a callback throws, unwinding removes
+        // any provisional reduced output but leaves the authoritative raw
+        // corpus for diagnosis or retry. Adoption happens only at this final
+        // no-callback boundary; failure retains the collector's raw owner. The
+        // legacy route enters this branch only through its explicit opt-in
+        // cleanup policy. Cleanup is armed only after any paired checkpoint
+        // has been removed successfully.
+        outcome.terminal_raw_cleanup.emplace(storage.collector.handoff_ooc_corpus(
+            outcome.last_reduction->generation, relation::OOCCleanupPolicy::Preserve));
+        if (outcome.terminal_raw_cleanup->storage_kind() !=
+            relation::RelationStorageKind::FinalizedOOC) {
+            throw std::logic_error("terminal raw OOC handoff returned non-OOC storage");
+        }
+        if (!storage.preserve_ooc_for_resume) {
+            // With no paired checkpoint, this handoff is the last owner able to
+            // remove a fresh raw pair if validation below throws.
+            const bool armed = outcome.terminal_raw_cleanup->arm_ooc_cleanup();
+            if (!armed && !storage.recovered_finalized_ooc) {
+                throw std::logic_error("fresh terminal raw OOC handoff lost cleanup ownership");
+            }
+            if (!armed) {
+                std::fprintf(stderr, "[ooc] recovered terminal raw corpus has no durable cleanup "
+                                     "ownership; preserving artifacts\n");
+            }
+        }
+        if (storage.verify_ooc_payload_after_callbacks &&
+            relation::corpus_digest(*outcome.terminal_raw_cleanup) !=
+                outcome.last_reduction->stats.raw_input_digest) {
+            throw std::runtime_error(
+                "terminal raw OOC corpus changed after its reduction snapshot");
+        }
+    }
+
+    // Final no-callback commit. A checked removal failure leaves the
+    // authoritative checkpoint and the preserve-policy raw corpus available.
+    if (!storage.sieve_resume_path.empty()) {
+        sieve::SieveCheckpoint::remove_checked(
+            storage.sieve_resume_path + ".sieve_ckpt",
+            storage.terminal_checkpoint.has_value() ? &*storage.terminal_checkpoint : nullptr);
+        std::fprintf(stderr, "[sieve-resume] completed checkpoint removed\n");
+    }
+
+    if (outcome.terminal_raw_cleanup.has_value()) {
+        // The storage kind was proven above and no operation can change it.
+        // Arming performs no allocation or filesystem access.
+        const bool armed = outcome.terminal_raw_cleanup->arm_ooc_cleanup();
+        if (!armed && !storage.recovered_finalized_ooc) {
+            throw std::logic_error("fresh terminal raw OOC corpus lost cleanup ownership");
+        }
+        if (!armed) {
+            std::fprintf(stderr,
+                         "[ooc] recovered terminal raw corpus remains preserved because its "
+                         "checkpoint did not carry deletion authority\n");
+        }
+    }
+}
+
+// The time and the statistics of the stage with its three summary logs, the
+// warning of an exit without column excess, and the adaptive-lattice telemetry.
+void Pipeline::report_sieve_collection_summary(SieveRunContext& run,
+                                               SieveCollectionStorage& storage,
+                                               SieveReductionPlan& reduction_plan,
+                                               SieveRunState& state,
+                                               relation::RelationReductionResult& last_reduction) {
+    auto t1 = std::chrono::high_resolution_clock::now();
+    stats_.timings.sieve_s =
+        std::max(0.0, std::chrono::duration<double>(t1 - run.started_at).count() -
+                          reduction_plan.collection_filter_s);
+
+    // Collect final stats
+    stats_.relations_found = storage.collector.size();
+    auto coll_stats = storage.collector.stats();
+    stats_.full_relations = coll_stats.full_relations;
+    stats_.partial_1lp = coll_stats.partial_1lp;
+    stats_.partial_2lp = coll_stats.partial_2lp;
+    stats_.special_q_processed = state.sq_count;
+    stats_.candidates_total = state.candidates_total;
+
+    emit_log(LogLevel::Info, Phase::Sieving,
+             "done: sq=" + std::to_string(state.sq_count) +
+                 " raw=" + std::to_string(storage.collector.size()) +
+                 " usable=" + std::to_string(last_reduction.size()) +
+                 " (full=" + std::to_string(coll_stats.full_relations) +
+                 " 1lp=" + std::to_string(coll_stats.partial_1lp) +
+                 " 2lp=" + std::to_string(coll_stats.partial_2lp) + ")");
+    // The summary of the stage: the wall-clock time of its two halves, then
+    // the lattice sieve steps summed over the batch workers, with the
+    // geometries of the special-q at the end, then the steps of the
+    // cofactorization summed over the candidate workers.
+    emit_log(LogLevel::Info, Phase::Sieving,
+             sieve_timings_message(state.sq_count, stats_.timings.candidate_generation_s,
+                                   stats_.timings.candidate_cofactor_s));
+    emit_log(LogLevel::Info, Phase::Sieving,
+             sieve_thread_time_message(state.sieve_thread_time, state.sieve_geometries));
+    // The large-prime bound of the workers is the configured one, or that of
+    // the factor base when the configuration leaves it at zero.
+    const uint64_t cofactor_large_prime_bound = run.cofac_config.large_prime_bound != 0
+                                                    ? run.cofac_config.large_prime_bound
+                                                    : run.fb.params().large_prime_bound;
+    emit_log(LogLevel::Info, Phase::Sieving,
+             cofactor_timings_message(state.cofactor_timings, run.fb.rational_count(),
+                                      run.fb.sieve_algebraic_count(), cofactor_large_prime_bound));
+
+    // Emit BrentPollardRho stats when the ENV-gated path is enabled.
+    // `tried==0` if either ENV is unset or every candidate took the SQUFOF
+    // fast path; skip the line in those cases to avoid noise.
+    if (cofactor::brent_pollard_enabled()) {
+        const auto& bp_stats = cofactor::BrentPollardRho::global_stats();
+        uint64_t tried = bp_stats.tried.load(std::memory_order_relaxed);
+        if (tried > 0) {
+            uint64_t succ = bp_stats.succ.load(std::memory_order_relaxed);
+            uint64_t total_iter = bp_stats.total_iter.load(std::memory_order_relaxed);
+            double avg_iter = static_cast<double>(total_iter) / static_cast<double>(tried);
+            std::fprintf(stderr, "[brent_rho] tried=%llu succ=%llu avg_iter=%.1f\n",
+                         static_cast<unsigned long long>(tried),
+                         static_cast<unsigned long long>(succ), avg_iter);
+        }
+    }
+
+    // BACKLOG #1: emit warning when sieve loop exits without sufficient usable
+    // relations. Two cases: (a) the adaptive round limit was reached without
+    // enough excess (β plateau
+    // signature), (b) SQs exhausted before target met (sieve depth too small).
+    // Phase 5 will then attempt BW thin solve on the under-built matrix.
+    const size_t terminal_lp_cols = last_reduction.stats.output_lp_columns;
+    if (!relation::has_effective_column_excess(last_reduction.size(), run.matrix_cols,
+                                               terminal_lp_cols)) {
+        const std::string_view stop_reason = sieve_stop_reason_name(stats_.sieve_stop_reason);
+        std::fprintf(stderr,
+                     "[sieve-warn] exit without excess: usable=%zu base_cols=%zu lp_cols=%zu, "
+                     "stop=%.*s. Phase 5 will attempt BW thin solve.\n",
+                     last_reduction.size(), run.matrix_cols, terminal_lp_cols,
+                     static_cast<int>(stop_reason.size()), stop_reason.data());
+        emit_log(LogLevel::Warn, Phase::Sieving,
+                 "sieve exit without excess: stop=" + std::string(stop_reason));
+    }
+    emit_progress(Phase::Sieving, "Sieving complete", 1.0);
+
+    // Adaptive lattice telemetry (only print when manager was enabled this run).
+    if (state.adaptive_mgr.config().enabled) {
+        auto al = state.adaptive_mgr.stats().snapshot();
+        std::fprintf(stderr,
+                     "[adaptive_lattice] special_qs=%llu retries=%llu rescues=%llu "
+                     "low_density=%llu hits=%llu cells=%llu\n",
+                     static_cast<unsigned long long>(al.special_qs_processed),
+                     static_cast<unsigned long long>(al.retries_attempted),
+                     static_cast<unsigned long long>(al.rescues_succeeded),
+                     static_cast<unsigned long long>(al.low_density_skipped),
+                     static_cast<unsigned long long>(al.total_hits),
+                     static_cast<unsigned long long>(al.total_cells));
+        emit_log(LogLevel::Info, Phase::Sieving,
+                 "adaptive_lattice special_qs=" + std::to_string(al.special_qs_processed) +
+                     " retries=" + std::to_string(al.retries_attempted) +
+                     " rescues=" + std::to_string(al.rescues_succeeded));
     }
 }
 
