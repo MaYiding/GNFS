@@ -28,9 +28,16 @@ inline std::vector<std::vector<bool>> zero_column_dependencies(size_t rows, size
 
 } // namespace detail
 
-/// Block Lanczos algorithm for finding GF(2) null space
-/// Implements Montgomery's Block Lanczos (1995) for large sparse matrices,
-/// with Gaussian elimination fallback for small matrices.
+/// Dependency solver for GF(2) matrices that runs dense Gaussian elimination.
+/// Despite its name, the class does not implement Montgomery's Block Lanczos
+/// (1995): that solver was removed (see the private declaration below). The
+/// name stays because callers, the `block_lanczos_ms` timing field, and the
+/// `GNFS_BL_CHECKPOINT` files use it.
+///
+/// find_dependencies() eliminates the augmented m x (m + n) matrix [I | M] in
+/// place, so its time grows like m^2 (m + n) and its memory like m (m + n).
+/// A matrix whose augmented matrix would exceed 4 GiB goes to BlockWiedemann
+/// instead.
 class BlockLanczos {
 public:
     BlockLanczos() = default;
@@ -41,9 +48,9 @@ public:
                                                      size_t max_deps = 64);
 
 private:
-    // Gaussian elimination with packed GF(2) matrix for small matrices.
-    // (Montgomery Block Lanczos was removed — had a 50% per-dep error rate and
-    // was never reachable from find_dependencies. See git history.)
+    // Dense Gaussian elimination on a word-packed GF(2) augmented matrix.
+    // (Montgomery Block Lanczos was removed: it had a 50% per-dep error rate
+    // and was never reachable from find_dependencies. See git history.)
     std::vector<std::vector<bool>> find_dependencies_sparse(const SparseMatrix& matrix,
                                                             size_t max_deps);
 };

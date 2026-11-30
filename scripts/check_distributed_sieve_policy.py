@@ -5644,7 +5644,7 @@ WORKER_CLEANUP_RECEIPT_TIER_B_SAFE_MACROS = {
         '}while(false)',
         (
             3240,
-            "ec6ac01bfada149d47a087e8ec2abfe077889fb4632aa3f1f7a469f131418364",
+            "c5700cbdf4a8c9dcf5be19cb7807a3d608f95107b47ccdb81e7b4616f64cd93c",
         ),
     ),
 }
@@ -5685,8 +5685,8 @@ WORKER_CLEANUP_RECEIPT_PASTE_MACRO_CODE_USE_CONTEXTS = {
         "4d4513fd29f68d3bc1a0ffcf0513a5e53b3da95484a80d2057bb7cfd6f2bae61",
     ),
     ("tests/test_api.cpp", "TEST"): (
-        83,
-        "72fefbfc33ba01b2c9d1285b5e4b058e4f4e63294e545af61e4a709d493bb49a",
+        84,
+        "020b773cd66fcf132ebbfb4d07a5e11b2eee3e6d5f252fd8f9d700dd99df43a3",
     ),
     ("tests/test_full_resume.cpp", "RUN_TEST"): (
         6,
@@ -5851,6 +5851,7 @@ WORKER_CLEANUP_RECEIPT_EXTERNAL_INCLUDE_ALLOWLIST = frozenset(
         "cstdlib",
         "cstring",
         "dirent.h",
+        "emmintrin.h",
         "exception",
         "fcntl.h",
         "filesystem",
@@ -5858,6 +5859,7 @@ WORKER_CLEANUP_RECEIPT_EXTERNAL_INCLUDE_ALLOWLIST = frozenset(
         "functional",
         "future",
         "gmp.h",
+        "immintrin.h",
         "intrin.h",
         "io.h",
         "iosfwd",

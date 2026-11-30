@@ -984,6 +984,22 @@ struct InspectResult final {
     std::error_code error;
 };
 
+/// Whether inspect_file() failed on the persistent lock file because a live
+/// owner holds it. On Windows the owner's BaseLock keeps the file open without
+/// sharing, so the inspector's own open fails with a sharing violation before
+/// it can look at the file. POSIX opens the file regardless of the flock on it
+/// and reports the owner one step later, when BaseLock fails with EWOULDBLOCK.
+/// The two platforms must give the same status for a held lock.
+[[nodiscard]] inline bool lock_file_held_by_owner(const std::error_code& error) noexcept {
+#ifdef _WIN32
+    return error.category() == std::system_category() &&
+           (error.value() == ERROR_SHARING_VIOLATION || error.value() == ERROR_LOCK_VIOLATION);
+#else
+    static_cast<void>(error);
+    return false;
+#endif
+}
+
 #ifdef _WIN32
 
 [[nodiscard]] inline std::error_code windows_error(DWORD value) noexcept {
@@ -6043,6 +6059,11 @@ public:
             const auto lock_inspection =
                 ooc_cleanup_detail::inspect_file(paths.lock_path, 0, false);
             if (lock_inspection.kind == ooc_cleanup_detail::InspectKind::Error) {
+                // A held lock is Busy on both platforms; see lock_file_held_by_owner().
+                if (ooc_cleanup_detail::lock_file_held_by_owner(lock_inspection.error)) {
+                    ooc_cleanup_detail::fail(OOCCleanupStatus::Busy, OOCCleanupStage::None,
+                                             lock_inspection.error);
+                }
                 ooc_cleanup_detail::fail(OOCCleanupStatus::IoFailure, OOCCleanupStage::None,
                                          lock_inspection.error);
             }
@@ -6400,6 +6421,11 @@ public:
             const auto lock_inspection =
                 ooc_cleanup_detail::inspect_file(paths.lock_path, 0, false);
             if (lock_inspection.kind == ooc_cleanup_detail::InspectKind::Error) {
+                // A held lock is Busy on both platforms; see lock_file_held_by_owner().
+                if (ooc_cleanup_detail::lock_file_held_by_owner(lock_inspection.error)) {
+                    ooc_cleanup_detail::fail(OOCCleanupStatus::Busy, OOCCleanupStage::None,
+                                             lock_inspection.error);
+                }
                 ooc_cleanup_detail::fail(OOCCleanupStatus::IoFailure, OOCCleanupStage::None,
                                          lock_inspection.error);
             }

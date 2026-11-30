@@ -886,10 +886,14 @@ struct LinalgTimings final {
     uint64_t trim_ms = 0;
     // The SGE with its diagnostics.
     uint64_t sge_ms = 0;
-    // Block Lanczos, which runs on a matrix with excess only.
+    // BlockLanczos::find_dependencies(): the dense Gaussian elimination under
+    // the historical class name, or the Block Wiedemann that it calls for an
+    // augmented matrix above 4 GiB. It is tried first on a matrix with excess
+    // unless GNFS_LINALG_SOLVER=wiedemann asks for Block Wiedemann first.
     uint64_t block_lanczos_ms = 0;
-    // Block Wiedemann, which runs when Block Lanczos found no dependency or
-    // the matrix is thin.
+    // The block Wiedemann call of the phase, which runs when the first entry
+    // point found no dependency, when the matrix is thin, or when
+    // GNFS_LINALG_SOLVER=wiedemann puts it first.
     uint64_t block_wiedemann_ms = 0;
     // The validation of the dependencies and their expansion to the rows of
     // the built matrix.

@@ -737,8 +737,12 @@ void observe_progress(const ProgressInfo& info, const std::string& raw_base,
     if (info.phase == Phase::LinearAlgebra) {
         evidence.sge_attempted =
             evidence.sge_attempted || info.message.find("SGE") != std::string::npos;
-        evidence.block_lanczos_attempted = evidence.block_lanczos_attempted ||
-                                           info.message.find("Block Lanczos") != std::string::npos;
+        // The phase announces BlockLanczos::find_dependencies() with the
+        // progress label "Gaussian elimination"; BlockLanczos is only its
+        // class name.
+        evidence.block_lanczos_attempted =
+            evidence.block_lanczos_attempted ||
+            info.message.find("Gaussian elimination") != std::string::npos;
         evidence.block_wiedemann_attempted =
             evidence.block_wiedemann_attempted ||
             info.message.find("Block Wiedemann") != std::string::npos;
@@ -765,8 +769,9 @@ void observe_log(const LogEntry& entry, CallbackEvidence& evidence) {
     }
     evidence.sge_attempted =
         evidence.sge_attempted || entry.message.find("SGE preprocessing") != std::string::npos;
-    evidence.block_lanczos_attempted = evidence.block_lanczos_attempted ||
-                                       entry.message.find("Block Lanczos") != std::string::npos;
+    evidence.block_lanczos_attempted =
+        evidence.block_lanczos_attempted ||
+        entry.message.find("Gaussian elimination") != std::string::npos;
     evidence.block_wiedemann_attempted = evidence.block_wiedemann_attempted ||
                                          entry.message.find("Block Wiedemann") != std::string::npos;
     evidence.square_root_attempted =
@@ -816,7 +821,7 @@ void validate_callback_boundary(const CallbackEvidence& evidence) {
             "raw OOC artifact pair was only partially visible during a callback");
     require(evidence.raw_pair_observed, "raw OOC pair was never observed during sieving");
     require(!evidence.sge_attempted, "matrix-build-only probe crossed into SGE preprocessing");
-    require(!evidence.block_lanczos_attempted, "Block Lanczos was attempted");
+    require(!evidence.block_lanczos_attempted, "Gaussian elimination was attempted");
     require(!evidence.block_wiedemann_attempted, "Block Wiedemann was attempted");
     require(!evidence.square_root_attempted, "square-root phase was attempted");
     require(!evidence.factor_extraction_attempted, "factor-extraction phase was attempted");

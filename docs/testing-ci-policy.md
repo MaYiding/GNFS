@@ -36,7 +36,7 @@ Longest measured enabled tests:
 | Tier | Definition | CI placement |
 |---|---|---|
 | `instant` | Isolated unit or helper correctness tests. Single-run target is under 5s on Debug. | Cross-platform PR matrix, ASan/UBSan, coverage; selected concurrency tests under TSan |
-| `fast` | Medium integration or resource-sensitive helper tests. Single-run target is under 30s on Debug. | Release PR matrix on Linux and macOS |
+| `fast` | Medium integration or resource-sensitive helper tests. Single-run target is under 30s on Debug. | Release PR matrix on Linux, macOS, and Windows |
 | `gate` | Multi-size correctness gate, especially 17/27/40/81-bit pipeline coverage. | Linux Release deep gate |
 | `slow` | Real GNFS or API pipeline tests. Debug may take 30s to 5min. | Linux Release deep gate, targeted platform-specific PR lanes, nightly, local pre-merge |
 | `heavy` | Long algorithmic or size-sensitive tests. | Manual, the nightly GNFS evidence ladder, never required PR |
@@ -45,7 +45,7 @@ Longest measured enabled tests:
 
 Do not classify a test from Release timing alone. Debug, sanitizer, coverage, Windows, and high CTest parallelism can change runtime by an order of magnitude.
 
-One test is a documented exception to the `fast` definition. `SchirokauerPrecisionE2E` is a complete forced-GNFS factorization of an 81-bit semiprime through `Pipeline::run()`, which the table places in `slow` by kind. It carries the `fast` label on purpose, so that all three Release PR lanes run it, Linux gcc on Ubuntu 24.04 and 22.04 and macOS clang, while a `slow` test without its own platform lane reaches the PR workflow only through the Linux Release deep gate. The exception is confined to that placement. CTest runs `fast` on Release builds only, so CI never exercises the Debug target of the tier on it, and a local `./scripts/test.sh module linalg` or `changed` run, which builds Debug by default, pays the Debug cost of the pipeline inside the 180-second budget. Keep the exception to this one test: a new real-pipeline test belongs in `slow` unless a cross-platform PR lane is its point, and then it needs a paragraph here.
+One test is a documented exception to the `fast` definition. `SchirokauerPrecisionE2E` is a complete forced-GNFS factorization of an 81-bit semiprime through `Pipeline::run()`, which the table places in `slow` by kind. It carries the `fast` label on purpose, so that all four Release PR lanes run it: Linux gcc on Ubuntu 24.04 and 22.04, macOS clang, and Windows MSVC. A `slow` test without its own platform lane reaches the PR workflow only through the Linux Release deep gate. The exception is confined to that placement. CTest runs `fast` on Release builds only, so CI never exercises the Debug target of the tier on it, and a local `./scripts/test.sh module linalg` or `changed` run, which builds Debug by default, pays the Debug cost of the pipeline inside the 180-second budget. Keep the exception to this one test: a new real-pipeline test belongs in `slow` unless a cross-platform PR lane is its point, and then it needs a paragraph here.
 
 The four GNFS evidence ladder CTests also carry the `ladder` label, which is
 not a tier. `unit` and `full` select every CTest with `ctest -R '.*'` and pass
@@ -350,15 +350,16 @@ The PR CI intentionally has three layers:
      directory to the linker and caches it with `actions/cache`, because the
      ThinLTO links of the 279 executables still take about seven and a half
      minutes when ccache answers every compile.
-   - Windows Release runs `instant` plus the targeted fast
-     `BWKrylovMmapIntegration` contract. This required end-to-end witness
-     exercises the real Win32 raw-mapping and compressed positioned-I/O paths
-     through Block Wiedemann.
+   - Windows Release runs `instant` and `fast`. The fast tier includes the
+     targeted fast `BWKrylovMmapIntegration` contract. This required end-to-end
+     witness exercises the real Win32 raw-mapping and compressed positioned-I/O
+     paths through Block Wiedemann.
    - Windows Release also runs `scripts/release_smoke.py` on the `gnfs.exe`
      it builds, with the same three cases as Release Readiness below. With
      MSVC, `gnfs.exe` is the only executable linked with `/LTCG`, because the
-     tests link plain objects, and the `instant` tier holds none of the tests
-     that keep LTO with GCC and Clang. The `instant` CLI contract launches
+     tests link plain objects. Among the tests that keep LTO with GCC and
+     Clang, the `instant` and `fast` tiers hold only `test_gnfs_progressive`.
+     The `instant` CLI contract launches
      `gnfs.exe` only with small inputs for protocol checks, so the smoke
      step is the only CI run that takes the MSVC product binary through SIQS
      and GNFS.
@@ -429,7 +430,7 @@ not run during the launch. Linux deterministically forces the `/proc/self/fd`
 fallback and separately proves that an unavailable close-all mechanism fails
 closed before exec. Windows 10 / Server 2016 and newer use the atomic Job-list
 creation attribute; unsupported systems fail before starting a child. Required
-Windows MSVC runs the `instant` contract, and release readiness separately
+Windows MSVC runs the `instant` and `fast` contracts, and release readiness separately
 builds and runs it with the pinned MSYS2 UCRT64 MinGW toolchain. The `fast`
 `HarnessProcessTreeTimeout` contract adds the POSIX zsh integration witness for
 both generic wrapper modes and for HUP, INT, and TERM cancellation after
@@ -730,15 +731,25 @@ Linear algebra timings: build=<ms>ms trim=<ms>ms sge=<ms>ms block_lanczos=<ms>ms
 It holds a wall-clock time in milliseconds for each step: `build_ms` for the
 matrix build with its statistics and diagnostics, `trim_ms` for the rebuild
 from the rows that survive the trim of the excess, `sge_ms` for structured
-Gaussian elimination (SGE) with its diagnostics, `block_lanczos_ms` for Block
-Lanczos, `block_wiedemann_ms` for Block Wiedemann, and `expand_ms` for the
-validation of the dependencies and their expansion to the rows of the built
-matrix. A step that the phase skipped reports zero: a matrix with little
-excess skips the trim, a thin SGE-reduced matrix skips Block Lanczos, and
-Block Lanczos that finds dependencies skips Block Wiedemann. `sge_rows` and
-`sge_cols` are the dimensions of the SGE-reduced matrix, while `matrix_rows`
-and `matrix_cols` are those of the matrix before SGE. The field is `null`
-when no solve logged the line.
+Gaussian elimination (SGE) with its diagnostics, `block_lanczos_ms` for the
+call to `BlockLanczos::find_dependencies()`, `block_wiedemann_ms` for the
+block Wiedemann call of the phase, and `expand_ms` for the validation of the
+dependencies and their expansion to the rows of the built matrix.
+`BlockLanczos::find_dependencies()` runs the dense Gaussian elimination under
+a historical class name, and it calls `BlockWiedemann::find_dependencies()`
+itself when the augmented m x (m + n) matrix exceeds 4 GiB, so for such a
+matrix `block_lanczos_ms` holds block Wiedemann time and `block_wiedemann_ms`
+is zero when that call found the dependencies. A step that the phase skipped
+reports zero: a matrix with little excess skips the trim, a thin
+SGE-reduced matrix skips the call to `BlockLanczos::find_dependencies()`,
+and a call that finds dependencies skips the block Wiedemann of the phase.
+`GNFS_LINALG_SOLVER=wiedemann` puts block Wiedemann first for every shape, so
+`block_lanczos_ms` is zero; a matrix with fewer than 5000 rows and fewer than
+5000 columns then goes from the in-memory Block Wiedemann entry point back to
+the dense elimination, and that time lands in `block_wiedemann_ms`. `sge_rows`
+and `sge_cols` are the dimensions of the SGE-reduced matrix, while
+`matrix_rows` and `matrix_cols` are those of the matrix before SGE. The field
+is `null` when no solve logged the line.
 
 A run with several sieve stages or solves keeps the latest summary of each.
 
