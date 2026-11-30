@@ -2102,6 +2102,16 @@ if(GNFS_BUILD_TESTS)
     add_test(NAME SGEBatchPivots COMMAND test_sge_batch_pivots)
     set_tests_properties(SGEBatchPivots PROPERTIES LABELS "instant" TIMEOUT 60)
 
+    # SGE stage accounting: SGE::preprocess() records the time of its
+    # weight-1 cascade and weight-2 merge stages and the merge counts that
+    # Pipeline::matrix_phase() logs as `SGE timings`.
+    add_executable(test_sge_timings
+        tests/test_sge_timings.cpp
+    )
+    target_link_libraries(test_sge_timings PRIVATE gnfs_core Threads::Threads)
+    add_test(NAME SGETimings COMMAND test_sge_timings)
+    set_tests_properties(SGETimings PROPERTIES LABELS "instant" TIMEOUT 10)
+
     add_executable(test_sqrt
         tests/test_sqrt.cpp
     )
